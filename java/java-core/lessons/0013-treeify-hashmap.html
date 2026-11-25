@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Treeify: khi một ngăn HashMap thành cây</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Treeify: khi một ngăn HashMap biến thành cây đỏ-đen</h1>
+<p class="subtitle">Bài 13 · Kiểm chứng từng chữ của câu "bucket chuyển từ linked list sang red-black tree khi đạt TREEIFY_THRESHOLD = 8" bằng source JDK 21 và 4 thí nghiệm</p>
+<div class="meta"><span>~45 phút</span><span>Cần biết: <a href="0011-hashmap-ben-trong.html">Bài 11</a> (ngăn, Node, resize), <a href="0012-danh-sach-lien-ket-va-cay-do-den.html">Bài 12</a> (danh sách liên kết, cây đỏ-đen)</span><span>Thư mục thực hành: <code>lab/l0013</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói chính xác <strong>khi nào</strong> một ngăn thành cây (cần <em>hai</em> điều kiện) và khi nào nó quay lại thành danh sách.</li>
+  <li>Giải thích <strong>vì sao</strong> có cơ chế này, và vì sao HashMap không dùng cây ngay từ đầu.</li>
+  <li>Biết vì sao cây chỉ thật sự giúp được khi key <strong>Comparable</strong>, và áp dụng điều đó khi thiết kế key.</li>
+</ul>
+
+<h2>1 · Ôn bài 11 và 12 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Bảng 16 ngăn, load factor 0.75: phần tử thứ mấy làm bảng nhân đôi? (b) Tìm trong cây đỏ-đen có 1000 phần tử tốn tối đa khoảng bao nhiêu bước? Trong danh sách liên kết thì sao?</p>
+<details><summary>Kiểm tra</summary>(a) Thứ 13 (vượt 16 × 0.75 = 12). (b) Cây đỏ-đen: dưới 20 bước (&lt; 2·log₂(1001)). Danh sách liên kết: tới 1000 bước. Hôm nay, resize ở (a) sẽ xuất hiện trở lại ở chỗ không ngờ tới.</details></div>
+
+<h2>2 · Câu cần kiểm chứng</h2>
+<blockquote><p><em>"Trong Java (từ Java 8 trở lên), một bucket trong HashMap (cũng như LinkedHashMap, ConcurrentHashMap, HashSet) sẽ biến đổi từ danh sách liên kết sang cây đỏ-đen khi số phần tử trùng bucket đạt ngưỡng <code>TREEIFY_THRESHOLD = 8</code>."</em></p></blockquote>
+<p>Đây là câu rất hay gặp khi đi phỏng vấn. Cuối bài, ta sẽ biết phần nào đúng, phần nào thiếu. Trước hết là định nghĩa:</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Treeify</strong> (tạm dịch "biến thành cây"): HashMap chuyển <strong>một ngăn</strong>, không phải cả map, từ dạng danh sách liên kết (các <code>Node</code> nối nhau qua <code>next</code>) sang dạng cây đỏ-đen (các <code>TreeNode</code> có <code>left</code>/<code>right</code>). Chiều ngược lại gọi là <strong>untreeify</strong>.</dd>
+  <dt>Sinh ra vì</dt><dd>Khi nhiều key dồn vào một ngăn, <code>get</code> phải đi dọc danh sách: O(n). Có thể do hashCode viết tệ, hoặc do <em>cố ý</em> (kẻ tấn công gửi hàng nghìn key cùng hash để làm server chậm). Từ Java 8 (JEP 180), ngăn quá đông được đổi sang cây để trường hợp xấu nhất còn O(log n).<a class="cite" href="https://openjdk.org/jeps/180">[JEP 180]</a></dd>
+  <dt>Khi nào xảy ra</dt><dd>Khi thêm phần tử làm một ngăn <strong>vượt 8</strong> Node, <strong>và</strong> bảng đã có <strong>ít nhất 64 ngăn</strong>. Thiếu điều kiện thứ hai thì HashMap resize thay vì tạo cây (mục 5).</dd>
+  <dt>Bạn cần làm gì</dt><dd>Gần như không gì cả, nó tự động. Nhưng nên biết để: viết hashCode tốt, cho key <code>implements Comparable</code> khi có thể (mục 7), và trả lời đúng khi phỏng vấn.</dd>
+</dl>
+
+<h2>3 · Ba hằng số trong source</h2>
+<p>Trong <code>HashMap.java</code> của JDK 21:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L260-L275">[HashMap.java L260–275]</a></p>
+<pre><code>static final int TREEIFY_THRESHOLD = 8;      // ngăn vượt 8 Node → thử biến thành cây
+static final int UNTREEIFY_THRESHOLD = 6;    // cây còn ≤ 6 Node (khi resize tách ngăn) → về danh sách
+static final int MIN_TREEIFY_CAPACITY = 64;  // bảng phải có ≥ 64 ngăn mới được tạo cây</code></pre>
+<p>Câu ở mục 2 chỉ nhắc hằng số đầu. Hai hằng số sau là phần "thiếu" mà các thí nghiệm sẽ cho thấy.</p>
+
+<h2>4 · Thí nghiệm 1: chính xác là phần tử thứ mấy?</h2>
+<p>Muốn ép nhiều key vào cùng một ngăn, ta dùng key có hashCode cố định (<code>KeyTrung.java</code>):</p>
+<pre><code>public record KeyTrung(int id) implements Comparable&lt;KeyTrung&gt; {
+    @Override public int hashCode() { return 42; }        // mọi key cùng hash → cùng ngăn
+    @Override public int compareTo(KeyTrung o) { return Integer.compare(id, o.id); }
+}</code></pre>
+<p><code>Treeify.java</code> phần B tạo map <strong>64 ngăn ngay từ đầu</strong> (<code>new HashMap&lt;&gt;(64)</code>), rồi put từng key và in ra kiểu của Node đầu ngăn (dùng <code>Soi.java</code>, công cụ reflection giống <code>Peek</code> ở bài 11):</p>
+<pre><code>cd lab/l0013
+javac *.java
+java --add-opens=java.base/java.util=ALL-UNNAMED Treeify</code></pre>
+<div class="expect"><pre><code>=== B. new HashMap&lt;&gt;(64) (đã có 64 ngăn từ đầu) ===
+put #7  → bảng 64 ngăn, ngăn 42: 7 phần tử, kiểu node = Node
+put #8  → bảng 64 ngăn, ngăn 42: 8 phần tử, kiểu node = <span class="hl">Node</span>
+put #9  → bảng 64 ngăn, ngăn 42: 9 phần tử, kiểu node = <span class="hl">TreeNode</span></code></pre></div>
+<p>Có <strong>8</strong> phần tử: vẫn là danh sách (<code>Node</code>). Phần tử <strong>thứ 9</strong> mới làm ngăn thành cây (<code>TreeNode</code>). Đoạn code trong <code>putVal</code> giải thích vì sao:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L645-L651">[HashMap.putVal]</a></p>
+<pre><code>for (int binCount = 0; ; ++binCount) {             // đi dọc danh sách trong ngăn
+    if ((e = p.next) == null) {                     // tới Node cuối
+        p.next = newNode(hash, key, value, null);   // nối Node mới vào cuối
+        if (binCount &gt;= TREEIFY_THRESHOLD - 1)       // -1 for 1st
+            treeifyBin(tab, hash);
+        break;
+    }
+    ...
+}</code></pre>
+<p><code>binCount</code> đếm số bước đi từ Node đầu tới Node cuối. Ngăn đang có 8 Node thì đi 7 bước (<code>binCount = 7 = TREEIFY_THRESHOLD - 1</code>), nối Node thứ 9, rồi gọi <code>treeifyBin</code>. Nói gọn: <strong>ngăn đã đủ 8, thêm cái nữa thì thành cây</strong>.</p>
+
+<h2>5 · Thí nghiệm 2: bảng còn nhỏ thì resize thay vì tạo cây</h2>
+<p>Cùng file, phần A dùng <code>new HashMap&lt;&gt;()</code> (16 ngăn):</p>
+<div class="expect"><pre><code>=== A. new HashMap&lt;&gt;() (16 ngăn) ===
+put #1  → bảng 16 ngăn, ngăn 10: 1 phần tử, kiểu node = Node
+...
+put #8  → bảng 16 ngăn, ngăn 10: 8 phần tử, kiểu node = Node
+put #9  → bảng <span class="hl">32</span> ngăn, ngăn 10: 9 phần tử, kiểu node = Node
+put #10 → bảng <span class="hl">64</span> ngăn, ngăn 42: 10 phần tử, kiểu node = Node
+put #11 → bảng 64 ngăn, ngăn 42: 11 phần tử, kiểu node = <span class="hl">TreeNode</span></code></pre></div>
+<ol class="flow">
+  <li><code>put #9</code>: ngăn vượt 8 nên gọi <code>treeifyBin</code>. Nhưng bảng mới có 16 ngăn (&lt; 64), nên nó <strong>nhân đôi bảng</strong> lên 32 thay vì tạo cây. Để ý: map mới có 9 phần tử, còn xa ngưỡng resize thông thường (12).</li>
+  <li><code>put #10</code>: ngăn vẫn vượt 8 (mọi key cùng hash nên resize không tách được), bảng 32 &lt; 64 → nhân đôi lên 64. Ngăn đổi từ 10 sang 42 vì giờ lấy 6 bit cuối: <code>42 &amp; 63 = 42</code>.</li>
+  <li><code>put #11</code>: bảng đã đủ 64 ngăn → lần này thật sự tạo cây.</li>
+</ol>
+<p>Source của <code>treeifyBin</code>:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L762-L765">[HashMap.treeifyBin]</a></p>
+<pre><code>final void treeifyBin(Node&lt;K,V&gt;[] tab, int hash) {
+    int n, index; Node&lt;K,V&gt; e;
+    if (tab == null || (n = tab.length) &lt; MIN_TREEIFY_CAPACITY)
+        resize();                                   // bảng nhỏ: giãn bảng, không tạo cây
+    else ...                                        // bảng đủ lớn: đổi ngăn thành TreeNode</code></pre>
+<p><strong>Vì sao làm vậy?</strong> Khi bảng còn nhỏ, ngăn đông thường chỉ vì bảng chật: các key có hash <em>khác nhau</em> nhưng trùng vài bit cuối (như <code>chi</code>/<code>dung</code> ở bài 11). Nhân đôi bảng sẽ tách chúng ra các ngăn khác nhau, vừa rẻ vừa hiệu quả hơn dựng cây. Chỉ khi bảng đã lớn mà một ngăn vẫn đông thì mới là hash trùng thật sự, lúc đó mới cần cây.</p>
+
+<h2>6 · Vì sao không dùng cây ngay từ đầu?</h2>
+<p>Bài 12 đã gợi ý: với ít phần tử, cây không nhanh hơn bao nhiêu, mà node của cây to hơn nhiều. So hai loại node:</p>
+<pre><code>javap -p 'java.util.HashMap$TreeNode'</code></pre>
+<div class="expect"><pre><code>final class java.util.HashMap$TreeNode&lt;K, V&gt; extends java.util.LinkedHashMap$Entry&lt;K, V&gt; {
+  java.util.HashMap$TreeNode&lt;K, V&gt; parent;
+  java.util.HashMap$TreeNode&lt;K, V&gt; left;
+  java.util.HashMap$TreeNode&lt;K, V&gt; right;
+  java.util.HashMap$TreeNode&lt;K, V&gt; prev;
+  boolean red;</code></pre></div>
+<p><code>TreeNode</code> kế thừa <code>LinkedHashMap.Entry</code> (thêm <code>before</code>, <code>after</code>), mà class đó lại kế thừa <code>HashMap.Node</code> (<code>hash</code>, <code>key</code>, <code>value</code>, <code>next</code>). Tổng cộng 4 + 2 + 5 = 11 field, so với 4 field của <code>Node</code>. Comment trong source viết: <em>"Because TreeNodes are about twice the size of regular nodes, we use them only when bins contain enough nodes to warrant use"</em>.<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L177-L180">[HashMap: Implementation notes]</a></p>
+<p>Và với hashCode tốt, ngăn có 8 phần tử gần như không bao giờ xảy ra. Cũng comment đó tính xác suất một ngăn có <em>k</em> phần tử (phân phối Poisson với trung bình 0.5):<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L181-L200">[HashMap: Implementation notes]</a></p>
+<table>
+<tr><th>Số phần tử trong ngăn</th><th>0</th><th>1</th><th>2</th><th>3</th><th>…</th><th>8</th></tr>
+<tr><td>Xác suất</td><td>0.607</td><td>0.303</td><td>0.076</td><td>0.013</td><td>…</td><td><strong>0.00000006</strong></td></tr>
+</table>
+<p>Khoảng 6 trên 100 triệu ngăn. Nên treeify <strong>không phải để tăng tốc bình thường</strong>. Nó là <strong>lưới an toàn</strong> cho tình huống bất thường: hashCode tệ, hoặc dữ liệu cố ý tạo trùng hash.</p>
+
+<h2>7 · Thí nghiệm 3: cây sắp xếp các key theo gì?</h2>
+<p>Cây nhị phân tìm kiếm cần biết key nào "nhỏ hơn" (bài 12). Trong ngăn, HashMap sắp xếp TreeNode theo thứ tự sau:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L159-L175">[HashMap: Implementation notes]</a></p>
+<ol>
+  <li>So <strong>hash</strong> trước. Hash khác nhau thì phân thắng thua được ngay.</li>
+  <li>Hash bằng nhau, và hai key cùng một class <code>implements Comparable</code> → dùng <code>compareTo</code>.</li>
+  <li>Không có cách nào ở trên → khi <em>chèn</em>, dùng một thứ tự tạm (<code>tieBreakOrder</code>, dựa trên tên class và identity hash). Nhưng khi <em>tìm</em>, thứ tự tạm đó không giúp được gì, nên phải tìm ở <strong>cả hai nhánh</strong>.</li>
+</ol>
+<p>Ở trường hợp 3, cây không giúp gì: tìm vẫn phải đi qua gần hết các node. <code>CayCoGiup.java</code> đo thử với 20 000 key cùng hashCode. <code>KeyTrung</code> có <code>Comparable</code>; <code>KeyTrungKhongSoSanh</code> giống hệt nhưng không có:</p>
+<pre><code>java CayCoGiup</code></pre>
+<div class="expect"><pre><code>Lần 1: Comparable   30 ms | không Comparable  2212 ms
+Lần 2: Comparable    3 ms | không Comparable  <span class="hl">2332 ms</span>
+Lần 3: Comparable    4 ms | không Comparable  2157 ms</code></pre></div>
+<p>Chênh nhau khoảng <strong>500–700 lần</strong> (số đo trên máy này, máy bạn sẽ khác, nhưng tỷ lệ tương tự). Comment trong source nói đúng điều này: cây cho O(log n) <em>"when keys either have distinct hashes or are orderable"</em>, tức khi hash khác nhau hoặc key so sánh được.</p>
+<div class="remember">Treeify chỉ cứu được bạn khi hash khác nhau (dù trùng ngăn), hoặc key <code>Comparable</code>. Key cùng hash mà không <code>Comparable</code> thì cây vẫn chậm gần như danh sách. Các key hay dùng (<code>String</code>, <code>Integer</code>, <code>Long</code>, <code>UUID</code>, <code>LocalDate</code>) đều đã <code>Comparable</code>. Key tự viết: hashCode tốt là quan trọng nhất; thêm <code>Comparable</code> nếu hợp lý.</div>
+
+<h2>8 · Thí nghiệm 4: khi nào cây quay về danh sách?</h2>
+<p><code>Untreeify.java</code> tạo 11 key có hash <code>5, 69, 133, ...</code> (cách nhau 64), nên với 64 ngăn tất cả rơi vào ngăn 5 và thành cây. Rồi thêm key khác cho tới khi bảng nhân đôi lên 128 ngăn:</p>
+<pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED Untreeify</code></pre>
+<div class="expect"><pre><code>Trước : bảng 64 ngăn, ngăn 5: 11 phần tử, kiểu node = TreeNode
+Sau   : bảng 128 ngăn, ngăn 5: 6 phần tử, kiểu node = <span class="hl">Node</span>
+Sau   : bảng 128 ngăn, ngăn 69: 5 phần tử, kiểu node = <span class="hl">Node</span></code></pre></div>
+<p>Với 128 ngăn, HashMap nhìn thêm 1 bit (<code>&amp; 127</code>), nên cây 11 phần tử bị tách làm hai ngăn (5 và 69). Mỗi nửa còn ≤ 6 = <code>UNTREEIFY_THRESHOLD</code>, nên quay về danh sách thường cho tiết kiệm bộ nhớ.</p>
+<p>Vì sao ngưỡng quay về là 6, không phải 8? Nếu cả hai ngưỡng cùng là 8, một ngăn dao động quanh 8 phần tử sẽ bị đổi qua đổi lại giữa cây và danh sách liên tục, mỗi lần đổi đều tốn công. Khoảng cách 6–8 là "vùng đệm" tránh chuyện đó. (Khi xoá phần tử, cây cũng quay về danh sách nếu trở nên quá nhỏ, nhưng điều kiện đó dựa vào hình dạng cây chứ không đếm đúng 6.)</p>
+
+<h2>9 · Các map khác có treeify không?</h2>
+<p><code>CacLoaiMap.java</code> làm thí nghiệm 1 với ba loại còn lại trong câu ở mục 2 (đều tạo với sức chứa đủ lớn):</p>
+<pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED CacLoaiMap</code></pre>
+<div class="expect"><pre><code>HashSet           : thành TreeNode ở put #9
+LinkedHashMap     : thành TreeNode ở put #9
+ConcurrentHashMap : thành TreeBin ở put #9
+HashSet bên trong là: java.util.HashMap</code></pre></div>
+<table>
+<tr><th>Loại</th><th>Vì sao có treeify</th></tr>
+<tr><td><code>HashSet</code></td><td>Bên trong chính là một <code>HashMap</code> (dòng cuối output), nên dùng chung cơ chế.</td></tr>
+<tr><td><code>LinkedHashMap</code></td><td>Kế thừa <code>HashMap</code>. Đó cũng là lý do <code>TreeNode</code> kế thừa <code>LinkedHashMap.Entry</code> (mục 6): một class node dùng được cho cả hai.</td></tr>
+<tr><td><code>ConcurrentHashMap</code></td><td>Code <strong>riêng</strong>, không kế thừa HashMap, nhưng dùng cùng ba hằng số 8 / 6 / 64.<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/concurrent/ConcurrentHashMap.java#L545-L560">[ConcurrentHashMap.java]</a> Ngăn dạng cây được bọc trong một object <code>TreeBin</code>, để khoá (lock) cả cây khi ghi.</td></tr>
+</table>
+
+<h2>10 · Câu ở mục 2, phiên bản chính xác</h2>
+<table>
+<tr><th>Phần của câu gốc</th><th>Kết luận</th></tr>
+<tr><td>"Từ Java 8"</td><td>Đúng (JEP 180, release 8).</td></tr>
+<tr><td>"HashMap, LinkedHashMap, ConcurrentHashMap, HashSet"</td><td>Đúng, đã kiểm chứng cả bốn (mục 9).</td></tr>
+<tr><td>"Danh sách liên kết sang cây đỏ-đen"</td><td>Đúng, nhưng chỉ <strong>một ngăn</strong> bị đổi, không phải cả map.</td></tr>
+<tr><td>"Khi đạt ngưỡng 8"</td><td>Cần chính xác hơn: có 8 thì vẫn là danh sách; phần tử thứ 9 mới kích hoạt.</td></tr>
+<tr><td>(thiếu)</td><td>Bảng phải có ≥ 64 ngăn (<code>MIN_TREEIFY_CAPACITY</code>), nếu không thì resize thay vì tạo cây.</td></tr>
+<tr><td>(thiếu)</td><td>Cây quay về danh sách khi còn ≤ 6 phần tử lúc resize tách ngăn (<code>UNTREEIFY_THRESHOLD</code>).</td></tr>
+<tr><td>(thiếu)</td><td>Cây chỉ nhanh thật sự khi hash khác nhau hoặc key <code>Comparable</code>.</td></tr>
+</table>
+<div class="callout"><strong>Trả lời phỏng vấn:</strong> <em>"Từ Java 8, khi một bucket của HashMap vượt 8 phần tử (TREEIFY_THRESHOLD), nó được chuyển từ danh sách liên kết sang cây đỏ-đen, để tìm trong bucket còn O(log n) thay vì O(n). Điều kiện là bảng phải có ít nhất 64 bucket (MIN_TREEIFY_CAPACITY); nếu nhỏ hơn thì HashMap resize thay vì tạo cây. Khi bucket bị tách lúc resize mà còn ≤ 6 phần tử thì quay về danh sách. TreeNode tốn bộ nhớ gấp đôi Node, và với hashCode tốt thì bucket 8 phần tử gần như không xảy ra, nên đây là cơ chế phòng hờ cho hashCode tệ hoặc tấn công hash collision. Cây hiệu quả nhất khi key Comparable."</em></div>
+
+<h2>11 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q13"></div>
+<script type="application/json" id="q13">[
+ {"q":"Map có 64 ngăn, mọi key cùng hashCode. Ngăn thành <code>TreeNode</code> ở lần put thứ mấy?",
+  "options":["Lần put thứ 8","Lần put thứ 9","Lần put thứ 6","Lần put thứ 64"],
+  "answer":1,"why":"Có 8 Node vẫn là danh sách. Nối Node thứ 9 thì <code>binCount = 7 = TREEIFY_THRESHOLD - 1</code>, gọi <code>treeifyBin</code>, và vì bảng đã có 64 ngăn nên tạo cây."},
+ {"q":"Map mới tạo (16 ngăn), mọi key cùng hashCode. Ở lần put thứ 9, chuyện gì xảy ra?",
+  "options":["Ngăn chuyển thành cây đỏ-đen","Ném lỗi vì quá nhiều collision","Bảng nhân đôi lên 32 ngăn","Không có gì thay đổi cả"],
+  "answer":2,"why":"<code>treeifyBin</code> thấy bảng mới 16 &lt; <code>MIN_TREEIFY_CAPACITY</code> = 64, nên gọi <code>resize()</code> thay vì tạo cây."},
+ {"q":"Vì sao HashMap không dùng cây đỏ-đen cho mọi ngăn ngay từ đầu?",
+  "options":["Vì cây đỏ-đen không hỗ trợ null","Vì TreeNode tốn gấp đôi bộ nhớ","Vì cây chỉ có từ Java 21","Vì cây chậm hơn với nhiều phần tử"],
+  "answer":1,"why":"TreeNode có khoảng 11 field so với 4 của Node. Với hashCode tốt, ngăn rất hiếm khi có nhiều phần tử, nên danh sách ngắn rẻ và đủ nhanh."},
+ {"q":"20 000 key cùng hashCode, key <strong>không</strong> implements Comparable. Ngăn đã thành cây. <code>get</code> nhanh cỡ nào?",
+  "options":["Nhanh như key Comparable","Nhanh hơn key Comparable","Ném ClassCastException khi tìm","Chậm như danh sách"],
+  "answer":3,"why":"Hash bằng nhau, không có <code>compareTo</code>, nên khi tìm cây không biết rẽ nhánh nào và phải xét cả hai nhánh. <code>CayCoGiup</code> đo được chậm hơn khoảng 500 lần."},
+ {"q":"(Ôn bài 12) Vì sao cây nhị phân tìm kiếm <strong>thường</strong> (không tự cân bằng) có thể chậm như danh sách?",
+  "options":["Dữ liệu vào theo thứ tự tăng","Node của nó có quá ít field","Nó không dùng tới hashCode của key","Nó luôn rẽ trái khi bằng nhau"],
+  "answer":0,"why":"Chèn dữ liệu tăng dần thì luôn rẽ phải, cây thành một đường thẳng. Cây đỏ-đen tự xoay để tránh điều này."}
+]</script>
+
+<h2>12 · Thử thách: đoán trước rồi mới chạy</h2>
+<div class="lab">
+<p><code>Challenge.java</code> tạo map bằng <code>new HashMap&lt;&gt;(32)</code> (32 ngăn) rồi put lần lượt <code>KeyTrung(1)</code> tới <code>KeyTrung(12)</code>, tất cả cùng hashCode 42.</p>
+<ol>
+  <li>Ở lần put thứ mấy bảng nhân đôi? Lên bao nhiêu ngăn?</li>
+  <li>Ở lần put thứ mấy ngăn thành <code>TreeNode</code>?</li>
+  <li>Ngăn chứa các key là ngăn số mấy, trước và sau khi bảng nhân đôi? (Gợi ý: <code>42 &amp; 31</code> và <code>42 &amp; 63</code>.)</li>
+</ol>
+<p>Ghi ra giấy, rồi chạy:</p>
+<pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED Challenge</code></pre>
+<details><summary>Xem đáp án</summary>
+<div class="expect"><pre><code>put #8  → bảng 32 ngăn, ngăn 10: 8 phần tử, kiểu node = Node
+put #9  → bảng 64 ngăn, ngăn 42: 9 phần tử, kiểu node = Node
+put #10 → bảng 64 ngăn, ngăn 42: 10 phần tử, kiểu node = TreeNode</code></pre></div>
+<p>(1) Put #9: ngăn vượt 8, nhưng 32 &lt; 64 nên <strong>nhân đôi lên 64</strong>. (2) Put #10: ngăn vẫn vượt 8 và bảng đã 64 → <strong>TreeNode</strong>. (3) <code>42 &amp; 31</code> = 10 (giữ 5 bit cuối của <code>101010</code> là <code>01010</code>); <code>42 &amp; 63</code> = 42.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: get trong một ngăn dạng cây</summary>
+<p><code>getNode</code> kiểm tra Node đầu ngăn có phải <code>TreeNode</code> không. Nếu phải, nó gọi <code>TreeNode.getTreeNode</code> → <code>find</code>. Trong <code>find</code>: hash nhỏ hơn thì rẽ trái, lớn hơn thì rẽ phải; bằng nhau mà key <code>equals</code> thì trả về; bằng nhau mà so được bằng <code>compareTo</code> thì rẽ theo kết quả; nếu không so được, nó tìm đệ quy ở nhánh phải rồi mới sang nhánh trái. Chính nhánh cuối cùng này làm thí nghiệm 3 chậm.<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java">[HashMap.TreeNode.find]</a> Bạn có thể mở source và tìm <code>final TreeNode&lt;K,V&gt; find(</code> để đọc.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: đoạn comment <strong>"Implementation notes"</strong> ở đầu <a href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java">HashMap.java (JDK 21)</a>. Đây là lời giải thích của chính người viết HashMap, khoảng 60 dòng, đọc được sau bài này. Thêm: <a href="https://openjdk.org/jeps/180">JEP 180: Handle Frequent HashMap Collisions with Balanced Trees</a>.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "tấn công hash collision ngoài đời trông thế nào?", "vì sao ConcurrentHashMap phải bọc cây trong TreeBin?", "Hashtable cũ có treeify không?"... Nhớ gửi kết quả quiz và đáp án thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0012-danh-sach-lien-ket-va-cay-do-den.html">← Bài 12: Danh sách liên kết và cây đỏ-đen</a><a href="0014-race-condition.html">Bài 14: Race condition →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

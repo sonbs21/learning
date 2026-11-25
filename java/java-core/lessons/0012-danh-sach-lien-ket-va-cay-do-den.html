@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Danh sách liên kết và cây đỏ-đen</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Danh sách liên kết, cây nhị phân, và cây đỏ-đen</h1>
+<p class="subtitle">Bài 12 · Hai cấu trúc dữ liệu nằm bên trong mỗi ngăn của HashMap: chúng là gì, tìm kiếm mất bao nhiêu bước, và vì sao cây phải "tự cân bằng"</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0010-arraylist-ben-trong.html">Bài 10</a> (O(1), O(n)), <a href="0011-hashmap-ben-trong.html">Bài 11</a> (Node, field <code>next</code>)</span><span>Thư mục thực hành: <code>lab/l0012</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>danh sách liên kết</strong>, <strong>cây nhị phân tìm kiếm</strong>, <strong>cây đỏ-đen</strong> là gì, và vẽ được chúng.</li>
+  <li>Đếm được số bước tìm kiếm trên mỗi cấu trúc: n bước, hay chỉ khoảng log₂ n bước.</li>
+  <li>Giải thích vì sao cây thường có thể "thoái hoá" thành danh sách, và cây đỏ-đen ngăn chuyện đó thế nào.</li>
+</ul>
+
+<h2>1 · Ôn bài 11 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Một <code>Node</code> trong HashMap có 4 field. Field nào cho phép nhiều Node cùng nằm trong một ngăn? (b) Ngăn có 1000 Node thì <code>get</code> phải so tối đa bao nhiêu lần?</p>
+<details><summary>Kiểm tra</summary>(a) <code>next</code>: mỗi Node trỏ tới Node kế tiếp. (b) Có thể tới 1000 lần, vì phải đi dọc từng Node. Bài này đặt tên cho cấu trúc đó (danh sách liên kết), và giới thiệu cấu trúc chỉ cần khoảng 10–20 lần so cho 1000 phần tử (cây đỏ-đen).</details></div>
+
+<h2>2 · Vì sao phải học hai cấu trúc này?</h2>
+<p>Câu "từ Java 8, một bucket của HashMap chuyển từ <em>danh sách liên kết</em> sang <em>cây đỏ-đen</em> khi có quá 8 phần tử" dùng hai thuật ngữ mà nếu không biết thì câu đó vô nghĩa. Bài này giải thích hai thuật ngữ đó. <a href="0013-treeify-hashmap.html">Bài 13</a> mới nói HashMap chuyển đổi thế nào.</p>
+
+<h2>3 · Danh sách liên kết (linked list)</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một dãy phần tử, mỗi phần tử (gọi là <strong>node</strong>) giữ <strong>giá trị</strong> và một <strong>tham chiếu tới node kế tiếp</strong>. Chỉ cần giữ node đầu tiên là đi được tới mọi node, bằng cách lần theo các tham chiếu. Node cuối trỏ tới <code>null</code>.</dd>
+  <dt>Sinh ra vì</dt><dd>Mảng (bài 10) có kích thước cố định, chèn vào giữa phải dịch các phần tử phía sau. Danh sách liên kết thêm một node chỉ cần sửa một tham chiếu, không phải dịch hay chép gì.</dd>
+  <dt>Điểm yếu</dt><dd><strong>Không nhảy thẳng được</strong> tới phần tử thứ k: phải đi từ đầu, từng node một. Tìm một giá trị tốn tới n bước (O(n)).</dd>
+  <dt>Gặp ở đâu</dt><dd>Mỗi ngăn của HashMap (field <code>next</code> của <code>Node</code>), <code>java.util.LinkedList</code>, <code>LinkedHashMap</code>.</dd>
+</dl>
+<pre><code>dau
+ │
+ ▼
+[an | ●]──►[binh | ●]──►[chi | ●]──►[dung | null]
+ giá trị next</code></pre>
+<p><code>DanhSachLienKet.java</code> tự viết đúng cấu trúc đó (giống hệt <code>HashMap.Node</code>, chỉ bớt field):</p>
+<pre><code>static class Node {
+    String key;
+    Node next;                      // tham chiếu tới node kế tiếp (null = hết)
+}
+
+for (Node n = dau; n != null; n = n.next) { ... }   // phải đi lần lượt từ đầu</code></pre>
+<pre><code>cd lab/l0012
+javac *.java
+java DanhSachLienKet</code></pre>
+<div class="expect"><pre><code>Bước 1: so "an"
+Bước 2: so "binh"
+Bước 3: so "chi"
+Bước 4: so "dung"
+Tìm thấy sau 4 bước</code></pre></div>
+<p>Phần tử cuối cùng tốn đúng n bước. 4 phần tử thì không sao; 10 000 phần tử dồn vào một ngăn HashMap thì mỗi <code>get</code> tốn tới 10 000 lần so.</p>
+
+<h2>4 · Cây nhị phân tìm kiếm (binary search tree)</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Mỗi node có <strong>hai</strong> tham chiếu: <code>left</code> (con trái) và <code>right</code> (con phải). Luật sắp xếp: mọi giá trị ở nhánh trái <strong>nhỏ hơn</strong> node, mọi giá trị ở nhánh phải <strong>lớn hơn</strong>. Node trên cùng gọi là <strong>gốc</strong> (root).</dd>
+  <dt>Sinh ra vì</dt><dd>Để tìm kiếm mà không phải xem hết. Mỗi lần so sánh, bạn biết ngay nên rẽ trái hay phải, và bỏ qua cả nửa còn lại. Giống tra từ điển: mở giữa cuốn, thấy chữ cần tìm đứng trước thì chỉ lật nửa đầu.</dd>
+  <dt>Điều kiện</dt><dd>Các phần tử phải <strong>so sánh được</strong> lớn/nhỏ (trong Java: <code>Comparable</code> hoặc <code>Comparator</code>, bài 25). Điều này sẽ rất quan trọng ở bài 13.</dd>
+</dl>
+<p>Chèn lần lượt <code>5, 3, 8, 1, 4</code>:</p>
+<pre><code>        5
+       / \
+      3   8
+     / \
+    1   4</code></pre>
+<p>Tìm <code>4</code>: so với 5 → nhỏ hơn, rẽ trái; so với 3 → lớn hơn, rẽ phải; gặp 4. <strong>3 bước</strong>, không cần nhìn tới 8 hay 1. Số bước tối đa bằng <strong>chiều cao</strong> của cây (số tầng). Nếu cây "đầy đặn", mỗi tầng gấp đôi tầng trên, nên n phần tử chỉ cần khoảng <strong>log₂ n</strong> tầng: 1000 phần tử khoảng 10 tầng, 1 triệu phần tử khoảng 20 tầng.</p>
+
+<h3>4.1 · Bệnh: cây thoái hoá thành danh sách</h3>
+<p>Cũng 5 số đó, nhưng chèn theo thứ tự <strong>tăng dần</strong> <code>1, 2, 3, 4, 5</code>. Mỗi số mới đều lớn hơn mọi số đã có, nên luôn rẽ phải:</p>
+<pre><code>1
+ \
+  2
+   \
+    3
+     \
+      4
+       \
+        5</code></pre>
+<p>Đây thực chất là một danh sách liên kết nằm nghiêng: tìm <code>5</code> tốn 5 bước. Dữ liệu đã sắp xếp rất hay gặp ngoài đời (ID tăng dần, thời gian tăng dần), nên đây là vấn đề thật. <code>DemBuoc.java</code> đếm số bước tìm phần tử cuối cùng trong 10 000 phần tử:</p>
+<pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED DemBuoc</code></pre>
+<div class="expect"><pre><code>N = 10000, tìm phần tử 10000
+Danh sách liên kết                 : 10000 bước
+Cây thường, chèn ngẫu nhiên         : 10 bước
+Cây thường, chèn theo thứ tự tăng   : <span class="hl">10000 bước</span>
+TreeMap (đỏ-đen), chèn thứ tự tăng  : <span class="hl">24 bước</span></code></pre></div>
+<ol class="flow">
+  <li>Danh sách liên kết: 10 000 bước, như dự đoán.</li>
+  <li>Cây thường, dữ liệu ngẫu nhiên: cây khá đầy đặn, chỉ 10 bước.</li>
+  <li>Cây thường, dữ liệu tăng dần: <strong>thoái hoá</strong>, tệ y như danh sách.</li>
+  <li><code>TreeMap</code> của JDK, cũng chèn tăng dần: chỉ 24 bước. <code>TreeMap</code> là một <strong>cây đỏ-đen</strong>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/TreeMap.html">[TreeMap: "A Red-Black tree based NavigableMap implementation"]</a> (Cờ <code>--add-opens</code> là để đếm bước bằng cách đi theo field <code>left</code>/<code>right</code> bên trong TreeMap.)</li>
+</ol>
+
+<h2>5 · Cây đỏ-đen (red-black tree)</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một cây nhị phân tìm kiếm <strong>tự cân bằng</strong>: mỗi node được tô <strong>đỏ</strong> hoặc <strong>đen</strong>, và sau mỗi lần thêm/xoá, cây tự sắp xếp lại để vài luật về màu luôn đúng. Các luật đó đảm bảo cây không bao giờ quá cao.</dd>
+  <dt>Sinh ra vì</dt><dd>Chữa đúng "bệnh" ở 4.1: cây thường có thể thoái hoá thành danh sách (O(n)). Cây đỏ-đen <strong>đảm bảo</strong> chiều cao luôn nhỏ hơn 2·log₂(n+1), dù dữ liệu vào theo thứ tự nào. Nên tìm, thêm, xoá luôn là O(log n).</dd>
+  <dt>Dùng khi</dt><dd>Cần dữ liệu luôn được sắp xếp và tìm nhanh trong mọi trường hợp. Trong Java: <code>TreeMap</code>, <code>TreeSet</code>, và các ngăn "quá đông" của HashMap (bài 13).</dd>
+  <dt>Cái giá</dt><dd>Mỗi node phải giữ thêm tham chiếu (<code>left</code>, <code>right</code>, <code>parent</code>) và màu, nên tốn bộ nhớ hơn node của danh sách. Thêm/xoá phức tạp hơn vì phải cân bằng lại.</dd>
+</dl>
+
+<h3>5.1 · Bốn luật màu</h3>
+<p>Theo định nghĩa chuẩn:<a class="cite" href="https://en.wikipedia.org/wiki/Red%E2%80%93black_tree">[Wikipedia: Red–black tree]</a></p>
+<ol>
+  <li>Mỗi node hoặc đỏ, hoặc đen.</li>
+  <li>Các vị trí trống (<code>null</code>) coi như đen.</li>
+  <li><strong>Node đỏ không có con đỏ</strong>: không có hai node đỏ liền nhau.</li>
+  <li><strong>Mọi đường đi từ một node xuống các vị trí trống bên dưới đều đi qua cùng số node đen.</strong></li>
+</ol>
+<p>Vì sao 4 luật này giữ cây thấp? Luật 4 nói: các đường đi khác nhau có <em>cùng</em> số node đen. Luật 3 nói: giữa hai node đen có tối đa một node đỏ chen vào. Nên đường dài nhất (đen, đỏ, đen, đỏ...) chỉ dài tối đa <strong>gấp đôi</strong> đường ngắn nhất (toàn đen). Cây không thể "lệch hẳn về một bên" như ở 4.1. Từ đó suy ra chiều cao luôn &lt; 2·log₂(n+1). Với n = 10 000, cận này là khoảng 26,6, và <code>DemBuoc</code> đo được 24.</p>
+
+<h3>5.2 · Xem cây đỏ-đen thật trong TreeMap</h3>
+<p><code>VeCay.java</code> chèn <code>1, 2, ..., 7</code> theo thứ tự tăng (đúng kiểu dữ liệu làm cây thường thoái hoá), rồi đọc field <code>left</code>, <code>right</code>, <code>color</code> bên trong TreeMap để vẽ cây. Cây được vẽ <strong>nằm nghiêng</strong>: gốc ở bên trái, nhánh phải ở phía trên, nhánh trái ở phía dưới.</p>
+<pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED VeCay</code></pre>
+<div class="expect"><pre><code>--- sau khi chèn 1..3 ---
+        3 (ĐỎ)
+2 (đen)
+        1 (ĐỎ)
+--- sau khi chèn 1..7 ---
+                        7 (ĐỎ)
+                6 (đen)
+                        5 (ĐỎ)
+        4 (ĐỎ)
+                3 (đen)
+2 (đen)
+        1 (đen)</code></pre></div>
+<p>Dựng đứng lại cho dễ nhìn (cây sau khi chèn 1..7):</p>
+<pre><code>            2(đen)
+           /      \
+       1(đen)     4(ĐỎ)
+                 /     \
+             3(đen)    6(đen)
+                      /     \
+                   5(ĐỎ)    7(ĐỎ)</code></pre>
+<ol class="flow">
+  <li>Sau khi chèn 1, 2, 3: cây thường sẽ là đường thẳng 1 → 2 → 3. Cây đỏ-đen đã tự <strong>xoay</strong> để 2 lên làm gốc.</li>
+  <li>Kiểm tra luật 3: node đỏ 4 có hai con 3 và 6 đều đen. Đúng.</li>
+  <li>Kiểm tra luật 4: đếm node đen từ gốc xuống mỗi vị trí trống. 2 → 1: hai node đen (2, 1). 2 → 4 → 3: hai node đen (2, 3). 2 → 4 → 6 → 5: hai node đen (2, 6). Mọi đường đều 2. Đúng.</li>
+  <li>7 phần tử chèn tăng dần mà cây chỉ cao 4 tầng, không phải 7.</li>
+</ol>
+<p>"Xoay" (rotation) là thao tác đổi chỗ cha–con giữa hai node mà vẫn giữ đúng luật trái nhỏ, phải lớn. Bạn <strong>không cần</strong> nhớ cách xoay để làm backend. Chỉ cần nhớ: cây đỏ-đen tự giữ mình thấp, nên luôn O(log n).</p>
+
+<div class="remember">
+<strong>Danh sách liên kết:</strong> node + <code>next</code>, phải đi từ đầu, tìm O(n).<br>
+<strong>Cây nhị phân tìm kiếm:</strong> node + <code>left</code>/<code>right</code>, trái nhỏ phải lớn, tìm tốn số bước bằng chiều cao. Cần so sánh được lớn/nhỏ. Dữ liệu vào theo thứ tự thì thoái hoá thành danh sách.<br>
+<strong>Cây đỏ-đen:</strong> cây nhị phân tìm kiếm tự cân bằng bằng luật màu. Chiều cao &lt; 2·log₂(n+1), nên luôn O(log n). Java dùng trong <code>TreeMap</code>, <code>TreeSet</code>, và ngăn đông của HashMap.
+</div>
+
+<table>
+<tr><th>n phần tử</th><th>Danh sách liên kết (n bước)</th><th>Cây đỏ-đen (&lt; 2·log₂(n+1) bước)</th></tr>
+<tr><td>8</td><td>8</td><td>&lt; 6,4</td></tr>
+<tr><td>1 000</td><td>1 000</td><td>&lt; 20</td></tr>
+<tr><td>1 000 000</td><td>1 000 000</td><td>&lt; 40</td></tr>
+</table>
+<p>Để ý dòng đầu: với chỉ 8 phần tử, chênh lệch rất nhỏ, trong khi node của cây tốn bộ nhớ hơn nhiều. Đó là manh mối cho câu hỏi ở bài 13: vì sao HashMap không dùng cây ngay từ đầu, mà đợi ngăn đông tới 8?</p>
+
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q12"></div>
+<script type="application/json" id="q12">[
+ {"q":"Trong danh sách liên kết, muốn tới phần tử thứ 500 thì phải làm gì?",
+  "options":["Nhảy thẳng tới ô số 500","Đi từ đầu qua từng node","Tính hashCode rồi chia dư","Rẽ trái hoặc phải từ gốc"],
+  "answer":1,"why":"Danh sách liên kết chỉ có tham chiếu <code>next</code>, không có chỉ số. Muốn tới node thứ 500 phải đi qua 499 node trước nó."},
+ {"q":"Cây nhị phân tìm kiếm có gốc 5, con trái 3, con phải 8. Số 6 sẽ được chèn vào đâu?",
+  "options":["Làm con trái của 3","Làm con phải của 3","Làm con phải của 8","Làm con trái của 8"],
+  "answer":3,"why":"6 &gt; 5 nên rẽ phải tới 8; 6 &lt; 8 nên thành con trái của 8."},
+ {"q":"Chèn 1, 2, 3, ..., 1000 theo thứ tự tăng vào một cây nhị phân tìm kiếm <strong>không</strong> tự cân bằng. Tìm 1000 mất bao nhiêu bước?",
+  "options":["Khoảng 1000 bước","Khoảng 10 bước","Khoảng 20 bước","Đúng 1 bước"],
+  "answer":0,"why":"Mỗi số mới lớn hơn mọi số cũ nên luôn rẽ phải: cây thoái hoá thành một đường thẳng, giống danh sách liên kết. <code>DemBuoc</code> đo được 10 000 bước cho 10 000 phần tử."},
+ {"q":"Luật nào của cây đỏ-đen ngăn cây bị lệch hẳn về một bên?",
+  "options":["Gốc luôn phải là node đỏ","Mỗi node có đúng hai con","Mọi đường cùng số node đen","Node đen không có con đen"],
+  "answer":2,"why":"Mọi đường đi xuống có cùng số node đen, cộng với luật không có hai node đỏ liền nhau, nên đường dài nhất tối đa gấp đôi đường ngắn nhất."},
+ {"q":"(Ôn bài 11) <code>get(key)</code> trong HashMap dùng gì để chọn <strong>ngăn</strong>?",
+  "options":["equals so với mọi key","Thứ tự lúc put vào map","hashCode, trộn bit, rồi &amp;","Cây đỏ-đen của toàn map"],
+  "answer":2,"why":"Số ngăn = <code>(n-1) &amp; (h ^ (h&gt;&gt;&gt;16))</code> với <code>h = key.hashCode()</code>. <code>equals</code> chỉ dùng sau đó, để tìm Node trong ngăn."}
+]</script>
+
+<h2>7 · Thử thách: vẽ cây bằng tay</h2>
+<div class="lab">
+<p>Không chạy code, dùng giấy bút:</p>
+<ol>
+  <li>Chèn lần lượt <code>50, 30, 70, 20, 40, 60, 80</code> vào một cây nhị phân tìm kiếm thường. Vẽ cây. Tìm <code>60</code> mất mấy bước?</li>
+  <li>Chèn cũng 7 số đó nhưng theo thứ tự <code>20, 30, 40, 50, 60, 70, 80</code>. Vẽ cây. Tìm <code>80</code> mất mấy bước?</li>
+  <li>Nhìn cây ở mục 5.2 (7 node, chèn tăng dần vào cây đỏ-đen). Tìm <code>7</code> mất mấy bước? Vì sao kết quả gần với câu 1 hơn câu 2?</li>
+</ol>
+<details><summary>Xem đáp án</summary>
+<pre><code>Câu 1:        50              Câu 2: 20
+            /    \                    \
+          30      70                   30
+         /  \    /  \                    \
+       20   40  60   80                   40 → 50 → 60 → 70 → 80 (luôn rẽ phải)</code></pre>
+<p>Câu 1: 50 → 70 → 60, <strong>3 bước</strong> (cây đầy đặn, 3 tầng). Câu 2: <strong>7 bước</strong> (thoái hoá thành danh sách). Câu 3: 2 → 4 → 6 → 7, <strong>4 bước</strong>. Cây đỏ-đen đã tự xoay sau mỗi lần chèn nên không thành đường thẳng, dù dữ liệu vào theo thứ tự tăng.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: vì sao chiều cao &lt; 2·log₂(n+1)?</summary>
+<p>Gọi <em>b</em> là số node đen trên mỗi đường từ gốc xuống (luật 4 nói mọi đường bằng nhau). Phần trên cùng của cây, tới độ sâu b, phải đầy đủ không thiếu node nào, nên có ít nhất 2<sup>b</sup> − 1 node: n ≥ 2<sup>b</sup> − 1, tức b ≤ log₂(n+1). Luật 3 (không có hai đỏ liền nhau) nói chiều cao h ≤ 2b. Ghép lại: h ≤ 2·log₂(n+1). Chứng minh đầy đủ nằm trong sách <em>Introduction to Algorithms</em> (CLRS), chương 13.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://en.wikipedia.org/wiki/Red%E2%80%93black_tree">Wikipedia: Red–black tree</a> (mục "Properties" và hình minh hoạ). Muốn xem cây tự xoay khi chèn: công cụ trực quan <a href="https://www.cs.usfca.edu/~galles/visualization/RedBlack.html">Red/Black Tree Visualization (University of San Francisco)</a>, thử chèn 1, 2, 3... và quan sát. Trong JDK: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/TreeMap.html">Javadoc TreeMap</a>.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "phép xoay cụ thể làm gì?", "<code>java.util.LinkedList</code> có nên dùng không?", "cây AVL khác cây đỏ-đen thế nào?"... Nhớ gửi kết quả quiz và hình vẽ của thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0011-hashmap-ben-trong.html">← Bài 11: HashMap bên trong</a><a href="0013-treeify-hashmap.html">Bài 13: Treeify: khi một ngăn HashMap thành cây →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

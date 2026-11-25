@@ -9,12 +9,12 @@
 <body>
 
 <h1>Lộ trình Java Core</h1>
-<p class="subtitle">Thứ tự học 23 bài đã có, và những gì còn phải học để hoàn thành mục tiêu</p>
+<p class="subtitle">Thứ tự học 26 bài đã có, và những gì còn phải học để hoàn thành mục tiêu</p>
 <div class="meta"><span>Cập nhật: 2026-11-20</span><span><a href="glossary.html">Glossary</a></span></div>
 
 <div class="callout"><p><strong>Cách dùng:</strong> học theo đúng số thứ tự bài (1 → 23); thứ tự đã được sắp sao cho mọi bài "Cần biết"/"Ôn" đều nằm trước. Mỗi bài mở đầu bằng phần "Ôn" về bài cũ, nên đừng nhảy cóc. Sau mỗi <em>phần</em>, hãy làm lại quiz của các bài trong phần đó mà không xem lại bài (đây là cách nhớ lâu nhất), rồi gửi kết quả cho agent.</p></div>
 
-<h2>Phần A · Đã có (23 bài)</h2>
+<h2>Phần A · Đã có (26 bài)</h2>
 <table>
 <tr><th>Phần</th><th>Bài</th><th>Học được kỹ năng gì</th></tr>
 <tr><td rowspan="2"><strong>1. Java chạy thế nào</strong></td><td><a href="../lessons/0001-tu-source-den-bytecode.html">1 · Từ source đến bytecode</a></td><td>Đọc bytecode bằng <code>javap</code></td></tr>
@@ -26,28 +26,31 @@
 <tr><td><a href="../lessons/0007-overriding-overloading.html">7 · Overloading và Overriding</a></td><td>Đoán đúng compiler/JVM chọn method nào</td></tr>
 <tr><td rowspan="2"><strong>4. JVM lúc chạy</strong></td><td><a href="../lessons/0008-jit-warm-up.html">8 · JIT và warm-up</a></td><td>Đo hiệu năng không bị lừa</td></tr>
 <tr><td><a href="../lessons/0009-gc-don-rac.html">9 · GC dọn rác</a></td><td>Đọc GC log, nhận ra memory leak</td></tr>
-<tr><td rowspan="2"><strong>5. Collections</strong></td><td><a href="../lessons/0010-arraylist-ben-trong.html">10 · ArrayList bên trong</a></td><td>Chọn đúng List/Set/Deque</td></tr>
-<tr><td><a href="../lessons/0011-hashmap-ben-trong.html">11 · HashMap bên trong</a></td><td>Giải thích bucket, resize, collision</td></tr>
-<tr><td rowspan="5"><strong>6. Đa luồng</strong></td><td><a href="../lessons/0012-race-condition.html">12 · Race condition</a></td><td>Sửa bằng synchronized / Atomic / ConcurrentHashMap</td></tr>
-<tr><td><a href="../lessons/0013-deadlock-thread-dump.html">13 · Deadlock và thread dump</a></td><td>Chụp và đọc thread dump bằng <code>jcmd</code></td></tr>
-<tr><td><a href="../lessons/0014-volatile-jmm.html">14 · Volatile và JMM</a></td><td>Nhận ra lỗi visibility, happens-before</td></tr>
-<tr><td><a href="../lessons/0015-thread-pool.html">15 · Thread pool</a></td><td>Dùng ExecutorService đúng cách, virtual thread</td></tr>
-<tr><td><a href="../lessons/0016-final.html">16 · Từ khoá final</a></td><td>Viết class bất biến, hiểu final trong JMM</td></tr>
-<tr><td rowspan="3"><strong>7. Cầu nối Spring</strong></td><td><a href="../lessons/0017-proxy-va-reflection.html">17 · Proxy và reflection</a></td><td>Hiểu vì sao <code>@Transactional</code> "không chạy"</td></tr>
-<tr><td><a href="../lessons/0018-interface-abstract-access.html">18 · Interface, abstract class, access modifier</a></td><td>Chọn interface hay abstract class; thuộc 4 mức truy cập</td></tr>
-<tr><td><a href="../lessons/0019-exception.html">19 · Exception</a></td><td>Checked vs unchecked (rollback Spring), finally, try-with-resources, đọc log khi stack trace biến mất</td></tr>
-<tr><td rowspan="4"><strong>8. Ngôn ngữ nâng cao</strong></td><td><a href="../lessons/0020-generics.html">20 · Generics và type erasure</a></td><td>Giải thích erasure; viết chữ ký <code>? extends</code>/<code>? super</code> theo PECS</td></tr>
-<tr><td><a href="../lessons/0021-lambda-stream.html">21 · Lambda và Stream</a></td><td>Chứng minh lambda dùng invokedynamic; đoán thứ tự stream lười; tránh bẫy parallel</td></tr>
-<tr><td><a href="../lessons/0022-inner-vs-static-nested.html">22 · Inner class vs static nested</a></td><td>Thấy <code>this$0</code> bằng javap; sửa rò rỉ bộ nhớ do inner class/listener</td></tr>
-<tr><td><a href="../lessons/0023-comparator-treemap-cme.html">23 · Comparator, TreeMap, LinkedHashMap, CME</a></td><td>Comparator nhiều tiêu chí; chọn đúng Map theo thứ tự; xoá phần tử khi duyệt đúng cách</td></tr>
+<tr><td rowspan="4"><strong>5. Collections</strong></td><td><a href="../lessons/0010-arraylist-ben-trong.html">10 · ArrayList bên trong</a></td><td>Chọn đúng List/Set/Deque</td></tr>
+<tr><td><a href="../lessons/0011-hashmap-ben-trong.html">11 · HashMap bên trong</a></td><td>Tự tính key rơi vào ngăn nào; giải thích Node, collision, resize</td></tr>
+<tr><td><a href="../lessons/0012-danh-sach-lien-ket-va-cay-do-den.html">12 · Danh sách liên kết và cây đỏ-đen</a></td><td>Đếm bước tìm kiếm O(n) vs O(log n); vì sao cây phải tự cân bằng</td></tr>
+<tr><td><a href="../lessons/0013-treeify-hashmap.html">13 · Treeify trong HashMap</a></td><td>Nói chính xác khi nào bucket thành cây (8 / 64 / 6) và vì sao key nên Comparable</td></tr>
+<tr><td rowspan="5"><strong>6. Đa luồng</strong></td><td><a href="../lessons/0014-race-condition.html">14 · Race condition</a></td><td>Sửa bằng synchronized / Atomic / ConcurrentHashMap</td></tr>
+<tr><td><a href="../lessons/0015-deadlock-thread-dump.html">15 · Deadlock và thread dump</a></td><td>Chụp và đọc thread dump bằng <code>jcmd</code></td></tr>
+<tr><td><a href="../lessons/0016-volatile-jmm.html">16 · Volatile và JMM</a></td><td>Nhận ra lỗi visibility, happens-before</td></tr>
+<tr><td><a href="../lessons/0017-thread-pool.html">17 · Thread pool</a></td><td>Dùng ExecutorService đúng cách, virtual thread</td></tr>
+<tr><td><a href="../lessons/0018-final.html">18 · Từ khoá final</a></td><td>Viết class bất biến, hiểu final trong JMM</td></tr>
+<tr><td rowspan="3"><strong>7. Cầu nối Spring</strong></td><td><a href="../lessons/0019-proxy-va-reflection.html">19 · Proxy và reflection</a></td><td>Hiểu vì sao <code>@Transactional</code> "không chạy"</td></tr>
+<tr><td><a href="../lessons/0020-interface-abstract-access.html">20 · Interface, abstract class, access modifier</a></td><td>Chọn interface hay abstract class; thuộc 4 mức truy cập</td></tr>
+<tr><td><a href="../lessons/0021-exception.html">21 · Exception</a></td><td>Checked vs unchecked (rollback Spring), finally, try-with-resources, đọc log khi stack trace biến mất</td></tr>
+<tr><td rowspan="5"><strong>8. Ngôn ngữ nâng cao</strong></td><td><a href="../lessons/0022-generics.html">22 · Generics và type erasure</a></td><td>Giải thích erasure; viết chữ ký <code>? extends</code>/<code>? super</code> theo PECS</td></tr>
+<tr><td><a href="../lessons/0023-lambda-stream.html">23 · Lambda và Stream</a></td><td>Chứng minh lambda dùng invokedynamic; đoán thứ tự stream lười; tránh bẫy parallel</td></tr>
+<tr><td><a href="../lessons/0024-inner-vs-static-nested.html">24 · Inner class vs static nested</a></td><td>Thấy <code>this$0</code> bằng javap; sửa rò rỉ bộ nhớ do inner class/listener</td></tr>
+<tr><td><a href="../lessons/0025-comparator-treemap-cme.html">25 · Comparator, TreeMap, LinkedHashMap, CME</a></td><td>Comparator nhiều tiêu chí; chọn đúng Map theo thứ tự; xoá phần tử khi duyệt đúng cách</td></tr>
+<tr><td><a href="../lessons/0026-java-hien-dai.html">26 · Java hiện đại: record, enum, sealed, switch</a></td><td>Viết record (có defensive copy); EnumMap, enum singleton; sealed + switch không default để compiler bắt thiếu case</td></tr>
 </table>
-<p><em>Vì sao bài <code>final</code> nằm trong phần Đa luồng?</em> Nửa sau của bài đó nói về <code>final</code> trong đa luồng (JLS §17.5), nên cần học xong bài 12–15 trước. <em>Vì sao interface nằm sau proxy?</em> Bài 18 dùng JDK dynamic proxy (bài 17) để giải thích vì sao Spring bean hay có interface.</p>
+<p><em>Vì sao bài <code>final</code> nằm trong phần Đa luồng?</em> Nửa sau của bài đó nói về <code>final</code> trong đa luồng (JLS §17.5), nên cần học xong bài 14–17 trước. <em>Vì sao interface nằm sau proxy?</em> Bài 20 dùng JDK dynamic proxy (bài 19) để giải thích vì sao Spring bean hay có interface.</p>
 
 <h2>Phần B · Còn phải học</h2>
 <p>Xếp theo mức độ cần thiết cho mục tiêu của bạn (<a href="../MISSION.md">MISSION.md</a>): phỏng vấn, nền cho Spring, debug production. Mỗi dòng dự kiến là một bài.</p>
 
 <h3>Ưu tiên 1 · Đã học xong ✔</h3>
-<p>Toàn bộ chủ đề ưu tiên 1 (Exception, interface/abstract, Generics, Lambda/Stream, inner class, Comparator/TreeMap) đã có bài: 18–23.</p>
+<p>Toàn bộ chủ đề ưu tiên 1 (Exception, interface/abstract, Generics, Lambda/Stream, inner class, Comparator/TreeMap) đã có bài: 20–25.</p>
 
 <h3>Ưu tiên 2 · Debug production và hiểu Spring sâu hơn</h3>
 <table>
@@ -62,14 +65,13 @@
 
 <h3>Ưu tiên 3 · Nên biết, học khi cần</h3>
 <ul>
-  <li><strong>Java hiện đại</strong>: record, enum (EnumMap, singleton), sealed class, pattern matching cho <code>switch</code> (Java 21).</li>
   <li><strong>java.time</strong>: <code>Instant</code>, <code>LocalDateTime</code>, múi giờ. Lỗi giờ giấc rất hay gặp trong backend.</li>
   <li><strong>I/O</strong>: <code>java.io</code> vs NIO, charset/encoding (UTF-8), đọc file lớn.</li>
   <li><strong>Serialization</strong> và rủi ro bảo mật của nó; <strong>JPMS</strong> (module), chỉ cần biết ở mức đọc hiểu.</li>
 </ul>
 
 <h3>Rất nên làm: ôn tập tổng hợp</h3>
-<p>Bạn đã học 23 bài nhưng chưa gửi kết quả quiz hay lời giải thử thách nào. Agent vì vậy chưa biết phần nào bạn đã vững, phần nào chưa. Một bài <strong>ôn tập trộn</strong> (câu hỏi từ nhiều bài xen kẽ, kèm vài tình huống production giả lập như "app treo", "OOM", "<code>@Transactional</code> không rollback") sẽ giúp nhớ lâu hơn nhiều so với học thêm bài mới, và cho agent biết nên dạy gì tiếp.</p>
+<p>Bạn đã học 26 bài nhưng chưa gửi kết quả quiz hay lời giải thử thách nào. Agent vì vậy chưa biết phần nào bạn đã vững, phần nào chưa. Một bài <strong>ôn tập trộn</strong> (câu hỏi từ nhiều bài xen kẽ, kèm vài tình huống production giả lập như "app treo", "OOM", "<code>@Transactional</code> không rollback") sẽ giúp nhớ lâu hơn nhiều so với học thêm bài mới, và cho agent biết nên dạy gì tiếp.</p>
 
 <div class="remember">Gợi ý thứ tự tiếp theo: <strong>ôn tập tổng hợp</strong>, rồi chuyển sang Ưu tiên 2. Đối chiếu với lộ trình chính thức của Oracle: <a href="https://dev.java/learn/">dev.java/learn</a>.</div>
 

@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Java hiện đại: record, enum, sealed, switch</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Java hiện đại: record, enum, sealed và pattern matching</h1>
+<p class="subtitle">Bài 26 (viết lại) · Mỗi tính năng: nó là gì, trước khi có nó lập trình viên khổ thế nào, dùng khi nào và khi nào không</p>
+<div class="meta"><span>~60 phút</span><span>Cần biết: <a href="0003-equals-hashcode.html">Bài 3</a> (equals/hashCode), <a href="0018-final.html">Bài 18</a> (final), <a href="0019-proxy-va-reflection.html">Bài 19</a> (reflection), <a href="0020-interface-abstract-access.html">Bài 20</a> (interface)</span><span>Thư mục thực hành: <code>lab/l0026</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được bằng lời của mình <strong>record, enum, sealed, pattern matching là gì</strong>, và mỗi cái sinh ra để chữa "bệnh" nào.</li>
+  <li>Nhìn một tình huống và <strong>chọn đúng</strong>: class thường, record, enum hay sealed.</li>
+  <li>Viết <code>switch</code> theo kiểu dữ liệu, và để compiler báo lỗi khi bạn quên xử lý một trường hợp.</li>
+</ul>
+
+<h2>1 · Ôn bài 3 và bài 18 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Override <code>equals</code> mà quên <code>hashCode</code> thì chuyện gì xảy ra khi bỏ object vào <code>HashSet</code>?</p>
+<p>(b) Một field <code>final List&lt;String&gt;</code> có ngăn được người khác <code>add</code> vào list không?</p>
+<details><summary>Kiểm tra</summary>(a) Hai object "bằng nhau" có thể rơi vào hai ngăn khác nhau, nên <code>contains</code> trả về <code>false</code>. (b) Không. <code>final</code> chỉ khoá <em>biến</em> (không cho trỏ sang list khác), còn object list bên trong vẫn sửa được. Cả hai ý này sẽ quay lại trong phần record.</details></div>
+
+<h2>2 · Bức tranh lớn: 4 tính năng, 4 "bệnh"</h2>
+<p>Cả 4 tính năng đều phục vụ một việc: <strong>mô tả dữ liệu trong chương trình</strong> (một món ăn, một trạng thái đơn hàng, một cách thanh toán...) sao cho ngắn gọn và khó viết sai. Mỗi cái chữa một "bệnh" cụ thể mà lập trình viên Java gặp suốt nhiều năm:</p>
+<table>
+<tr><th>Tính năng</th><th>Có từ</th><th>"Bệnh" trước khi có nó</th><th>Nó làm gì</th></tr>
+<tr><td><code>enum</code></td><td>Java 5 (2004)</td><td>Trạng thái được biểu diễn bằng số <code>int</code>: truyền số bậy vào compiler cũng không báo.</td><td>Tạo một kiểu chỉ có vài giá trị cố định, được đặt tên.</td></tr>
+<tr><td><code>record</code></td><td>Java 16</td><td>Một class chỉ chứa dữ liệu cũng phải viết tay khoảng 35 dòng, dễ quên <code>hashCode</code>.</td><td>Compiler tự viết constructor, accessor, <code>equals</code>, <code>hashCode</code>, <code>toString</code>.</td></tr>
+<tr><td><code>sealed</code></td><td>Java 17</td><td>Không cách nào nói "interface này chỉ có đúng 3 class implements".</td><td>Cho phép liệt kê <em>chính xác</em> những class nào được kế thừa.</td></tr>
+<tr><td>Pattern matching cho <code>switch</code></td><td>Java 21</td><td>Xử lý theo kiểu object phải dùng chuỗi <code>if instanceof</code> + ép kiểu, quên một loại thì chỉ nổ lúc chạy.</td><td><code>switch</code> theo kiểu object, compiler kiểm tra đã xử lý đủ mọi loại.</td></tr>
+</table>
+<p>Hai cái cuối đi thành cặp: <code>sealed</code> cho compiler biết <em>danh sách đầy đủ</em>, <code>switch</code> dùng danh sách đó để kiểm tra bạn. Ta học lần lượt từng cái.<a class="cite" href="https://openjdk.org/jeps/395">[JEP 395]</a><a class="cite" href="https://openjdk.org/jeps/409">[JEP 409]</a><a class="cite" href="https://openjdk.org/jeps/441">[JEP 441]</a></p>
+
+<!-- ============================================================ -->
+<h2>3 · record</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một <strong>kiểu class đặc biệt</strong> dùng để chứa dữ liệu. Bạn chỉ khai báo các field; compiler tự sinh phần còn lại. Các field không đổi được sau khi tạo.</dd>
+  <dt>Sinh ra vì</dt><dd>Class "chỉ chứa dữ liệu" rất phổ biến (DTO, kết quả trả về, key của map), nhưng viết tay thì dài và dễ sai (quên <code>hashCode</code>, quên cập nhật <code>equals</code> khi thêm field).</dd>
+  <dt>Dùng khi</dt><dd>Object chỉ để <em>mang giá trị</em>, hai object cùng giá trị thì coi là bằng nhau: dữ liệu trả về từ API, tham số gom nhóm, cặp/bộ giá trị, key của <code>HashMap</code>.</dd>
+  <dt>Không dùng khi</dt><dd>Object cần thay đổi trạng thái (có setter), cần kế thừa từ class khác, hoặc là JPA entity (JPA cần class không <code>final</code> và constructor không tham số).<a class="cite" href="https://jakarta.ee/specifications/persistence/3.1/jakarta-persistence-spec-3.1">[Jakarta Persistence §2.1]</a></dd>
+</dl>
+
+<h3>3.1 · Bệnh: viết tay một class dữ liệu</h3>
+<p>Muốn có một class <code>Mon</code> (tên món, giá) dùng được trong <code>HashSet</code> và in ra đọc được, trước Java 16 bạn phải viết <code>truoc/MonCu.java</code>: field <code>private final</code>, constructor, 2 getter, <code>equals</code>, <code>hashCode</code>, <code>toString</code>. File dài <strong>35 dòng</strong>, trong đó chỉ 2 dòng là thông tin thật ("có tên kiểu String, có giá kiểu int"). Mở file ra xem, rồi chạy:</p>
+<pre><code>cd lab/l0026/truoc
+javac MonCu.java
+java MonCu</code></pre>
+<div class="expect"><pre><code>Mon[ten=cà phê, gia=25000] equals: true, contains(b): true</code></pre></div>
+<p>Giờ thử comment dòng <code>hashCode</code> trong file đó (có ghi chú sẵn), biên dịch và chạy lại:</p>
+<div class="expect"><pre><code>Mon[ten=cà phê, gia=25000] equals: true, contains(b): <span class="hl">false</span></code></pre></div>
+<p>Đúng lỗi của bài 3. Code vẫn biên dịch được, không có cảnh báo gì. Đó là "bệnh": nhiều dòng lặp lại, và quên một dòng là sai mà không ai báo.</p>
+
+<h3>3.2 · Thuốc: một dòng record</h3>
+<p>Cũng class đó, viết bằng record (<code>RecordDemo.java</code>):</p>
+<pre><code>record Mon(String ten, int gia) {
+    Mon {                                    // compact constructor (giải thích bên dưới)
+        if (gia &lt; 0) throw new IllegalArgumentException("giá âm: " + gia);
+    }
+}</code></pre>
+<p>Phần trong ngoặc tròn <code>(String ten, int gia)</code> gọi là các <strong>component</strong> của record. Từ đó compiler tự sinh:</p>
+<table>
+<tr><th>Bạn viết</th><th>Compiler sinh ra</th></tr>
+<tr><td rowspan="5"><code>record Mon(String ten, int gia)</code></td><td>2 field <code>private final String ten</code>, <code>private final int gia</code></td></tr>
+<tr><td>Constructor <code>Mon(String ten, int gia)</code> gán cả 2 field</td></tr>
+<tr><td>2 method đọc: <code>ten()</code> và <code>gia()</code>. Gọi là <strong>accessor</strong>. Lưu ý: <strong>không có chữ get</strong>.</td></tr>
+<tr><td><code>equals</code> và <code>hashCode</code> so sánh theo <em>tất cả</em> component</td></tr>
+<tr><td><code>toString</code> dạng <code>Mon[ten=..., gia=...]</code></td></tr>
+</table>
+<p><strong>Compact constructor</strong> là khối <code>Mon { ... }</code> không có danh sách tham số. Nó chạy <em>trước</em> khi field được gán, nên là chỗ để kiểm tra dữ liệu đầu vào (ví dụ chặn giá âm). Không cần viết <code>this.ten = ten</code>: compiler tự thêm sau khối đó.<a class="cite" href="https://docs.oracle.com/javase/specs/jls/se21/html/jls-8.html#jls-8.10.4.2">[JLS §8.10.4.2]</a></p>
+<pre><code>cd ..
+javac RecordDemo.java
+java RecordDemo</code></pre>
+<div class="expect"><pre><code>Mon[ten=cà phê, gia=25000]
+a.ten()     = cà phê
+a == b      = false
+a.equals(b) = <span class="hl">true</span>
+cùng hash   = true
+contains(b) = true
+Ném: giá âm: -1</code></pre></div>
+<p><code>a</code> và <code>b</code> là hai object khác nhau trên heap (<code>==</code> là <code>false</code>), nhưng cùng nội dung nên <code>equals</code> là <code>true</code>, và <code>HashSet</code> tìm thấy được. Không thể quên <code>hashCode</code> vì bạn không phải viết nó.</p>
+<p>Cái giá phải trả (các giới hạn này là cố ý):<a class="cite" href="https://docs.oracle.com/javase/specs/jls/se21/html/jls-8.html#jls-8.10">[JLS §8.10]</a></p>
+<ul>
+  <li>Không có setter. Muốn "đổi giá" thì tạo record mới: <code>new Mon(m.ten(), 30000)</code>.</li>
+  <li>Record luôn là <code>final</code>: không class nào kế thừa được nó.</li>
+  <li>Record không <code>extends</code> được class khác (nó đã ngầm kế thừa <code>java.lang.Record</code>), nhưng <code>implements</code> interface thì được.</li>
+  <li>Không thêm field thường (field instance) ngoài các component. Thêm method thì thoải mái.</li>
+</ul>
+
+<h3>3.3 · Bẫy: record chỉ "không đổi được" ở lớp ngoài</h3>
+<p>Câu (b) phần Ôn quay lại đây. <code>NongCan.java</code>:</p>
+<pre><code>record Don(String ma, List&lt;String&gt; mon) { }
+
+record DonAnToan(String ma, List&lt;String&gt; mon) {
+    DonAnToan { mon = List.copyOf(mon); }    // chép ra một list KHÔNG sửa được
+}</code></pre>
+<pre><code>javac NongCan.java
+java NongCan</code></pre>
+<div class="expect"><pre><code>Don:        Don[ma=D01, mon=[cà phê, <span class="hl">trà sữa, bánh mì</span>]]
+DonAnToan:  DonAnToan[ma=D02, mon=[cà phê]]
+d2.mon().add → java.lang.UnsupportedOperationException</code></pre></div>
+<p>Field <code>mon</code> là <code>final</code>, nhưng <code>final</code> chỉ khoá <em>tham chiếu</em> (bài 18). Object <code>ArrayList</code> mà nó trỏ tới vẫn bị sửa từ hai phía: qua list gốc người gọi còn giữ (<code>trà sữa</code>), và qua <code>d.mon().add(...)</code> (<code>bánh mì</code>). Cách chữa là <strong>defensive copy</strong> (bản sao phòng thủ): trong compact constructor, chép sang <code>List.copyOf(...)</code>, một list không ai sửa được.</p>
+
+<div class="remember">record = class chứa dữ liệu, compiler tự sinh field <code>private final</code>, constructor, accessor <code>ten()</code>, <code>equals</code>/<code>hashCode</code>/<code>toString</code>. Không setter, không kế thừa. Field collection → <code>List.copyOf</code> trong compact constructor. Không dùng cho JPA entity.</div>
+
+<!-- ============================================================ -->
+<h2>4 · enum</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một kiểu dữ liệu chỉ có <strong>một số giá trị cố định, được đặt tên</strong>, liệt kê ngay khi khai báo. Không ai tạo thêm giá trị mới được. Mỗi giá trị gọi là một <em>hằng enum</em> (enum constant).</dd>
+  <dt>Sinh ra vì</dt><dd>Trước Java 5, người ta dùng hằng số <code>int</code> (<code>MOI = 0</code>, <code>XONG = 2</code>...). Compiler chỉ thấy "một số int", nên truyền số bậy hay nhầm nhóm hằng vẫn biên dịch được.</dd>
+  <dt>Dùng khi</dt><dd>Một thứ chỉ có thể là <em>một trong vài lựa chọn biết trước</em>: trạng thái đơn hàng, size S/M/L, ngày trong tuần, vai trò người dùng (ADMIN, USER).</dd>
+  <dt>Không dùng khi</dt><dd>Danh sách thay đổi thường xuyên hoặc do người dùng tự thêm (danh mục sản phẩm, tên chi nhánh): để trong database. Hoặc khi mỗi lựa chọn cần mang <em>dữ liệu riêng khác nhau</em> cho từng lần dùng: xem sealed ở mục 5.</dd>
+</dl>
+
+<h3>4.1 · Bệnh: hằng số int</h3>
+<p><code>truoc/HangSoInt.java</code>, cách làm phổ biến trước 2004:</p>
+<pre><code>static final int MOI = 0, DANG_PHA = 1, XONG = 2, DA_GIAO = 3;
+static final int SIZE_NHO = 0, SIZE_LON = 1;            // nhóm hằng khác, cũng là int
+
+static void capNhat(String ma, int trangThai) { ... }
+
+capNhat("D01", DANG_PHA);    // đúng
+capNhat("D02", 99);          // 99 là trạng thái gì?
+capNhat("D03", SIZE_LON);    // nhầm nhóm hằng</code></pre>
+<pre><code>cd truoc
+javac HangSoInt.java
+java HangSoInt</code></pre>
+<div class="expect"><pre><code>D01 → trạng thái 1
+D02 → trạng thái <span class="hl">99</span>
+D03 → trạng thái <span class="hl">1</span></code></pre></div>
+<p>Cả 3 dòng đều biên dịch và chạy. Dòng 2 lưu một trạng thái không tồn tại. Dòng 3 tệ hơn: <code>SIZE_LON</code> tình cờ cũng bằng 1, nên đơn D03 bị chuyển sang "đang pha" mà không ai hay. Log in ra số <code>1</code>, phải mở code ra mới biết nghĩa là gì.</p>
+
+<h3>4.2 · Thuốc: enum</h3>
+<pre><code>enum TrangThai { MOI, DANG_PHA, XONG, DA_GIAO }
+
+static void capNhat(String ma, TrangThai t) { ... }
+capNhat("D02", 99);</code></pre>
+<pre><code>cd ../loi
+javac SaiTrangThai.java</code></pre>
+<div class="expect"><pre><code>SaiTrangThai.java:8: error: <span class="hl">incompatible types: int cannot be converted to TrangThai</span></code></pre></div>
+<p>Giờ <code>TrangThai</code> là một <strong>kiểu riêng</strong>, không phải <code>int</code>. Tham số kiểu <code>TrangThai</code> chỉ nhận đúng 4 giá trị đã khai báo (hoặc <code>null</code>). Lỗi bị bắt lúc biên dịch, và in ra thì thấy chữ <code>DANG_PHA</code> chứ không phải số 1.</p>
+
+<h3>4.3 · Enum thật ra là gì: một class có số object cố định</h3>
+<p>Bên dưới, <code>enum TrangThai</code> là một class. Mỗi hằng (<code>MOI</code>, <code>DANG_PHA</code>...) là <strong>một object</strong> của class đó, được tạo đúng một lần khi class được khởi tạo (bài 5), và constructor luôn là <code>private</code> nên không ai <code>new</code> thêm được. Vì là class, enum có thể có field, constructor, method như class thường. <code>EnumDemo.java</code>:</p>
+<pre><code>enum TrangThai {
+    MOI("Mới đặt"), DANG_PHA("Đang pha"), XONG("Pha xong"), DA_GIAO("Đã giao");
+    //  ^ mỗi hằng gọi constructor với tham số trong ngoặc
+
+    private final String nhan;                       // field
+    TrangThai(String nhan) { this.nhan = nhan; }      // constructor (ngầm private)
+    String nhan() { return nhan; }
+    TrangThai tiepTheo() {                           // method
+        return this == DA_GIAO ? DA_GIAO : values()[ordinal() + 1];
+    }
+}</code></pre>
+<p>Mỗi enum có sẵn vài method: <code>values()</code> (mảng mọi hằng, theo thứ tự khai báo), <code>ordinal()</code> (vị trí: MOI=0, DANG_PHA=1...), <code>name()</code> (tên dạng chuỗi <code>"DANG_PHA"</code>), <code>valueOf("DANG_PHA")</code> (chuỗi → hằng).<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Enum.html">[java.lang.Enum]</a></p>
+<p>Vì mỗi giá trị chỉ có <strong>đúng một object</strong>, so sánh enum bằng <code>==</code> là đúng (khác hẳn <code>String</code> ở bài 4, phải dùng <code>equals</code>).</p>
+
+<h3>4.4 · EnumMap: map dành riêng cho key là enum</h3>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một <code>Map</code> mà key bắt buộc là một kiểu enum. Bên trong chỉ là một <strong>mảng</strong>, vị trí thứ <em>i</em> chứa value của hằng có <code>ordinal() == i</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/EnumMap.html">[EnumMap: "represented internally as arrays"]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Key là enum thì đã biết trước tối đa bao nhiêu key, nên không cần băm (hash) và bucket như <code>HashMap</code> (bài 11). Dùng mảng thì nhanh hơn, tốn ít bộ nhớ hơn, và duyệt luôn theo thứ tự khai báo.</dd>
+  <dt>Dùng khi</dt><dd>Đếm/gom nhóm theo enum: số đơn theo trạng thái, doanh thu theo size, cấu hình theo môi trường (DEV, PROD).</dd>
+  <dt>Không dùng khi</dt><dd>Key không phải enum. (Tương tự có <code>EnumSet</code> cho tập hợp các hằng enum.)</dd>
+</dl>
+<pre><code>Map&lt;TrangThai, Integer&gt; dem = new EnumMap&lt;&gt;(TrangThai.class);   // phải đưa class của enum
+for (TrangThai s : donHomNay) dem.merge(s, 1, Integer::sum);       // đếm số đơn mỗi trạng thái</code></pre>
+<pre><code>cd ..
+javac EnumDemo.java
+java EnumDemo</code></pre>
+<div class="expect"><pre><code>DANG_PHA / Đang pha / tiếp theo: XONG
+== an toàn: true
+EnumMap: {MOI=2, XONG=3, DA_GIAO=1}
+valueOf("HUY") → No enum constant EnumDemo.TrangThai.HUY</code></pre></div>
+<ol class="flow">
+  <li>Dòng 3: thứ tự in ra là thứ tự khai báo (MOI, XONG, DA_GIAO), không phải thứ tự thêm vào. <code>DANG_PHA</code> không có vì chưa đơn nào ở trạng thái đó.</li>
+  <li>Dòng 4: <code>valueOf</code> với chuỗi không khớp hằng nào thì ném <code>IllegalArgumentException</code>. Hay gặp khi chuyển chuỗi từ request hoặc database sang enum, nhớ xử lý.</li>
+</ol>
+<p><strong>Lưu ý khi lưu database:</strong> lưu <code>name()</code>, đừng lưu <code>ordinal()</code>. Nếu sau này ai chèn hằng <code>HUY</code> vào giữa danh sách, ordinal của các hằng phía sau đều lệch 1, và mọi dữ liệu cũ bị đọc sai.</p>
+
+<h3>4.5 · enum làm singleton</h3>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Singleton</strong> là một mẫu thiết kế: một class mà cả chương trình chỉ được có <strong>đúng một object</strong>, ai cần thì dùng chung object đó.</dd>
+  <dt>Sinh ra vì</dt><dd>Một số thứ chỉ nên có một: bộ cấu hình, bộ đếm toàn cục, kết nối tới một tài nguyên dùng chung. Hai bản sẽ lệch nhau.</dd>
+  <dt>Dùng khi</dt><dd>Code Java thuần (không có Spring) cần một object dùng chung duy nhất.</dd>
+  <dt>Không dùng khi</dt><dd>Đang dùng Spring: bean mặc định đã là singleton do container quản lý, không cần tự viết.</dd>
+</dl>
+<p>Cách viết cổ điển: constructor <code>private</code> (ngoài class không <code>new</code> được) và một field <code>static final INSTANCE</code>. Vấn đề: ở bài 19 bạn đã thấy reflection gọi được cả constructor <code>private</code>. <code>Singleton.java</code> thử phá cả hai cách:</p>
+<pre><code>static class CauHinhClass {                      // cách cổ điển
+    static final CauHinhClass INSTANCE = new CauHinhClass();
+    private CauHinhClass() { }
+}
+enum CauHinhEnum { INSTANCE }                    // cách dùng enum: một hằng duy nhất
+
+c1.setAccessible(true);  c1.newInstance();        // reflection gọi constructor private</code></pre>
+<pre><code>javac Singleton.java
+java Singleton</code></pre>
+<div class="expect"><pre><code>Class: bản thứ hai khác bản gốc? <span class="hl">true</span>
+Enum: <span class="hl">Cannot reflectively create enum objects</span></code></pre></div>
+<p>Với class thường, reflection tạo được object thứ hai: singleton bị phá. Với enum, JVM từ chối thẳng. Enum còn tự xử lý đúng khi serialize/deserialize (không sinh object mới). Vì thế <em>Effective Java</em> (Item 3) khuyên dùng enum một phần tử làm singleton.<a class="cite" href="https://www.oreilly.com/library/view/effective-java-3rd/9780134686097/">[Effective Java, Item 3]</a></p>
+
+<div class="remember">enum = kiểu có vài giá trị cố định, mỗi giá trị là một object duy nhất → so sánh bằng <code>==</code>. Có field/method được. <code>EnumMap</code>/<code>EnumSet</code> khi key là enum. Lưu DB bằng <code>name()</code>. Singleton tự viết → <code>enum { INSTANCE }</code>.</div>
+
+<!-- ============================================================ -->
+<h2>5 · sealed</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Từ khoá đặt trước một class hoặc interface để nói: <strong>"chỉ những class sau đây được phép kế thừa / implements tôi"</strong>. Danh sách đó ghi sau từ khoá <code>permits</code>. Class nào ngoài danh sách mà cố kế thừa thì lỗi biên dịch. ("sealed" nghĩa là "được niêm phong".)</dd>
+  <dt>Sinh ra vì</dt><dd>Trước Java 17 chỉ có hai lựa chọn: <code>final</code> (không ai kế thừa) hoặc để mở (ai cũng kế thừa). Không có cách nói "đúng 3 class này thôi". Hậu quả: code xử lý không bao giờ chắc đã gặp đủ mọi loại, phải thêm nhánh <code>else throw</code> "phòng hờ", và lỗi chỉ lộ ra lúc chạy.</dd>
+  <dt>Dùng khi</dt><dd>Một khái niệm có <strong>một số <em>loại</em> cố định, và mỗi loại mang dữ liệu khác nhau</strong>: cách thanh toán (tiền mặt: số tiền; thẻ: số tiền + ngân hàng), kết quả gọi API (thành công: dữ liệu; thất bại: mã lỗi + thông báo), các loại sự kiện, các hình (tròn: bán kính; chữ nhật: dài + rộng).</dd>
+  <dt>Không dùng khi</dt><dd>Bạn <em>muốn</em> người khác tự thêm loại mới: interface trong thư viện hoặc framework (ví dụ <code>Repository</code>, <code>Comparator</code>: ai cũng phải implements được).</dd>
+</dl>
+
+<h3>5.1 · Ba mức kế thừa</h3>
+<table>
+<tr><th>Khai báo</th><th>Ai được kế thừa?</th><th>Ví dụ</th></tr>
+<tr><td><code>final class A</code></td><td>Không ai</td><td><code>String</code>, mọi record</td></tr>
+<tr><td><code>sealed interface A permits B, C</code></td><td><strong>Chỉ B và C</strong></td><td>Cách thanh toán</td></tr>
+<tr><td><code>interface A</code> (bình thường)</td><td>Bất kỳ ai</td><td><code>Comparator</code>, <code>Runnable</code></td></tr>
+</table>
+
+<h3>5.2 · Bệnh: interface thường, ai cũng thêm được</h3>
+<p>Quán có 2 cách thanh toán. Hàm <code>phi()</code> tính phí theo từng loại. Rồi một đồng nghiệp thêm <code>ViDienTu</code> ở chỗ khác mà không biết hàm <code>phi()</code> tồn tại (<code>truoc/TruocSealed.java</code>):</p>
+<pre><code>interface ThanhToan { long soTien(); }
+record TienMat(long soTien) implements ThanhToan { }
+record The(long soTien, String nganHang) implements ThanhToan { }
+record ViDienTu(long soTien, String vi) implements ThanhToan { }     // mới thêm
+
+static long phi(ThanhToan t) {
+    if (t instanceof TienMat) {
+        return 0;
+    } else if (t instanceof The) {
+        The th = (The) t;                       // phải tự ép kiểu
+        return th.soTien() * 2 / 100;
+    } else {
+        throw new IllegalStateException("Không biết loại thanh toán: " + t);
+    }
+}</code></pre>
+<pre><code>cd truoc
+javac TruocSealed.java
+java TruocSealed</code></pre>
+<div class="expect"><pre><code>Thẻ: phí 2000
+Exception in thread "main" <span class="hl">java.lang.IllegalStateException: Không biết loại thanh toán: ViDienTu[...]</span></code></pre></div>
+<p>Biên dịch không lỗi. Chương trình chỉ nổ <strong>lúc chạy</strong>, khi có khách trả bằng ví, nghĩa là trên production. Compiler không thể giúp, vì với interface thường, danh sách class implements là vô hạn: ai, ở đâu, lúc nào cũng có thể thêm.</p>
+
+<h3>5.3 · Thuốc: sealed</h3>
+<pre><code>sealed interface ThanhToan permits TienMat, The, ViDienTu { }
+record TienMat(long soTien) implements ThanhToan { }
+record The(long soTien, String nganHang) implements ThanhToan { }
+record ViDienTu(long soTien, String vi) implements ThanhToan { }</code></pre>
+<p>Giờ compiler biết chắc: một <code>ThanhToan</code> <strong>chỉ có thể</strong> là <code>TienMat</code>, <code>The</code> hoặc <code>ViDienTu</code>. Ai thêm class ngoài danh sách thì bị chặn (<code>loi/NgoaiDanhSach.java</code>):</p>
+<pre><code>cd ../loi
+javac NgoaiDanhSach.java</code></pre>
+<div class="expect"><pre><code>NgoaiDanhSach.java:4: error: class is not allowed to extend sealed class: ThanhToan (as it is not listed in its 'permits' clause)</code></pre></div>
+<p>Tự <code>sealed</code> chỉ mới là "khoá cửa". Giá trị thật đến ở mục 6: vì compiler biết danh sách đầy đủ, nó kiểm tra được <code>switch</code> của bạn đã xử lý đủ mọi loại chưa.</p>
+<p><strong>Ba luật cần nhớ</strong> (đã chạy thử từng luật trên JDK 21):<a class="cite" href="https://openjdk.org/jeps/409">[JEP 409]</a></p>
+<ol>
+  <li>Mỗi class con phải tự ghi một trong ba: <code>final</code> (dừng ở đây), <code>sealed</code> (niêm phong tiếp, có <code>permits</code> riêng), hoặc <code>non-sealed</code> (mở lại cho ai cũng kế thừa). Quên thì lỗi <code>sealed, non-sealed or final modifiers expected</code>. Record vốn đã <code>final</code> nên không cần ghi.</li>
+  <li>Class con phải ở <strong>cùng package</strong> (hoặc cùng module nếu project dùng module). Khác package thì lỗi <code>cannot extend a sealed class in a different package</code>.</li>
+  <li>Nếu mọi class con nằm <strong>cùng một file</strong> với interface, có thể bỏ <code>permits</code>: compiler tự lấy các class trong file đó.</li>
+</ol>
+
+<h3>5.4 · sealed khác enum thế nào?</h3>
+<p>Cả hai đều nói "chỉ có vài lựa chọn cố định", nên rất dễ lẫn. Khác biệt nằm ở <em>cái gì</em> cố định:</p>
+<table>
+<tr><th></th><th><code>enum TrangThai</code></th><th><code>sealed interface ThanhToan</code></th></tr>
+<tr><td>Cố định cái gì</td><td>Số <strong>object</strong>: đúng 4 object, mãi mãi</td><td>Số <strong>loại (class)</strong>: đúng 3 class, nhưng mỗi class tạo bao nhiêu object cũng được</td></tr>
+<tr><td>Dữ liệu</td><td>Mọi hằng có cùng các field, giá trị gắn sẵn lúc khai báo</td><td>Mỗi loại có field <strong>khác nhau</strong>, giá trị khác nhau mỗi lần tạo</td></tr>
+<tr><td>Ví dụ</td><td><code>TrangThai.XONG</code> (chỉ có một)</td><td><code>new The(100000, "ACB")</code>, <code>new The(50000, "VCB")</code>...</td></tr>
+<tr><td>Câu hỏi để chọn</td><td colspan="2">"Mỗi lựa chọn có cần mang dữ liệu riêng cho từng lần dùng không?" Không → <code>enum</code>. Có → <code>sealed</code> + <code>record</code>.</td></tr>
+</table>
+
+<div class="remember">sealed = "chỉ những class trong <code>permits</code> được kế thừa". Dùng cho khái niệm có vài <em>loại</em> cố định, mỗi loại mang dữ liệu khác nhau (hay đi cùng record). Class con: <code>final</code>/<code>sealed</code>/<code>non-sealed</code>, cùng package. Không cần dữ liệu riêng mỗi lần → dùng enum.</div>
+
+<!-- ============================================================ -->
+<h2>6 · Pattern matching cho switch</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Cho phép <code>switch</code> rẽ nhánh theo <strong>kiểu của object</strong> (nó là <code>TienMat</code> hay <code>The</code>?), đồng thời lấy luôn dữ liệu bên trong ra biến, không cần ép kiểu.</dd>
+  <dt>Sinh ra vì</dt><dd><code>switch</code> cũ chỉ nhận số, <code>String</code>, enum, và chỉ so sánh với hằng. Muốn xử lý theo kiểu object phải viết chuỗi <code>if instanceof</code> + ép kiểu (như <code>phi()</code> ở 5.2): dài, dễ ép nhầm kiểu, và compiler không biết bạn có quên loại nào không.</dd>
+  <dt>Dùng khi</dt><dd>Xử lý khác nhau cho từng loại của một <code>sealed</code> type, hoặc cần lấy dữ liệu từ record.</dd>
+  <dt>Không dùng khi</dt><dd>Hành vi nên nằm ngay trong class (gọi method override như bài 7 là đủ, ví dụ <code>hinh.dienTich()</code>). Pattern matching hợp khi <em>logic xử lý nằm ngoài</em> các class dữ liệu: tính phí, xuất báo cáo, chuyển sang JSON.</dd>
+</dl>
+
+<h3>6.1 · "Pattern" là gì?</h3>
+<p>Một <strong>pattern</strong> (mẫu) làm hai việc cùng lúc: <em>kiểm tra</em> object có khớp hình dạng không, và nếu khớp thì <em>lấy dữ liệu ra biến</em>. Java đưa pattern vào dần dần:</p>
+<table>
+<tr><th>Phiên bản</th><th>Cách viết</th><th>Ý nghĩa</th></tr>
+<tr><td>Trước Java 16</td><td><code>if (t instanceof The) { The th = (The) t; ... }</code></td><td>Kiểm tra rồi tự ép kiểu, lặp tên kiểu 3 lần</td></tr>
+<tr><td>Java 16</td><td><code>if (t instanceof The th) { ... }</code></td><td><strong>Type pattern</strong>: khớp thì gán luôn vào biến <code>th</code></td></tr>
+<tr><td>Java 21</td><td><code>case The(long tien, String nh) -&gt; ...</code></td><td><strong>Record pattern</strong> trong <code>switch</code>: khớp thì bóc luôn từng field của record</td></tr>
+</table>
+
+<h3>6.2 · Viết lại hàm phí</h3>
+<p><code>ThanhToanDemo.java</code> (dùng sealed interface ở 5.3):</p>
+<pre><code>static long phi(ThanhToan t) {
+    return switch (t) {
+        case TienMat tm -&gt; 0;
+        case The(long tien, String nh) when nh.equals("VCB") -&gt; 0;
+        case The(long tien, String nh) -&gt; tien * 2 / 100;
+        case ViDienTu v -&gt; v.soTien() / 100;
+    };
+}</code></pre>
+<pre><code>cd ..
+javac ThanhToanDemo.java
+java ThanhToanDemo</code></pre>
+<div class="expect"><pre><code>TienMat[soTien=50000] → phí 0
+The[soTien=100000, nganHang=VCB] → phí 0
+The[soTien=100000, nganHang=ACB] → phí 2000
+ViDienTu[soTien=80000, vi=MoMo] → phí 800</code></pre></div>
+<p>Đọc từng dòng:</p>
+<ol class="flow">
+  <li><code>return switch (t) { ... };</code>: đây là <em>switch expression</em> (Java 14), tức là switch <strong>trả về một giá trị</strong>. Mũi tên <code>-&gt;</code> nghĩa là "trường hợp này thì kết quả là...", không cần <code>break</code>.</li>
+  <li><code>case TienMat tm</code>: <strong>type pattern</strong>. Nếu <code>t</code> là <code>TienMat</code> thì gán vào biến <code>tm</code> (kiểu <code>TienMat</code>, không cần ép).</li>
+  <li><code>case The(long tien, String nh)</code>: <strong>record pattern</strong>. Nếu <code>t</code> là <code>The</code> thì gọi luôn các accessor và gán vào <code>tien</code>, <code>nh</code>.<a class="cite" href="https://openjdk.org/jeps/440">[JEP 440]</a></li>
+  <li><code>when nh.equals("VCB")</code>: gọi là <strong>guard</strong> (điều kiện canh cửa). Case chỉ khớp khi kiểu đúng <em>và</em> điều kiện đúng. Ở đây: thẻ VCB miễn phí.</li>
+  <li>Các case được thử <strong>từ trên xuống</strong>, case đầu tiên khớp sẽ chạy. Thẻ VCB khớp dòng 2 nên không tới dòng 3. Nếu đảo hai dòng, dòng có <code>when</code> không bao giờ được tới, và compiler báo <code>this case label is dominated by a preceding case label</code>.</li>
+  <li><strong>Không có <code>default</code>.</strong> Compiler biết <code>ThanhToan</code> chỉ có 3 loại (nhờ sealed), và cả 3 đã có case.</li>
+</ol>
+
+<h3>6.3 · Exhaustive: compiler kiểm tra bạn xử lý đủ chưa</h3>
+<p><strong>Exhaustive</strong> nghĩa là "phủ hết mọi trường hợp có thể". Một switch expression bắt buộc phải exhaustive.<a class="cite" href="https://openjdk.org/jeps/441">[JEP 441]</a> Thử quên ví điện tử (<code>loi/ThieuCase.java</code>):</p>
+<pre><code>return switch (t) {
+    case TienMat tm -&gt; 0;
+    case The th -&gt; th.soTien() * 2 / 100;
+};</code></pre>
+<pre><code>cd loi
+javac ThieuCase.java</code></pre>
+<div class="expect"><pre><code>ThieuCase.java:8: error: <span class="hl">the switch expression does not cover all possible input values</span></code></pre></div>
+<p>So với mục 5.2: cùng một lỗi "quên ví điện tử", nhưng giờ bị bắt <strong>lúc biên dịch</strong> thay vì nổ trên production. Khi quán thêm loại thanh toán mới, bạn thêm nó vào <code>permits</code>, và <em>mọi</em> switch trên <code>ThanhToan</code> trong project đều báo lỗi, chỉ đúng chỗ phải sửa.</p>
+<p>Vì vậy: <strong>đừng thêm <code>default</code></strong> vào switch trên sealed type. <code>default</code> khớp với mọi loại còn lại, kể cả loại thêm sau này, nên compiler sẽ im lặng và bạn mất đúng lợi ích này.</p>
+
+<h3>6.4 · Bonus: switch xử lý được null</h3>
+<p>Switch cũ gặp <code>null</code> thì ném <code>NullPointerException</code>. Java 21 cho phép viết <code>case null</code> (<code>SwitchNull.java</code>):</p>
+<pre><code>String kq = switch (s) {
+    case null -&gt; "chưa chọn size";
+    case NHO -&gt; "nhỏ";
+    case LON -&gt; "lớn";
+};</code></pre>
+<div class="expect"><pre><code>switch cũ gặp null → NullPointerException
+switch Java 21: chưa chọn size</code></pre></div>
+
+<div class="remember">Pattern = kiểm tra kiểu + lấy dữ liệu ra biến. <code>case The th</code> (type pattern), <code>case The(long t, String nh)</code> (record pattern), <code>when ...</code> (guard). Case xét từ trên xuống. Switch trên sealed type không cần và <strong>không nên</strong> có <code>default</code>: thiếu case thì lỗi biên dịch.</div>
+
+<!-- ============================================================ -->
+<h2>7 · Gặp tình huống nào, chọn gì?</h2>
+<table>
+<tr><th>Tình huống</th><th>Chọn</th><th>Vì sao</th></tr>
+<tr><td>Size đồ uống: S, M, L</td><td><code>enum</code></td><td>Vài giá trị cố định, không mang dữ liệu riêng mỗi lần dùng</td></tr>
+<tr><td>Dữ liệu trả về từ API: tên, giá, danh sách topping</td><td><code>record</code></td><td>Chỉ chứa giá trị, không cần đổi. Nhớ <code>List.copyOf</code> cho topping</td></tr>
+<tr><td>Kết quả gọi dịch vụ thanh toán: thành công (mã giao dịch) hoặc thất bại (mã lỗi, lý do)</td><td><code>sealed</code> + 2 <code>record</code></td><td>Đúng 2 loại, mỗi loại mang dữ liệu khác nhau. Xử lý bằng switch</td></tr>
+<tr><td>Đơn hàng có trạng thái thay đổi theo thời gian, lưu bằng JPA</td><td>class thường</td><td>Cần setter, JPA cần class không final</td></tr>
+<tr><td>Interface <code>ThongBao</code> mà team khác sẽ tự viết thêm cách gửi (email, SMS, Zalo...)</td><td>interface thường</td><td>Muốn người khác mở rộng, nên không niêm phong</td></tr>
+</table>
+
+<h2>8 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q24"></div>
+<script type="application/json" id="q24">[
+ {"q":"Vì sao Java thêm <code>enum</code> thay cho các hằng số <code>static final int</code>?",
+  "options":["Hằng int chạy chậm hơn enum","Hằng int không in ra được","Compiler không chặn được số bậy","Hằng int tốn nhiều bộ nhớ"],
+  "answer":2,
+  "why":"Với hằng int, tham số chỉ là <code>int</code>: truyền 99 hay hằng của nhóm khác vẫn biên dịch được. Enum là một kiểu riêng, chỉ nhận đúng các giá trị đã khai báo."},
+ {"q":"<code>record Mon(String ten, int gia) { }</code>. Gọi gì để đọc tên món?",
+  "options":["m.getTen()","m.ten","m.get(\"ten\")","m.ten()"],
+  "answer":3,
+  "why":"Record sinh accessor trùng tên component: <code>ten()</code>, không có chữ get. Field <code>ten</code> là <code>private</code>."},
+ {"q":"<code>record Don(List&lt;String&gt; mon) { }</code>. Sau khi tạo, ai đó gọi <code>don.mon().add(\"trà\")</code>. Kết quả?",
+  "options":["List bên trong bị sửa, không lỗi","Lỗi biên dịch vì record bất biến","Ném lỗi UnsupportedOperationException ngay khi gọi add","Record tự chép list rồi mới thêm"],
+  "answer":0,
+  "why":"<code>final</code> chỉ khoá tham chiếu (bài 18). Phải tự <code>List.copyOf(mon)</code> trong compact constructor thì list mới không sửa được."},
+ {"q":"Kết quả gọi API có 2 khả năng: <code>ThanhCong(String maGD)</code> hoặc <code>ThatBai(int maLoi, String lyDo)</code>. Nên mô hình thế nào?",
+  "options":["Một enum có hai hằng số","Một sealed interface cùng hai record","Một class thường có các setter","Hai hằng số static final int"],
+  "answer":1,
+  "why":"Đúng 2 <em>loại</em>, mỗi loại mang dữ liệu khác nhau và khác nhau mỗi lần gọi. Enum chỉ có số object cố định, không mang dữ liệu riêng mỗi lần → sealed + record."},
+ {"q":"Switch trên sealed interface có 3 record, đủ 3 case, không có default. Bạn thêm record thứ 4 vào <code>permits</code>. Chuyện gì xảy ra?",
+  "options":["Chạy bình thường, record mới ra 0","Ném MatchException lúc chạy khi gặp record","Lỗi biên dịch: switch chưa phủ hết","Compiler tự sinh thêm case cho nó"],
+  "answer":2,
+  "why":"Switch expression phải exhaustive. Thiếu case cho loại mới thì <code>javac</code> báo <code>does not cover all possible input values</code>. Nếu có <code>default</code>, bạn mất cảnh báo này."},
+ {"q":"(Ôn bài 19) Vì sao <code>enum { INSTANCE }</code> là singleton an toàn hơn constructor <code>private</code>?",
+  "options":["JVM chặn reflection tạo thêm enum","Enum được lưu trong vùng Metaspace","Enum chạy nhanh hơn class thường","Constructor private bị JIT bỏ qua"],
+  "answer":0,
+  "why":"<code>setAccessible(true)</code> gọi được constructor private và tạo bản thứ hai. Với enum, <code>newInstance</code> ném <code>Cannot reflectively create enum objects</code>."}
+]</script>
+
+<h2>9 · Thử thách: nhận thêm "chuyển khoản"</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có sealed interface <code>ThanhToan</code> với 2 loại (<code>TienMat</code>, <code>The</code>) và hàm <code>moTa</code> dùng <code>switch</code>. Nhiệm vụ:</p>
+<ol>
+  <li>Thêm <code>record ChuyenKhoan(long soTien, String noiDung)</code> vào sealed interface (sửa cả <code>permits</code>). <strong>Chưa sửa switch</strong>, chạy <code>javac Challenge.java</code> và đọc lỗi: compiler chỉ vào dòng nào?</li>
+  <li>Sửa <code>moTa</code>, dùng <strong>record pattern</strong> (bóc field), để in <code>Chuyển khoản 70000 (D07)</code>.</li>
+  <li>Thêm <code>new ChuyenKhoan(70000, "D07")</code> vào mảng trong <code>main</code>.</li>
+  <li>Viết 1–2 câu trả lời: nếu viết bằng chuỗi <code>if/else instanceof</code> như mục 5.2 thì bước 1 sẽ khác thế nào?</li>
+</ol>
+<p>Kết quả mong muốn:</p>
+<div class="expect"><pre><code>Tiền mặt 50000
+Thẻ ACB 100000
+Chuyển khoản 70000 (D07)</code></pre></div>
+<details><summary>Xem lời giải</summary>
+<pre><code>sealed interface ThanhToan permits TienMat, The, ChuyenKhoan { }
+record ChuyenKhoan(long soTien, String noiDung) implements ThanhToan { }
+
+case ChuyenKhoan(long tien, String nd) -&gt; "Chuyển khoản " + tien + " (" + nd + ")";</code></pre>
+<p>Bước 1: <code>javac</code> báo <code>Challenge.java:9: error: the switch expression does not cover all possible input values</code>, trỏ vào <code>switch</code> trong <code>moTa</code>. Bước 4: với <code>if/else</code>, bước 1 biên dịch bình thường, lỗi chỉ hiện ra lúc chạy khi gặp một <code>ChuyenKhoan</code> (rơi vào nhánh <code>else throw</code>).</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: record, enum, sealed trông thế nào trong bytecode</summary>
+<pre><code>javap -p 'RecordDemo$Mon'</code></pre>
+<div class="expect"><pre><code>final class RecordDemo$Mon extends java.lang.Record {
+  private final java.lang.String ten;
+  private final int gia;
+  public final java.lang.String toString();
+  public final int hashCode();
+  public final boolean equals(java.lang.Object);
+  public java.lang.String ten();
+  ...</code></pre></div>
+<pre><code>javap -p 'EnumDemo$TrangThai' | head -6</code></pre>
+<div class="expect"><pre><code>final class EnumDemo$TrangThai extends java.lang.Enum&lt;EnumDemo$TrangThai&gt; {
+  public static final EnumDemo$TrangThai MOI;
+  public static final EnumDemo$TrangThai DANG_PHA;
+  ...
+  private static final EnumDemo$TrangThai[] $VALUES;</code></pre></div>
+<p>Record là class <code>final</code> kế thừa <code>java.lang.Record</code>. Enum là class <code>final</code> kế thừa <code>java.lang.Enum</code>, mỗi hằng là một field <code>public static final</code> được tạo trong khối static (bài 5). Compiler chỉ viết hộ những gì bạn từng tự viết tay.</p>
+<pre><code>javap -v 'ThanhToanDemo$ThanhToan' | grep -A3 PermittedSubclasses
+javap -c -p ThanhToanDemo | grep typeSwitch</code></pre>
+<div class="expect"><pre><code>PermittedSubclasses:
+  ThanhToanDemo$TienMat
+  ThanhToanDemo$The
+  ThanhToanDemo$ViDienTu
+      11: invokedynamic #13,  0     // InvokeDynamic #0:typeSwitch:(Ljava/lang/Object;I)I</code></pre></div>
+<p>Danh sách <code>permits</code> được ghi vào class file (attribute <code>PermittedSubclasses</code>), nên JVM cũng kiểm tra lúc nạp class. <code>switch</code> theo kiểu được dịch thành <code>invokedynamic</code> tới <code>SwitchBootstraps.typeSwitch</code>, cùng cơ chế với nối chuỗi (bài 4) và lambda (bài 23).<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/runtime/SwitchBootstraps.html">[SwitchBootstraps]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: phần <strong>"Motivation"</strong> của <a href="https://openjdk.org/jeps/409">JEP 409 (sealed)</a> và <a href="https://openjdk.org/jeps/441">JEP 441 (switch)</a>. Đây là chính những người thiết kế Java giải thích "vì sao sinh ra". Sau đó: <a href="https://dev.java/learn/records/">dev.java: Records</a> và <a href="https://dev.java/learn/classes-objects/enums/">dev.java: Enums</a>. Sách: <em>Effective Java</em>, Item 3 (singleton), Item 34 (dùng enum thay hằng int), Item 37 (<code>EnumMap</code>).</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Record dùng làm request body trong Spring được không?", "<code>switch</code> trên enum có cần default không?", "Khi nào nên dùng <code>non-sealed</code>?"... Nhớ gửi kết quả quiz và câu trả lời bước 4 của thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0025-comparator-treemap-cme.html">← Bài 25: Sắp xếp, TreeMap, LinkedHashMap, CME</a><a href="../reference/lo-trinh.html">Lộ trình →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

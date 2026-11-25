@@ -208,7 +208,7 @@ tôi là Con, tên Bình</code></pre></div>
 
 <details class="deep"><summary>Đào sâu: <code>this</code> bị lộ ra ngoài khi constructor chưa xong</summary>
 <p>Có một biến thể nguy hiểm hơn của bẫy ở mục 6: constructor <strong>đưa <code>this</code> ra ngoài</strong> trước khi chạy xong, ví dụ đăng ký <code>this</code> làm listener, bỏ <code>this</code> vào một list static, hoặc khởi động một thread dùng <code>this</code>. Nơi nhận có thể dùng object khi field của nó chưa được gán.</p>
-<p>Điều này còn phá luôn đảm bảo của field <code>final</code> (sẽ học kỹ ở bài 16): JLS §17.5 chỉ đảm bảo các thread khác thấy đúng giá trị field <code>final</code> nếu <em>"do not write a reference to the object being constructed in a place where another thread can see it before the object's constructor is finished"</em>.<a class="cite" href="https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html#jls-17.5">[JLS §17.5]</a> Tóm lại: <strong>constructor chỉ nên làm một việc là khởi tạo field, không gọi method có thể bị override, và không đưa <code>this</code> ra ngoài.</strong></p>
+<p>Điều này còn phá luôn đảm bảo của field <code>final</code> (sẽ học kỹ ở bài 18): JLS §17.5 chỉ đảm bảo các thread khác thấy đúng giá trị field <code>final</code> nếu <em>"do not write a reference to the object being constructed in a place where another thread can see it before the object's constructor is finished"</em>.<a class="cite" href="https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html#jls-17.5">[JLS §17.5]</a> Tóm lại: <strong>constructor chỉ nên làm một việc là khởi tạo field, không gọi method có thể bị override, và không đưa <code>this</code> ra ngoài.</strong></p>
 </details>
 
 <hr>

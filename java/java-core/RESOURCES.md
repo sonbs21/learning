@@ -63,6 +63,12 @@
 - [Javadoc TreeMap](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/TreeMap.html), [LinkedHashMap](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/LinkedHashMap.html), [Comparable](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Comparable.html)
   Use for: NavigableMap (floor/ceiling/subMap), LRU bằng removeEldestEntry, "consistent with equals".
 
+- [dev.java — Using Records to Model Immutable Data](https://dev.java/learn/records/), [dev.java — Enums](https://dev.java/learn/classes-objects/enums/), JEP [395](https://openjdk.org/jeps/395) (record), [409](https://openjdk.org/jeps/409) (sealed), [440](https://openjdk.org/jeps/440) (record patterns), [441](https://openjdk.org/jeps/441) (switch pattern)
+  Use for: Java hiện đại (bài 24). JEP 441 "Motivation" giải thích vì sao chuỗi instanceof dễ sai. Kèm Javadoc EnumMap, SwitchBootstraps; Effective Java Item 3, 37.
+
+- [HashMap.java JDK 21 — "Implementation notes"](https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java), [JEP 180](https://openjdk.org/jeps/180), [Wikipedia: Red–black tree](https://en.wikipedia.org/wiki/Red%E2%80%93black_tree), [USFCA Red/Black Tree Visualization](https://www.cs.usfca.edu/~galles/visualization/RedBlack.html)
+  Use for: bài 11–13 (bucket, treeify 8/64/6, Poisson, TreeNode ~2x size, thứ tự hash → compareTo → tieBreakOrder; luật cây đỏ-đen, h < 2·log₂(n+1)).
+
 ## Wisdom (Communities)
 
 - [r/java](https://www.reddit.com/r/java/)

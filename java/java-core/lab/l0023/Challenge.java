@@ -1,20 +1,16 @@
-import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
 
 public class Challenge {
-    record Don(String ma, boolean vip, long tong) { }
-
     public static void main(String[] args) {
-        List<Don> ds = new ArrayList<>(List.of(
-            new Don("D05", false, 120_000), new Don("D02", true, 80_000),
-            new Don("D09", false, 300_000), new Don("D01", true, 80_000),
-            new Don("D07", true, 250_000)));
+        List<String> tu = IntStream.range(0, 200_000).mapToObj(i -> "x".repeat(i % 5 + 1)).toList();
 
-        // TODO: sắp xếp: khách VIP lên trước; cùng nhóm thì tổng tiền GIẢM dần; bằng tiền thì mã TĂNG dần
-        Comparator<Don> thuTu = Comparator.comparing(Don::ma);   // sửa dòng này
+        // TODO: đếm số từ theo độ dài. Code dưới đây SAI khi chạy parallel. Sửa lại.
+        Map<Integer, Integer> dem = new HashMap<>();
+        tu.parallelStream().forEach(w -> dem.merge(w.length(), 1, Integer::sum));
 
-        ds.sort(thuTu);
-        ds.forEach(d -> System.out.println(d.ma() + " vip=" + d.vip() + " tong=" + d.tong()));
+        System.out.println(dem + "  (mỗi độ dài đúng phải là 40000)");
     }
 }

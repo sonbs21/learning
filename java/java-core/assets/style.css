@@ -116,3 +116,13 @@ th { font-weight: 600; }
 details.deep { border: 1px dashed var(--rule); border-radius: 8px; padding: .5rem 1rem; margin: 1.5rem 0; }
 details.deep > summary { font-weight: 600; }
 details.deep > summary::after { content: " (không bắt buộc — đọc khi đã hiểu phần trên)"; font-weight: 400; color: var(--muted); font-size: .85rem; }
+
+/* Concept card (added after learner feedback 2026-11-20: "không biết nó là gì, dùng khi nào, sinh ra vì sao").
+   Every new concept gets one card, BEFORE examples:
+   <dl class="concept"><dt>Là gì</dt><dd>...</dd><dt>Sinh ra vì</dt><dd>...</dd>
+   <dt>Dùng khi</dt><dd>...</dd><dt>Không dùng khi</dt><dd>...</dd></dl> */
+dl.concept { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0; margin: 1.2rem 0; border: 1px solid var(--rule); border-left: 4px solid var(--accent); border-radius: 8px; overflow: hidden; }
+dl.concept dt { margin: 0; padding: .55rem .8rem; font-weight: 700; font-size: .85rem; color: var(--accent); background: var(--accent-soft); border-bottom: 1px solid var(--rule); }
+dl.concept dd { margin: 0; padding: .55rem .9rem; border-bottom: 1px solid var(--rule); }
+dl.concept dt:last-of-type, dl.concept dd:last-of-type { border-bottom: none; }
+@media (max-width: 520px) { dl.concept { grid-template-columns: 1fr; } dl.concept dt { border-bottom: none; } }

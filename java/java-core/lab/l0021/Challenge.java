@@ -1,16 +1,34 @@
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.stream.IntStream;
-
 public class Challenge {
+    record R(String ten) implements AutoCloseable {
+        R { System.out.println("mở " + ten); }
+        public void close() { System.out.println("đóng " + ten); }
+    }
+
+    static int dem() {
+        int x = 1;
+        try {
+            return x;
+        } finally {
+            x = 99;
+            System.out.println("finally: x = " + x);
+        }
+    }
+
+    static void doiLoi() {
+        try {
+            throw new RuntimeException("A");
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("B");
+        } finally {
+            System.out.println("finally của doiLoi");
+        }
+    }
+
     public static void main(String[] args) {
-        List<String> tu = IntStream.range(0, 200_000).mapToObj(i -> "x".repeat(i % 5 + 1)).toList();
-
-        // TODO: đếm số từ theo độ dài. Code dưới đây SAI khi chạy parallel. Sửa lại.
-        Map<Integer, Integer> dem = new HashMap<>();
-        tu.parallelStream().forEach(w -> dem.merge(w.length(), 1, Integer::sum));
-
-        System.out.println(dem + "  (mỗi độ dài đúng phải là 40000)");
+        System.out.println("dem() = " + dem());
+        try { doiLoi(); } catch (Exception e) { System.out.println("bắt: " + e.getMessage()); }
+        try (R a = new R("1"); R b = new R("2")) {
+            System.out.println("thân try");
+        }
     }
 }

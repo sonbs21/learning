@@ -173,7 +173,7 @@ set.contains(b) = <span class="hl">false</span></code></pre></div>
 <h2>7 · Những method không override được, và chuyện của Spring</h2>
 <p>Override chỉ áp dụng cho method <strong>thường</strong> (method của object). Các loại sau thì không:</p>
 <ul>
-  <li><strong><code>final</code></strong>: bị cấm override (học kỹ ở bài 16).</li>
+  <li><strong><code>final</code></strong>: bị cấm override (học kỹ ở bài 18).</li>
   <li><strong><code>private</code></strong>: class con không nhìn thấy, nên viết method trùng tên ở con chỉ là một method mới hoàn toàn.</li>
   <li><strong>Constructor</strong>: không được kế thừa, nên cũng không override được.</li>
   <li><strong><code>static</code></strong>: con viết method static trùng chữ ký thì gọi là <strong>che</strong> (hiding), không phải override.<a class="cite" href="https://docs.oracle.com/javase/specs/jls/se21/html/jls-8.html#jls-8.4.8.2">[JLS §8.4.8.2]</a></li>
@@ -191,7 +191,7 @@ java StaticHide</code></pre>
 x.ten()  = <span class="hl">Cha</span></code></pre></div>
 <p>Method static không gắn với object nào (bài 6: không có <code>this</code>), nên chẳng có "object thật" để JVM nhìn vào. Compiler chọn theo kiểu khai báo <code>Cha</code>, giống như overload. (Đó cũng là lý do nên gọi static bằng tên class, <code>Cha.ten()</code>, chứ đừng gọi qua biến.)</p>
 
-<p><strong>Liên hệ Spring (xem trước, học kỹ ở bài 17).</strong> Khi bean không có interface, Spring dùng CGLIB tạo một <em>class con</em> của class bạn. Class con đó <strong>override</strong> từng method để chèn thêm việc mở/đóng transaction. Vậy method nào không override được thì proxy không chặn được: <code>@Transactional</code> trên method <code>final</code>, <code>private</code> hay <code>static</code> sẽ <strong>lặng lẽ không có tác dụng</strong>, không báo lỗi. Tài liệu Spring ghi: <em>"With CGLIB, final methods cannot be advised, as they cannot be overridden in runtime-generated subclasses."</em><a class="cite" href="https://docs.spring.io/spring-framework/reference/core/aop/proxying.html">[Spring: Proxying Mechanisms]</a></p>
+<p><strong>Liên hệ Spring (xem trước, học kỹ ở bài 19).</strong> Khi bean không có interface, Spring dùng CGLIB tạo một <em>class con</em> của class bạn. Class con đó <strong>override</strong> từng method để chèn thêm việc mở/đóng transaction. Vậy method nào không override được thì proxy không chặn được: <code>@Transactional</code> trên method <code>final</code>, <code>private</code> hay <code>static</code> sẽ <strong>lặng lẽ không có tác dụng</strong>, không báo lỗi. Tài liệu Spring ghi: <em>"With CGLIB, final methods cannot be advised, as they cannot be overridden in runtime-generated subclasses."</em><a class="cite" href="https://docs.spring.io/spring-framework/reference/core/aop/proxying.html">[Spring: Proxying Mechanisms]</a></p>
 
 <h2>8 · Tự kiểm tra</h2>
 <p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
@@ -267,7 +267,7 @@ java Challenge</code></pre>
   <li><strong>vtable</strong>: mỗi class có một bảng các method có thể override, lưu trong Metaspace (bài 2). Mỗi method có vị trí cố định trong bảng, và class con ghi bản override của mình vào đúng vị trí đó. Gọi method chỉ tốn một lần tra bảng, không phải lần lượt dò từng class cha.</li>
   <li><strong>JIT khử ảo</strong> (devirtualization, sẽ gặp JIT ở bài 8): nếu JIT thấy lúc đó chỉ có một class cài đặt method (dựa vào phân tích cây kế thừa, gọi là CHA), hoặc chỗ gọi luôn gặp cùng một class, nó sẽ <em>inline</em> thẳng bản đó và bỏ luôn bước tra bảng. Nếu sau đó có class mới được nạp làm sai giả định này, JIT bỏ code đã biên dịch (deoptimize) rồi biên dịch lại.</li>
 </ul>
-<p>Hệ quả thực tế: thêm <code>final</code> chỉ để "chạy nhanh hơn" gần như không có tác dụng, vì JIT đã tự làm việc đó. Dùng <code>final</code> khi bạn muốn <em>cấm</em> override, vì lý do thiết kế (xem bài 16).</p>
+<p>Hệ quả thực tế: thêm <code>final</code> chỉ để "chạy nhanh hơn" gần như không có tác dụng, vì JIT đã tự làm việc đó. Dùng <code>final</code> khi bạn muốn <em>cấm</em> override, vì lý do thiết kế (xem bài 18).</p>
 </details>
 
 <hr>

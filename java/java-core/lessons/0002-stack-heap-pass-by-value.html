@@ -73,7 +73,7 @@ StackOverflowError ở độ sâu 22461</code></pre>
 <p><code>-Xss</code> đặt kích thước stack của mỗi thread. Stack lớn gấp 4 lần thì đệ quy được sâu hơn nhiều. Ngoài đời, <code>StackOverflowError</code> thường đến từ <strong>đệ quy vô tình</strong>. Ví dụ hai entity JPA trỏ qua lại nhau (<code>Order</code> có <code>Customer</code>, <code>Customer</code> có list <code>Order</code>), và <code>toString()</code> hoặc thư viện chuyển sang JSON cứ gọi qua gọi lại không dừng.</p>
 
 <h2>3 · Heap: kho chung</h2>
-<p>Mọi object tạo bằng <code>new</code> đều nằm trong heap. Heap dùng chung cho mọi thread. Đó là lý do hai thread cùng sửa một object thì sinh ra race condition (<a href="0012-race-condition.html">bài 12</a>). Object nào không còn tham chiếu nào trỏ tới thì GC dọn đi (<a href="0009-gc-don-rac.html">bài 9</a>). Kích thước tối đa của heap đặt bằng <code>-Xmx</code>. Đầy mà GC không dọn được thêm thì JVM báo <code>OutOfMemoryError: Java heap space</code>.</p>
+<p>Mọi object tạo bằng <code>new</code> đều nằm trong heap. Heap dùng chung cho mọi thread. Đó là lý do hai thread cùng sửa một object thì sinh ra race condition (<a href="0014-race-condition.html">bài 14</a>). Object nào không còn tham chiếu nào trỏ tới thì GC dọn đi (<a href="0009-gc-don-rac.html">bài 9</a>). Kích thước tối đa của heap đặt bằng <code>-Xmx</code>. Đầy mà GC không dọn được thêm thì JVM báo <code>OutOfMemoryError: Java heap space</code>.</p>
 
 <h2>4 · Metaspace: tủ bản thiết kế (phần mới)</h2>
 <p>Khi JVM nạp một class (bài 1, bài 5), nó phải lưu lại mọi thông tin về class đó: tên, các field, các method và bytecode của chúng. Những thông tin này gọi là <span class="term">class metadata</span>, và từ Java 8 chúng được cất trong <span class="term">Metaspace</span>.</p>
@@ -93,7 +93,7 @@ java -Xlog:gc+heap+exit PassByValue | grep -E -i 'garbage-first|Metaspace|class 
 <p>Heap và Metaspace được báo cáo <strong>riêng</strong>, đúng như sơ đồ ở mục 1. Một chương trình nhỏ chỉ dùng vài trăm KB Metaspace. Một ứng dụng Spring Boot nạp hàng chục nghìn class (của bạn, của Spring, của thư viện...) nên thường dùng tới hàng chục hoặc hàng trăm MB Metaspace.</p>
 
 <h3>Thí nghiệm: làm đầy tủ bản thiết kế</h3>
-<p>Bài 17 cho thấy JVM có thể <strong>sinh ra class mới lúc đang chạy</strong> (dynamic proxy, <code>$Proxy0</code>). <code>MetaspaceLeak.java</code> lợi dụng điều đó: mỗi vòng lặp tạo một ClassLoader mới, buộc JVM sinh thêm <strong>một class proxy mới</strong>, rồi giữ mãi trong một list static, nên không class nào được gỡ đi:</p>
+<p>Bài 19 cho thấy JVM có thể <strong>sinh ra class mới lúc đang chạy</strong> (dynamic proxy, <code>$Proxy0</code>). <code>MetaspaceLeak.java</code> lợi dụng điều đó: mỗi vòng lặp tạo một ClassLoader mới, buộc JVM sinh thêm <strong>một class proxy mới</strong>, rồi giữ mãi trong một list static, nên không class nào được gỡ đi:</p>
 <pre><code>ClassLoader loader = new URLClassLoader(new URL[0], MetaspaceLeak.class.getClassLoader());
 Object proxy = Proxy.newProxyInstance(loader, new Class&lt;?&gt;[]{ Runnable.class }, (p, m, a) -&gt; null);
 giuLai.add(proxy);     // giữ mãi → class không bao giờ được dọn</code></pre>

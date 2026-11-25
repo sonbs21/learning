@@ -9,57 +9,97 @@
 <body>
 
 <h1>Bên trong <code>HashMap</code> có gì?</h1>
-<p class="subtitle">Bài 11 · Một cái tủ nhiều ngăn: vì sao <code>get</code> gần như tức thì, khi nào nó chậm đi, và vì sao thứ tự các phần tử "nhảy lung tung"</p>
-<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0010-arraylist-ben-trong.html">Bài 10</a> (O(1), O(n), mảng tự giãn)</span><span>Thư mục thực hành: <code>lab/l0011</code></span></div>
+<p class="subtitle">Bài 11 (viết lại) · HashMap cất dữ liệu ở đâu, tìm lại bằng cách nào, khi nào chậm đi, và vì sao thứ tự "nhảy lung tung"</p>
+<div class="meta"><span>~45 phút</span><span>Cần biết: <a href="0003-equals-hashcode.html">Bài 3</a> (equals/hashCode), <a href="0010-arraylist-ben-trong.html">Bài 10</a> (mảng, O(1), O(n))</span><span>Thư mục thực hành: <code>lab/l0011</code></span></div>
 
 <p><strong>Học xong bài này, bạn sẽ:</strong></p>
 <ul>
-  <li>Tự tính được một key sẽ rơi vào <strong>ngăn</strong> (bucket) nào trong HashMap.</li>
-  <li>Hiểu <strong>collision</strong> (hai key chung một ngăn) là gì, và vì sao HashMap vẫn trả về đúng giá trị.</li>
-  <li>Biết khi nào HashMap <strong>giãn ra</strong>, và vì sao <strong>không được dựa vào thứ tự</strong> của HashMap.</li>
+  <li>Nói được HashMap gồm những gì bên trong: một <strong>mảng các ngăn</strong>, mỗi ngăn chứa các <strong>Node</strong>.</li>
+  <li><strong>Tự tính bằng tay</strong> một key rơi vào ngăn số mấy, hiểu từng phép tính.</li>
+  <li>Giải thích được <code>get</code> chạy từng bước thế nào, collision là gì, khi nào map giãn ra.</li>
 </ul>
 
 <h2>1 · Ôn bài 10 (trả lời trong đầu trước)</h2>
-<div class="callout">Trong bài 10, <code>ArrayList.contains</code> chậm hơn <code>HashSet.contains</code> rất nhiều. <code>ArrayList</code> tìm kiếm bằng cách nào mà chậm như vậy?
-<details><summary>Kiểm tra</summary><code>ArrayList</code> phải hỏi <strong>từng phần tử một</strong> từ đầu tới cuối, tức O(n). Bài hôm nay trả lời nửa còn lại của câu hỏi: <code>HashSet</code>/<code>HashMap</code> làm cách nào mà không cần hỏi từng phần tử? (<code>HashSet</code> bên trong chính là một <code>HashMap</code>.)</details></div>
+<div class="callout">
+<p>(a) Muốn lấy phần tử thứ 5000 của một <code>ArrayList</code> thì tốn bao nhiêu bước? (b) Muốn biết <code>"dung"</code> có trong <code>ArrayList</code> không thì tốn bao nhiêu bước?</p>
+<details><summary>Kiểm tra</summary>(a) Một bước: mảng cho phép nhảy thẳng tới ô số 5000 (O(1)). (b) Có thể phải so <em>từng phần tử</em> từ đầu tới cuối (O(n)). Bài này là câu chuyện: làm sao biến (b) thành gần giống (a).</details></div>
 
-<h2>2 · Câu chuyện: tủ đồ có 16 ngăn</h2>
+<h2>2 · Bài toán HashMap giải quyết</h2>
+<p>Bạn có 1 triệu khách hàng, mỗi người có một mã. Cần tra "mã <code>KH0042</code> là ai?" thật nhanh. Bài 10 cho ta một sự thật: <strong>mảng truy cập theo số thứ tự thì tức thì</strong>, nhưng tìm theo nội dung thì phải dò từng ô. Ý tưởng của HashMap: <strong>biến key thành một số thứ tự</strong>, rồi cất vào đúng ô đó của mảng. Lần sau tra cứu, tính lại số thứ tự, nhảy thẳng tới ô đó.</p>
 
-<div class="analogy">
-<p>Một cửa hàng có <strong>tủ gửi đồ 16 ngăn</strong>, đánh số 0 đến 15. Khách gửi đồ thì nhân viên làm thế này:</p>
-<ol>
-  <li>Nhìn tên khách, tính ra một <strong>con số</strong> theo một công thức cố định (cùng một tên thì luôn ra cùng một số).</li>
-  <li>Lấy con số đó <strong>chia cho 16, lấy phần dư</strong>. Phần dư (0 đến 15) chính là <strong>số ngăn</strong>.</li>
-  <li>Bỏ đồ vào ngăn đó. Nếu ngăn đã có đồ của người khác thì <strong>xếp nối vào sau</strong>.</li>
-</ol>
-<p>Khi khách quay lại lấy đồ: tính lại số từ tên khách, <strong>mở thẳng đúng ngăn đó</strong>, rồi chỉ cần so tên với vài món trong ngăn. Không phải lục cả 16 ngăn.</p>
-<p>Khi tủ đã đầy khoảng <strong>3/4</strong>, cửa hàng mua một <strong>tủ mới gấp đôi</strong> (32 ngăn) và xếp lại toàn bộ đồ theo số ngăn mới.</p>
-</div>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>HashMap&lt;K,V&gt;</code> là một <code>Map</code>: lưu các cặp <em>key → value</em>, mỗi key xuất hiện tối đa một lần. Bên trong nó là một <strong>bảng băm</strong> (hash table): một mảng, cộng một công thức biến key thành chỉ số của mảng.</dd>
+  <dt>Sinh ra vì</dt><dd>Cần tìm/thêm/xoá theo key nhanh, gần như không phụ thuộc số phần tử (trung bình O(1)), thay vì dò từng phần tử như <code>List</code> (O(n)).</dd>
+  <dt>Dùng khi</dt><dd>Tra cứu theo key: cache, đếm số lần xuất hiện, nhóm dữ liệu theo mã, kiểm tra "đã thấy chưa" (<code>HashSet</code>, bên trong chính là một <code>HashMap</code>).</dd>
+  <dt>Không dùng khi</dt><dd>Cần thứ tự (dùng <code>LinkedHashMap</code>/<code>TreeMap</code>, <a href="0025-comparator-treemap-cme.html">bài 25</a>), hoặc nhiều thread cùng ghi (dùng <code>ConcurrentHashMap</code>, <a href="0014-race-condition.html">bài 14</a>).</dd>
+</dl>
 
+<h2>3 · Bên trong có gì: mảng <code>table</code> và các <code>Node</code></h2>
+<p>Trong source JDK 21, HashMap giữ dữ liệu trong đúng một field: <code>transient Node&lt;K,V&gt;[] table;</code>. Đó là một <strong>mảng</strong>. Mỗi ô của mảng gọi là một <strong>bucket</strong> (ngăn). Mỗi cặp key–value bạn <code>put</code> vào được gói trong một object <code>Node</code>. Xem <code>Node</code> có gì:</p>
+<pre><code>javap -p 'java.util.HashMap$Node'</code></pre>
+<div class="expect"><pre><code>class java.util.HashMap$Node&lt;K, V&gt; implements java.util.Map$Entry&lt;K, V&gt; {
+  final int hash;
+  final K key;
+  V value;
+  java.util.HashMap$Node&lt;K, V&gt; next;</code></pre></div>
 <table>
-  <tr><th>Trong câu chuyện</th><th>Trong HashMap</th></tr>
-  <tr><td>Tủ 16 ngăn</td><td>Mảng <code>table</code>, mỗi ô là một <span class="term">bucket</span> (ngăn)</td></tr>
-  <tr><td>Con số tính từ tên khách</td><td><code>key.hashCode()</code></td></tr>
-  <tr><td>Chia lấy phần dư → số ngăn</td><td><code>(n - 1) &amp; hash</code>, với n là số ngăn</td></tr>
-  <tr><td>Hai khách chung một ngăn</td><td><span class="term">collision</span> (va chạm)</td></tr>
-  <tr><td>So tên với từng món trong ngăn</td><td><code>key.equals(...)</code></td></tr>
-  <tr><td>Đầy 3/4 thì mua tủ gấp đôi</td><td><span class="term">resize</span>, theo <span class="term">load factor</span> 0.75</td></tr>
+<tr><th>Field</th><th>Chứa gì</th></tr>
+<tr><td><code>hash</code></td><td>Con số tính từ key (mục 4). Lưu lại để khỏi tính lại.</td></tr>
+<tr><td><code>key</code>, <code>value</code></td><td>Cặp bạn đã <code>put</code>.</td></tr>
+<tr><td><code>next</code></td><td>Tham chiếu tới <strong>Node kế tiếp trong cùng ngăn</strong> (hoặc <code>null</code> nếu là Node cuối). Nhờ field này, một ngăn chứa được nhiều Node nối đuôi nhau. Cấu trúc "nối đuôi" này gọi là <strong>danh sách liên kết</strong>, <a href="0012-danh-sach-lien-ket-va-cay-do-den.html">bài 12</a> giải thích kỹ.</td></tr>
 </table>
+<p>Vẽ ra, một HashMap 16 ngăn chứa 4 người trông như sau (đúng với output thật ở mục 5):</p>
+<pre><code>table (mảng 16 ô)
+ [0]  null
+ ...
+ [5]  ──► Node{key="chi", value=30, next=●} ──► Node{key="dung", value=22, next=null}
+ ...
+ [13] ──► Node{key="an",  value=20, next=null}
+ [14] null
+ [15] ──► Node{key="binh", value=25, next=null}</code></pre>
+<p>Mặc định mảng có <strong>16 ngăn</strong>, lấy thẳng từ source:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java">[HashMap.java]</a> <code>static final int DEFAULT_INITIAL_CAPACITY = 1 &lt;&lt; 4; // aka 16</code>.</p>
 
-<p>Mấy con số này lấy thẳng từ source của JDK 21:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L238-L260">[HashMap.java]</a></p>
-<pre><code>static final int DEFAULT_INITIAL_CAPACITY = 1 &lt;&lt; 4; // aka 16
-static final float DEFAULT_LOAD_FACTOR = 0.75f;</code></pre>
-
-<h2>3 · Tận mắt xem các ngăn</h2>
-<p>Thư mục <code>lab/l0011</code> có file <code>Peek.java</code>, một công cụ nhỏ để nhìn vào bên trong HashMap. (Giống bài 10, nó dùng reflection nên cần cờ <code>--add-opens</code>. Bạn không cần đọc code của <code>Peek</code>.)</p>
-<p>Mở <code>Buckets.java</code>: ta cho 4 người vào map <code>tuoi</code>.</p>
-<pre><code>tuoi.put("an", 20);
-tuoi.put("binh", 25);
-tuoi.put("chi", 30);
-tuoi.put("dung", 22);</code></pre>
+<h2>4 · put: tính số ngăn trong 3 bước</h2>
+<p>Khi gọi <code>map.put("dung", 22)</code>, HashMap phải trả lời: cất vào ngăn số mấy? <code>TinhNgan.java</code> in ra từng bước ở dạng nhị phân:</p>
 <pre><code>cd lab/l0011
 javac *.java
-java --add-opens=java.base/java.util=ALL-UNNAMED Buckets</code></pre>
+java TinhNgan dung</code></pre>
+<div class="expect"><pre><code>Bước 1  hashCode("dung") = 3095050
+        h          = 00000000001011110011101000001010
+Bước 2  h >>> 16   = 00000000000000000000000000101111
+        h ^ (h>>>16)= 00000000001011110011101000100101  (= 3095077)
+Bước 3  n - 1 = 15 = 00000000000000000000000000001111
+        &amp; → ngăn   = 00000000000000000000000000000101  (= <span class="hl">5</span>)
+Kiểm tra: 3095077 % 16 = 5</code></pre></div>
+
+<h3>Bước 1 · Gọi <code>key.hashCode()</code></h3>
+<p><code>hashCode()</code> là method mọi object đều có (bài 3). Nó biến object thành một số <code>int</code>, với một luật bắt buộc: <strong>cùng nội dung (equals) thì phải ra cùng số</strong>. Với <code>String</code>, Java tính từ các ký tự, nên <code>"dung"</code> lúc nào cũng ra <code>3095050</code>. Số này có thể rất lớn hoặc âm, nên chưa dùng làm chỉ số mảng được.</p>
+
+<h3>Bước 2 · "Trộn bit": <code>h ^ (h &gt;&gt;&gt; 16)</code></h3>
+<ul>
+  <li><code>h &gt;&gt;&gt; 16</code>: dịch toàn bộ bit sang phải 16 vị trí. Kết quả: 16 bit <em>cao</em> (nửa trái) của <code>h</code> chuyển xuống nửa phải.</li>
+  <li><code>^</code> (XOR): so từng cặp bit, khác nhau thì ra 1, giống nhau thì ra 0.</li>
+  <li>Gộp lại: nửa phải của kết quả giờ chứa thông tin của <strong>cả</strong> nửa trái lẫn nửa phải của <code>h</code>.</li>
+</ul>
+<p>Vì sao cần? Bước 3 chỉ nhìn vài bit cuối. Nếu không trộn, hai key chỉ khác nhau ở nửa trái sẽ luôn rơi chung một ngăn. Source gọi bước này là <code>hash(key)</code>:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java">[HashMap.hash]</a></p>
+<pre><code>static final int hash(Object key) {
+    int h;
+    return (key == null) ? 0 : (h = key.hashCode()) ^ (h &gt;&gt;&gt; 16);   // key null luôn ở ngăn 0
+}</code></pre>
+
+<h3>Bước 3 · Lấy số ngăn: <code>(n - 1) &amp; hash</code></h3>
+<p><code>n</code> là số ngăn (16). <code>n - 1 = 15</code>, dạng nhị phân là <code>1111</code>. Phép <code>&amp;</code> (AND) giữ lại bit nào mà <em>cả hai</em> đều là 1. Nên <code>15 &amp; hash</code> chỉ giữ lại <strong>4 bit cuối</strong> của hash: kết quả luôn từ 0 đến 15, đúng bằng các số ngăn hợp lệ. Ở đây 4 bit cuối là <code>0101</code> = <strong>5</strong>.</p>
+<p>Dòng "Kiểm tra" cho thấy kết quả giống hệt <code>hash % 16</code> (chia 16 lấy dư). Vì sao không dùng <code>%</code>? Vì số ngăn luôn là <strong>lũy thừa của 2</strong> (16, 32, 64...), nên <code>&amp; (n - 1)</code> cho cùng kết quả mà nhanh hơn, và không bao giờ ra số âm (còn <code>%</code> với số âm cho kết quả âm). Đây là dòng thật trong <code>putVal</code>:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L636">[HashMap.putVal]</a></p>
+<pre><code>if ((p = tab[i = <span class="hl">(n - 1) &amp; hash</span>]) == null)
+    tab[i] = newNode(hash, key, value, null);     // ngăn trống → tạo Node, đặt vào luôn</code></pre>
+<p>Nếu ngăn <em>không</em> trống, HashMap đi dọc các Node trong ngăn: gặp Node có key <code>equals</code> key mới thì <strong>ghi đè value</strong>; đi hết mà không gặp thì <strong>nối Node mới vào cuối</strong>.</p>
+
+<div class="remember">Số ngăn = <code>(n - 1) &amp; (h ^ (h &gt;&gt;&gt; 16))</code>, với <code>h = key.hashCode()</code>. Nói bằng lời: lấy hashCode, trộn nửa trên xuống nửa dưới, rồi giữ lại vài bit cuối (giống chia cho số ngăn lấy phần dư).</div>
+
+<h2>5 · Xem tận mắt các ngăn</h2>
+<p><code>Buckets.java</code> cho 4 người vào map, rồi dùng <code>Peek.java</code> (công cụ dùng reflection như bài 10, cần cờ <code>--add-opens</code>; không cần đọc code của nó) để in từng ngăn:</p>
+<pre><code>tuoi.put("an", 20);  tuoi.put("binh", 25);  tuoi.put("chi", 30);  tuoi.put("dung", 22);</code></pre>
+<pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED Buckets</code></pre>
 <div class="expect"><pre><code>chi   hashCode=98468    → ngăn 5
 dung  hashCode=3095050  → ngăn 5
 an    hashCode=3117     → ngăn 13
@@ -68,29 +108,23 @@ Số ngăn: 16
   ngăn 5: chi → dung → hết
   ngăn 13: an → hết
   ngăn 15: binh → hết</code></pre></div>
-<p>Vẽ ra cho dễ nhìn:</p>
-<pre><code>table (16 ngăn)
-[0]  (trống)
-...
-[5]  <span class="hl">chi → dung</span>      ← 2 người chung một ngăn: collision!
-...
-[13] an
-[14] (trống)
-[15] binh</code></pre>
-<p>Chỉ có 4 người mà <code>chi</code> và <code>dung</code> đã <strong>rơi vào cùng ngăn 5</strong>. Đây là chuyện hoàn toàn bình thường. Trong ngăn, các phần tử được nối với nhau thành một chuỗi (mỗi phần tử trỏ tới phần tử kế tiếp).</p>
+<p><code>dung</code> ở ngăn 5 đúng như ta tính tay. Và <code>chi</code> cũng ở ngăn 5: hai key khác nhau, chung một ngăn.</p>
 
-<h3>Vậy <code>get("dung")</code> chạy thế nào?</h3>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Collision</strong> (va chạm): hai key <em>khác nhau</em> nhưng tính ra <em>cùng một ngăn</em>. Các Node trong ngăn đó được nối đuôi nhau qua field <code>next</code>.</dd>
+  <dt>Vì sao xảy ra</dt><dd>Có vô số key nhưng chỉ có 16 (hoặc 32, 64...) ngăn, nên chắc chắn có lúc trùng. Có hai kiểu: hashCode khác nhau nhưng trùng vài bit cuối (như <code>chi</code>/<code>dung</code>), hoặc hashCode giống hệt nhau (mục 6).</dd>
+  <dt>Hậu quả</dt><dd>Không sai kết quả (nhờ <code>equals</code>), nhưng <strong>chậm hơn</strong>: ngăn càng nhiều Node, tìm càng lâu. Nếu một ngăn dài ra quá mức, từ Java 8 HashMap đổi ngăn đó thành cây (<a href="0013-treeify-hashmap.html">bài 13</a>).</dd>
+</dl>
+
+<h2>6 · get: tìm lại từng bước</h2>
+<p><code>tuoi.get("dung")</code>:</p>
 <ol class="flow">
-  <li>Tính <code>"dung".hashCode()</code> = 3095050, rồi suy ra <strong>ngăn 5</strong>.</li>
-  <li>Mở ngăn 5. Phần tử đầu tiên là <code>chi</code>. So bằng <code>equals</code>: không phải.</li>
-  <li>Đi tiếp tới phần tử kế: <code>dung</code>. So bằng <code>equals</code>: đúng rồi, trả về 22.</li>
+  <li>Tính lại số ngăn của <code>"dung"</code> bằng đúng 3 bước ở mục 4 → <strong>ngăn 5</strong>. Nhảy thẳng tới <code>table[5]</code>, không đụng tới 15 ngăn kia.</li>
+  <li>Node đầu tiên là <code>chi</code>. So <code>hash</code> trước (so số rất rẻ), rồi so <code>"dung".equals("chi")</code>: không phải.</li>
+  <li>Theo <code>next</code> sang Node kế: <code>dung</code>. <code>equals</code> đúng → trả về <code>22</code>.</li>
 </ol>
-<p>Dù map có 1 triệu phần tử, mỗi ngăn thường chỉ có vài phần tử, nên <code>get</code> gần như O(1). Đây là đoạn code thật chọn ngăn khi <code>put</code>:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L636">[HashMap.putVal]</a></p>
-<pre><code>if ((p = tab[i = <span class="hl">(n - 1) &amp; hash</span>]) == null)   // ngăn trống → bỏ vào luôn</code></pre>
-<p>Với n = 16, <code>(n - 1) &amp; hash</code> tức là <code>15 &amp; hash</code>, cho kết quả giống "chia cho 16 lấy phần dư" và luôn ra một số từ 0 đến 15, kể cả khi <code>hashCode</code> là số âm.</p>
-
-<h2>4 · Collision cực đoan: <code>"Aa"</code> và <code>"BB"</code></h2>
-<p>Hai chuỗi khác hẳn nhau vẫn có thể có <strong>cùng hashCode</strong>. Chạy <code>Collision.java</code>:</p>
+<p>Map có 1 triệu phần tử thì mỗi ngăn thường vẫn chỉ có 0–2 Node, nên <code>get</code> trung bình là O(1).</p>
+<p><strong>Collision cực đoan:</strong> <code>"Aa"</code> và <code>"BB"</code> có hashCode <em>giống hệt nhau</em>. <code>Collision.java</code>:</p>
 <pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED Collision</code></pre>
 <div class="expect"><pre><code>"Aa".hashCode() = 2112
 "BB".hashCode() = 2112
@@ -98,100 +132,84 @@ Số ngăn: 16
   ngăn 0: Aa → BB → hết
 get("Aa") = giá trị của Aa
 get("BB") = giá trị của BB</code></pre></div>
-<p>Cùng hashCode nên chắc chắn cùng ngăn. Nhưng <code>get</code> vẫn trả về <strong>đúng</strong> giá trị cho từng key, vì bên trong ngăn HashMap dùng <code>equals</code> để phân biệt. Đó là lý do một key phải có <strong>cả</strong> <code>hashCode</code> (để tìm đúng ngăn) <strong>và</strong> <code>equals</code> (để tìm đúng phần tử trong ngăn), đúng như quy tắc ở <a href="0003-equals-hashcode.html">bài 3</a>.</p>
+<p>Cùng ngăn, nhưng <code>get</code> vẫn trả đúng nhờ bước so <code>equals</code>. Đây là lý do một key phải có <strong>cả hai</strong> method đúng (bài 3).</p>
+<div class="remember"><code>hashCode</code> chọn <strong>ngăn</strong>, <code>equals</code> chọn <strong>Node trong ngăn</strong>. Hai object <code>equals</code> nhau mà hashCode khác nhau → HashMap mở sai ngăn, không bao giờ tìm thấy.</div>
 
-<div class="remember">
-<code>hashCode</code> chọn <strong>ngăn</strong>, <code>equals</code> chọn <strong>phần tử trong ngăn</strong>.<br>
-Hai object <code>equals</code> nhau mà <code>hashCode</code> khác nhau thì HashMap sẽ mở <strong>sai ngăn</strong> và không bao giờ tìm thấy.
-</div>
-
-<h2>5 · Khi tủ đầy: resize</h2>
-<p><code>Resize.java</code> thêm lần lượt 25 phần tử và in ra mỗi khi số ngăn thay đổi. <strong>Đoán trước:</strong> tủ 16 ngăn, load factor 0.75. Phần tử thứ mấy sẽ làm tủ giãn ra?</p>
+<h2>7 · Resize: khi bảng quá đầy</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Resize</strong>: HashMap tạo một mảng mới <strong>gấp đôi</strong> số ngăn, rồi tính lại ngăn cho từng Node và chuyển sang mảng mới.</dd>
+  <dt>Khi nào</dt><dd>Khi số phần tử <strong>vượt</strong> <em>số ngăn × load factor</em>. <strong>Load factor</strong> mặc định là <code>0.75</code>: cho phép bảng đầy tới 3/4 rồi mới giãn. Ngưỡng này gọi là <code>threshold</code>.</dd>
+  <dt>Sinh ra vì</dt><dd>Càng nhiều phần tử trên ít ngăn, collision càng nhiều, <code>get</code> càng chậm. Giãn bảng giữ cho mỗi ngăn luôn ngắn.</dd>
+  <dt>Cái giá</dt><dd>Mỗi lần resize phải duyệt lại mọi Node (O(n)). Vì số ngăn đổi nên ngăn của mỗi key cũng có thể đổi (<code>&amp; 15</code> thành <code>&amp; 31</code>).</dd>
+</dl>
+<p><strong>Đoán trước:</strong> 16 ngăn, load factor 0.75. Phần tử thứ mấy làm bảng giãn? <code>Resize.java</code>:</p>
 <pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED Resize</code></pre>
 <div class="expect"><pre><code>Sau khi put phần tử thứ 1 → số ngăn = 16
 Sau khi put phần tử thứ 13 → số ngăn = 32
 Sau khi put phần tử thứ 25 → số ngăn = 64</code></pre></div>
-<ol class="flow">
-  <li>16 × 0.75 = <strong>12</strong>. Khi có phần tử thứ 13 (vượt 12), tủ nhân đôi thành <strong>32</strong> ngăn.</li>
-  <li>32 × 0.75 = <strong>24</strong>. Phần tử thứ 25 làm tủ nhân đôi thành <strong>64</strong> ngăn.</li>
-</ol>
-<p>Source thật:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L668">[HashMap.putVal]</a> <code>if (++size &gt; threshold) resize();</code> và trong <code>resize()</code> là <code>newCap = oldCap &lt;&lt; 1</code> (nhân đôi).<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L693">[HashMap.resize]</a></p>
-<p>Khác với <code>ArrayList</code> chỉ cần chép nguyên mảng sang (bài 10), mỗi lần resize HashMap phải <strong>tính lại ngăn cho từng phần tử</strong>, vì số ngăn đổi thì phần dư cũng đổi. Việc này tốn công.</p>
-<p><strong>Mẹo khi đi làm:</strong> nếu biết trước sẽ có khoảng 100 phần tử, hãy tạo map bằng <code>HashMap.newHashMap(100)</code> (có từ Java 19). Map sẽ có ngay 256 ngăn từ đầu, khỏi phải giãn 4 lần.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html#newHashMap(int)">[HashMap.newHashMap]</a></p>
+<p>16 × 0.75 = 12, source viết <code>if (++size &gt; threshold) resize();</code>, nên phải <em>vượt</em> 12, tức phần tử thứ 13. Tiếp theo 32 × 0.75 = 24 → phần tử thứ 25. (Dòng đầu: <code>new HashMap&lt;&gt;()</code> chưa cấp mảng, đợi tới lần <code>put</code> đầu tiên mới tạo 16 ngăn.)</p>
+<p><strong>Mẹo khi đi làm:</strong> biết trước sẽ có khoảng 100 phần tử thì tạo bằng <code>HashMap.newHashMap(100)</code> (Java 19+). Map có ngay 256 ngăn, không phải resize lần nào.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html#newHashMap(int)">[HashMap.newHashMap]</a></p>
 
-<h2>6 · Bug thật: dựa vào thứ tự của HashMap</h2>
-<p>Nhìn lại output của <code>Buckets.java</code>: bạn thêm vào theo thứ tự <code>an, binh, chi, dung</code>, nhưng khi duyệt, map trả ra <code>chi, dung, an, binh</code>. Đó là <strong>thứ tự theo số ngăn</strong> (5, 5, 13, 15), không phải thứ tự bạn thêm vào.</p>
-<p>Tệ hơn, thứ tự này <strong>có thể thay đổi</strong>. Cũng 4 key đó, nhưng nếu map được tạo với số ngăn khác (ví dụ chép từ map khác bằng <code>new HashMap&lt;&gt;(otherMap)</code>), ta lại nhận được thứ tự <code>an, chi, dung, binh</code>. Sau mỗi lần resize, thứ tự cũng có thể đổi. Javadoc ghi rõ:</p>
-<p><em>"This class makes no guarantees as to the order of the map; in particular, it does not guarantee that the order will remain constant over time."</em><a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html">[HashMap Javadoc]</a></p>
-<p>Bug hay gặp: code xuất file CSV hoặc trả JSON bằng cách duyệt một <code>HashMap</code>. Lúc test thì thứ tự trông "có vẻ ổn", nhưng một hôm thêm vài key thì các cột bị đảo lộn, hoặc test so sánh chuỗi JSON bỗng fail.</p>
+<h2>8 · Đừng dựa vào thứ tự của HashMap</h2>
+<p>Ở mục 5, bạn thêm theo thứ tự <code>an, binh, chi, dung</code>, nhưng duyệt ra <code>chi, dung, an, binh</code>. Lý do: duyệt HashMap là đi <strong>lần lượt từ ngăn 0 tới ngăn cuối</strong>, nên thứ tự là thứ tự số ngăn (5, 5, 13, 15). Sau khi resize, số ngăn đổi nên thứ tự cũng có thể đổi. Javadoc nói rõ: <em>"This class makes no guarantees as to the order of the map; in particular, it does not guarantee that the order will remain constant over time."</em><a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html">[HashMap Javadoc]</a></p>
+<p>Bug hay gặp: xuất CSV/JSON bằng cách duyệt HashMap. Lúc test thứ tự "trông ổn", một hôm thêm vài key là cột bị đảo. Cần thứ tự thêm vào → <code>LinkedHashMap</code>; cần sắp theo key → <code>TreeMap</code> (bài 25).</p>
 
-<div class="remember">
-Cần giữ <strong>thứ tự thêm vào</strong> → dùng <code>LinkedHashMap</code>. Cần <strong>sắp xếp theo key</strong> → dùng <code>TreeMap</code>. Còn <code>HashMap</code> thì <strong>không bao giờ</strong> được dựa vào thứ tự của nó.
-</div>
+<h2>9 · Một ngăn quá dài thì sao? (dẫn sang bài 12, 13)</h2>
+<p>Nếu hashCode viết tệ (ví dụ luôn trả về cùng một số), mọi key dồn vào <strong>một ngăn</strong>, và <code>get</code> phải đi dọc chuỗi <code>next</code> từng Node một: chậm như <code>ArrayList</code>, O(n). Từ Java 8, khi một ngăn vượt 8 Node (và bảng đủ lớn), HashMap đổi ngăn đó từ <strong>danh sách liên kết</strong> sang <strong>cây đỏ-đen</strong> để tìm trong O(log n).<a class="cite" href="https://openjdk.org/jeps/180">[JEP 180]</a> Để hiểu câu này, ta cần biết hai cấu trúc dữ liệu đó là gì (<a href="0012-danh-sach-lien-ket-va-cay-do-den.html">bài 12</a>), rồi xem HashMap chuyển đổi thế nào (<a href="0013-treeify-hashmap.html">bài 13</a>).</p>
 
 <div class="callout"><strong>Câu phỏng vấn: "HashMap hoạt động bên trong thế nào?"</strong>
-<p><em>"HashMap giữ một mảng các bucket, mặc định 16 ngăn. Khi <code>put</code>, nó lấy <code>hashCode</code> của key, trộn bit một chút, rồi dùng <code>(n-1) &amp; hash</code> để chọn ngăn. Các key cùng ngăn (collision) được nối thành một chuỗi; từ Java 8, nếu chuỗi dài quá 8 phần tử thì chuyển thành cây để tìm nhanh hơn. Khi <code>get</code>, nó tính lại ngăn, rồi so <code>equals</code> trong ngăn đó, nên trung bình là O(1). Khi số phần tử vượt 0.75 × số ngăn, map nhân đôi số ngăn và chia lại các phần tử. HashMap không đảm bảo thứ tự và không thread-safe."</em></p></div>
+<p><em>"HashMap giữ một mảng các bucket, mặc định 16. Mỗi cặp key–value là một Node gồm hash, key, value, next. Khi put, nó lấy hashCode của key, trộn 16 bit cao xuống (<code>h ^ h&gt;&gt;&gt;16</code>), rồi <code>(n-1) &amp; hash</code> để chọn bucket. Các key cùng bucket nối thành danh sách liên kết; từ Java 8, nếu một bucket vượt 8 phần tử và bảng có từ 64 bucket, bucket đó chuyển thành cây đỏ-đen. Khi get, nó tính lại bucket rồi so hash và equals trong bucket đó, nên trung bình O(1). Khi số phần tử vượt 0.75 × số bucket, bảng nhân đôi. HashMap không đảm bảo thứ tự và không thread-safe."</em></p></div>
 
-<h2>7 · Tự kiểm tra</h2>
+<h2>10 · Tự kiểm tra</h2>
 <p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
-<div class="quiz" data-quiz="q9"></div>
-<script type="application/json" id="q9">[
- {"q":"Khi gọi <code>map.get(key)</code>, HashMap dùng gì để biết phải mở <strong>ngăn nào</strong>?",
-  "options":["Thứ tự lúc key được put vào map","Kết quả gọi equals với mọi key","hashCode của key, rồi lấy phần dư","Độ dài chuỗi toString của key"],
-  "answer":2,"why":"HashMap lấy <code>key.hashCode()</code>, trộn bit, rồi dùng <code>(n-1) &amp; hash</code> (giống chia lấy phần dư) để ra số ngăn. <code>equals</code> chỉ dùng <em>sau đó</em>, để tìm đúng phần tử bên trong ngăn."},
+<div class="quiz" data-quiz="q11"></div>
+<script type="application/json" id="q11">[
+ {"q":"Một <code>Node</code> trong HashMap gồm những field nào?",
+  "options":["key, value, index, size","hash, key, value, next","key, value, left, right","hash, key, bucket, prev"],
+  "answer":1,"why":"<code>javap -p 'java.util.HashMap$Node'</code>: <code>hash</code>, <code>key</code>, <code>value</code>, <code>next</code>. <code>next</code> trỏ tới Node kế tiếp trong cùng ngăn."},
+ {"q":"Bảng có 16 ngăn, hash sau khi trộn có 5 bit cuối là <code>10110</code>. Key rơi vào ngăn nào?",
+  "options":["Ngăn 22","Ngăn 16","Ngăn 6","Ngăn 0"],
+  "answer":2,"why":"<code>15 &amp; hash</code> giữ 4 bit cuối: <code>0110</code> = 6. Bit thứ 5 (giá trị 16) bị bỏ vì 15 = <code>01111</code>."},
  {"q":"<code>\"Aa\"</code> và <code>\"BB\"</code> có cùng hashCode 2112. Gọi <code>map.get(\"BB\")</code> thì sao?",
-  "options":["Trả về đúng giá trị, nhờ equals trong ngăn","Trả về giá trị của Aa, vì cùng hashCode","Ném lỗi vì hai key bị trùng hashCode","Trả về null, vì ngăn đã có Aa trước"],
-  "answer":0,"why":"Cùng hashCode thì cùng ngăn (collision). Trong ngăn, HashMap so từng key bằng <code>equals</code> nên vẫn phân biệt được <code>\"Aa\"</code> với <code>\"BB\"</code>."},
- {"q":"HashMap mặc định 16 ngăn, load factor 0.75. Phần tử thứ mấy làm map giãn lên 32 ngăn?",
-  "options":["Phần tử thứ 16, khi tủ đã đầy hết","Phần tử thứ 12, đúng bằng 3/4 tủ","Phần tử thứ 8, khi một ngăn bị đầy","Phần tử thứ 13, khi vượt qua 3/4 tủ"],
-  "answer":3,"why":"Ngưỡng là 16 × 0.75 = 12. Code là <code>if (++size &gt; threshold) resize();</code>, nên phải <em>vượt</em> 12, tức tới phần tử thứ 13. Bạn đã thấy đúng con số này trong <code>Resize.java</code>."},
- {"q":"API trả JSON bằng cách duyệt một <code>HashMap</code>, và khách hàng cần các field luôn đúng thứ tự đã thêm vào. Nên dùng gì?",
-  "options":["HashMap, vì thứ tự luôn giữ nguyên","LinkedHashMap, vì giữ thứ tự thêm vào","HashMap, nhưng tạo với 1000 ngăn","TreeMap, vì nhanh hơn HashMap nhiều"],
-  "answer":1,"why":"HashMap không đảm bảo thứ tự, và thứ tự có thể đổi sau resize. <code>LinkedHashMap</code> giữ đúng thứ tự thêm vào. <code>TreeMap</code> sắp xếp theo key, không phải theo thứ tự thêm vào."},
+  "options":["Trả về giá trị của Aa","Ném lỗi vì trùng hashCode nhau","Trả về null vì ngăn đầy","Trả về đúng giá trị BB"],
+  "answer":3,"why":"Cùng hashCode thì cùng ngăn. Trong ngăn, HashMap so <code>equals</code> nên vẫn phân biệt được hai key."},
+ {"q":"HashMap 16 ngăn, load factor 0.75. Phần tử thứ mấy làm bảng giãn lên 32 ngăn?",
+  "options":["Phần tử thứ 13","Phần tử thứ 12","Phần tử thứ 16","Phần tử thứ 8"],
+  "answer":0,"why":"Ngưỡng 16 × 0.75 = 12, code là <code>if (++size &gt; threshold)</code>, nên phải vượt 12: phần tử thứ 13."},
+ {"q":"Vì sao HashMap dùng <code>(n - 1) &amp; hash</code> thay vì <code>hash % n</code>?",
+  "options":["Vì % cho kết quả sai","Vì n luôn là số lẻ","Vì n là lũy thừa 2","Vì & phân tán đều hơn"],
+  "answer":2,"why":"Với n là lũy thừa của 2, <code>&amp; (n-1)</code> cho cùng kết quả như <code>% n</code> với số không âm, nhanh hơn, và không ra số âm khi hash âm."},
  {"q":"(Ôn bài 10) Vì sao <code>ArrayList.remove(0)</code> trên một list rất dài lại chậm?",
-  "options":["Vì phải chép cả list sang một mảng mới","Vì phải dịch mọi phần tử phía sau lên","Vì phải tính lại hashCode của mọi phần tử","Vì GC phải chạy sau mỗi lần xoá phần tử"],
-  "answer":1,"why":"Để không có ô trống ở đầu, <code>ArrayList</code> dùng <code>System.arraycopy</code> dịch toàn bộ phần tử phía sau lên một ô, nên là O(n)."}
+  "options":["Phải chép sang mảng mới","Phải dịch mọi phần tử lên","Phải tính lại mọi hashCode","GC phải chạy sau khi xoá"],
+  "answer":1,"why":"Để không có ô trống ở đầu, <code>ArrayList</code> dịch toàn bộ phần tử phía sau lên một ô bằng <code>System.arraycopy</code>: O(n)."}
 ]</script>
 
-<h2>8 · Thử thách: tự tính ngăn</h2>
+<h2>11 · Thử thách: tự tính ngăn</h2>
 <div class="lab">
-<p>Với key là số <code>Integer</code> nhỏ, <code>hashCode()</code> chính là con số đó. Phần "trộn bit" cũng không làm thay đổi gì với số nhỏ, nên <strong>ngăn = số đó chia 16 lấy phần dư</strong>.</p>
-<p>Mở <code>Challenge.java</code>: map 16 ngăn, put lần lượt các key <code>1</code>, <code>17</code>, <code>33</code>, <code>5</code>.</p>
-<p><strong>Tự tính bằng tay trước:</strong> mỗi key rơi vào ngăn nào? Ngăn nào sẽ có collision? Ghi ra giấy, rồi chạy:</p>
+<p>Với key là <code>Integer</code> nhỏ, <code>hashCode()</code> chính là con số đó, và bước "trộn bit" không đổi gì (16 bit cao toàn 0). Nên <strong>ngăn = số đó chia 16 lấy dư</strong>.</p>
+<p><code>Challenge.java</code>: map 16 ngăn, put lần lượt các key <code>1</code>, <code>17</code>, <code>33</code>, <code>5</code>. <strong>Tính tay trước:</strong> mỗi key vào ngăn nào? Ngăn nào có collision? Vẽ ra như sơ đồ ở mục 3. Rồi chạy:</p>
 <pre><code>java --add-opens=java.base/java.util=ALL-UNNAMED Challenge</code></pre>
+<p>Câu thêm: chọn một chuỗi bất kỳ, chạy <code>java TinhNgan &lt;chuỗi&gt;</code>, và trước khi nhìn dòng cuối, tự lấy 4 bit cuối của dòng "h ^ (h&gt;&gt;&gt;16)" đổi ra số ngăn.</p>
 <details><summary>Xem đáp án</summary>
-<p>1 % 16 = <strong>1</strong>; 17 % 16 = <strong>1</strong>; 33 % 16 = <strong>1</strong>; 5 % 16 = <strong>5</strong>.</p>
+<p>1 % 16 = 1; 17 % 16 = 1; 33 % 16 = 1; 5 % 16 = 5.</p>
 <div class="expect"><pre><code>Số ngăn: 16
   ngăn 1: 1 → 17 → 33 → hết
   ngăn 5: 5 → hết</code></pre></div>
-<p>Ba key 1, 17, 33 dồn vào cùng ngăn 1. Nếu dữ liệu của bạn toàn các số cách nhau đúng 16 (hoặc bội của số ngăn), collision sẽ rất nhiều và HashMap chậm dần về phía O(n). Đây là lý do HashMap "trộn bit" (<code>h ^ (h &gt;&gt;&gt; 16)</code>) trước khi chọn ngăn, và lý do một <code>hashCode</code> tốt phải <strong>phân tán đều</strong>.</p>
-</details>
-
-<h3>Câu hỏi thêm (không cần chạy)</h3>
-<p>Put 100 phần tử vào một <code>new HashMap&lt;&gt;()</code>. Cuối cùng map có bao nhiêu ngăn, và đã resize mấy lần?</p>
-<details><summary>Xem đáp án</summary>
-<p>16 → 32 (phần tử 13) → 64 (25) → 128 (49) → 256 (97). Cuối cùng có <strong>256 ngăn</strong>, đã <strong>resize 4 lần</strong>. Đã chạy thử để kiểm chứng. Dùng <code>HashMap.newHashMap(100)</code> thì có ngay 256 ngăn và không phải resize lần nào.</p>
+<p>Ba key cách nhau đúng 16 dồn vào cùng ngăn 1. Dữ liệu kiểu "bội số của số ngăn" là nguồn collision điển hình, và là lý do một hashCode tốt phải <strong>phân tán đều</strong>.</p>
 </details>
 </div>
 
-<details class="deep"><summary>Đào sâu: trộn bit và "cây" trong ngăn</summary>
-<p><strong>Trộn bit:</strong> HashMap không dùng thẳng <code>hashCode()</code> mà xử lý thêm một bước:<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L336-L339">[HashMap.hash]</a></p>
-<pre><code>static final int hash(Object key) {
-    int h;
-    return (key == null) ? 0 : (h = key.hashCode()) ^ (h &gt;&gt;&gt; 16);
-}</code></pre>
-<p>Khi map có ít ngăn, <code>(n-1) &amp; hash</code> chỉ nhìn vào vài bit <em>thấp</em> của hash. Nếu hai hashCode chỉ khác nhau ở các bit <em>cao</em>, chúng sẽ rơi vào cùng một ngăn. Phép <code>^ (h &gt;&gt;&gt; 16)</code> trộn 16 bit cao xuống 16 bit thấp, để bit cao cũng góp phần chọn ngăn. Nhờ vậy key được chia đều hơn. Đó là lý do <code>Buckets.java</code> tính <code>spread &amp; 15</code> chứ không phải <code>h &amp; 15</code>. Ngoài ra, key <code>null</code> luôn nằm ở ngăn 0.</p>
-<p><strong>Cây trong ngăn:</strong> nếu một ngăn có quá nhiều phần tử (từ 8 trở lên, <code>TREEIFY_THRESHOLD = 8</code>) và map đủ lớn (từ 64 ngăn), chuỗi trong ngăn được chuyển thành một <em>cây đỏ đen</em>, để tìm kiếm trong ngăn chỉ còn O(log n) thay vì O(n). Đây là cải tiến từ Java 8, giúp HashMap chịu được dữ liệu xấu (rất nhiều key trùng hash).<a class="cite" href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java#L260">[TREEIFY_THRESHOLD]</a></p>
-<p><strong>Không thread-safe:</strong> nhiều thread cùng <code>put</code> vào một <code>HashMap</code> có thể làm mất dữ liệu hoặc hỏng cấu trúc bên trong. Khi cần dùng chung giữa nhiều thread thì dùng <code>ConcurrentHashMap</code>. Ta sẽ quay lại ở bài về thread.</p>
+<details class="deep"><summary>Đào sâu: HashMap không thread-safe</summary>
+<p>Nhiều thread cùng <code>put</code> vào một <code>HashMap</code> có thể làm mất dữ liệu hoặc hỏng cấu trúc (hai thread cùng nối Node vào một ngăn, hoặc cùng resize). Khi cần dùng chung giữa nhiều thread thì dùng <code>ConcurrentHashMap</code>. Xem <a href="0014-race-condition.html">bài 14</a>, có thí nghiệm <code>MapRace</code>.</p>
 </details>
 
 <hr>
 <h2>Đọc thêm</h2>
-<p><a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html">Javadoc của HashMap (JDK 21)</a>. Phần mô tả đầu trang giải thích capacity, load factor, thứ tự và thread-safety, ngắn gọn và chính xác. Muốn đọc tận source thì xem <a href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java">HashMap.java trên GitHub OpenJDK</a>, đặc biệt là đoạn comment "Implementation notes" ở đầu file.</p>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html">Javadoc HashMap (JDK 21)</a>, đoạn mô tả đầu trang (capacity, load factor, thứ tự, thread-safety). Muốn đọc source: <a href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/HashMap.java">HashMap.java</a>, các method <code>hash</code>, <code>putVal</code>, <code>getNode</code>, <code>resize</code>.</p>
 
-<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "vì sao số ngăn luôn là lũy thừa của 2?", "phép &amp; khác phép % thế nào?"... Nhớ gửi kết quả quiz và đáp án tự tính ngăn để mình nhận xét.</p>
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "phép XOR làm sao trộn được bit?", "vì sao load factor là 0.75 mà không phải 1?", "hashCode của String tính thế nào?"... Nhớ gửi kết quả quiz và đáp án tự tính ngăn để mình nhận xét.</p>
 
-<div class="footer-nav"><a href="0010-arraylist-ben-trong.html">← Bài 10: ArrayList bên trong</a><a href="0012-race-condition.html">Bài 12: Race condition →</a></div>
+<div class="footer-nav"><a href="0010-arraylist-ben-trong.html">← Bài 10: ArrayList bên trong</a><a href="0012-danh-sach-lien-ket-va-cay-do-den.html">Bài 12: Danh sách liên kết và cây đỏ-đen →</a></div>
 
 <script src="../assets/quiz.js"></script>
 </body>

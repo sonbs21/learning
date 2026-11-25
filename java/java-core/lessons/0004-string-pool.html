@@ -164,7 +164,7 @@ append luôn trả về chính sb: true</code></pre></div>
 </ul>
 
 <h3>StringBuffer: cùng một tấm bảng, nhưng có ổ khoá</h3>
-<p><code>StringBuffer</code> có <strong>gần như y hệt các method</strong> của <code>StringBuilder</code>. Khác biệt duy nhất: mọi method của nó đều có chữ <code>synchronized</code>, tức là mỗi lúc chỉ một thread được viết (bạn sẽ học <code>synchronized</code> kỹ ở bài 12). Xem bằng <code>javap</code> (bài 1):</p>
+<p><code>StringBuffer</code> có <strong>gần như y hệt các method</strong> của <code>StringBuilder</code>. Khác biệt duy nhất: mọi method của nó đều có chữ <code>synchronized</code>, tức là mỗi lúc chỉ một thread được viết (bạn sẽ học <code>synchronized</code> kỹ ở bài 14). Xem bằng <code>javap</code> (bài 1):</p>
 <pre><code>javap java.lang.StringBuffer  | grep 'append(java.lang.String)'
 javap java.lang.StringBuilder | grep 'append(java.lang.String)'</code></pre>
 <div class="expect"><pre><code>  public <span class="hl">synchronized</span> java.lang.StringBuffer append(java.lang.String);
