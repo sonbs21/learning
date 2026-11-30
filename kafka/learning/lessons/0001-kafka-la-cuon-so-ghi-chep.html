@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 1 · Kafka là một cuốn sổ ghi chép</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Kafka là một cuốn sổ ghi chép: đọc không làm mất</h1>
+<p class="subtitle">Bài 1 · Event, topic, offset — chạy Kafka thật bằng Docker, chưa viết dòng code nào</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: dùng terminal, Docker cơ bản</span><span>Thư mục thực hành: <code>lab/</code></span></div>
+
+<p>Kafka có rất nhiều khái niệm: partition, consumer group, replication… Tất cả đều đứng trên <strong>một ý tưởng</strong>. Bài này chỉ dạy ý tưởng đó, và bạn sẽ tận mắt thấy nó trên một Kafka thật.</p>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích được vì sao các service gọi thẳng nhau lại gây rắc rối.</li>
+  <li>Biết <em>event</em>, <em>topic</em>, <em>offset</em> là gì.</li>
+  <li>Tự chạy Kafka, ghi 3 event, rồi đọc chúng <strong>hai lần</strong>, và hiểu vì sao đọc lần hai vẫn còn.</li>
+</ul>
+
+<h2>1 · Vấn đề: các service gọi thẳng nhau</h2>
+<p>Nhớ lại cửa hàng online của khoá Spring. Khi khách đặt hàng, nhiều bộ phận cần biết: thanh toán, kho, gửi thông báo. Cách làm đầu tiên ai cũng nghĩ ra là để <code>OrderService</code> gọi thẳng từng bộ phận:</p>
+<pre><code>OrderService.placeOrder()
+   ├── gọi PaymentService     (trừ tiền)
+   ├── gọi InventoryService   (giữ hàng)
+   └── gọi NotificationService (gửi email)</code></pre>
+<p>Ba rắc rối bạn sẽ gặp khi hệ thống lớn dần:</p>
+<ol>
+  <li><strong>Một bộ phận chết, cả đơn lỗi.</strong> NotificationService sập 5 phút thì khách không đặt được hàng, chỉ vì không gửi được một email.</li>
+  <li><strong>Thêm bộ phận mới phải sửa <code>OrderService</code>.</strong> Team phân tích muốn đếm đơn? Mở <code>OrderService</code> ra thêm một lời gọi nữa.</li>
+  <li><strong>Bộ phận đến sau không biết chuyện cũ.</strong> Dịch vụ mới bật hôm nay không có cách nào biết các đơn của hôm qua.</li>
+</ol>
+<div class="remember">Gốc rễ: <code>OrderService</code> phải <strong>biết và chờ</strong> từng người cần tin của nó.</div>
+
+<h2>2 · Một câu chuyện: cuốn sổ của cửa hàng</h2>
+<div class="analogy">
+<p>Một cửa hàng nhỏ không để thu ngân chạy đi báo từng người. Thay vào đó, quầy có một <strong>cuốn sổ</strong>. Thu ngân chỉ làm một việc: <em>ghi một dòng vào cuối sổ</em>, mỗi dòng có số thứ tự:</p>
+<pre><code>0  đơn #1 đã đặt
+1  đơn #2 đã đặt
+2  đơn #1 đã thanh toán</code></pre>
+<p>Thủ kho, kế toán, người giao hàng <strong>tự đến đọc sổ</strong>. Mỗi người kẹp một <em>bookmark</em> riêng ở dòng mình đọc tới. Đọc xong, dòng đó <em>vẫn nằm trong sổ</em>, không ai xé đi. Nhân viên mới vào làm thì lật về trang đầu đọc lại từ dòng 0. Sổ chỉ bỏ những trang quá cũ, ví dụ cũ hơn 7 ngày.</p>
+</div>
+<p>Nhìn lại 3 rắc rối: thu ngân không chờ ai (một người nghỉ ốm không làm kẹt quầy), thêm người đọc không cần báo thu ngân, người đến sau vẫn đọc được chuyện cũ. <strong>Kafka chính là cuốn sổ đó</strong>, cho các chương trình.</p>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Một dòng trong sổ</td><td><span class="term">event</span></td></tr>
+  <tr><td>Cuốn sổ (có tên: "sổ đơn hàng")</td><td><span class="term">topic</span>, ví dụ <code>don-hang</code></td></tr>
+  <tr><td>Số thứ tự của dòng</td><td><span class="term">offset</span></td></tr>
+  <tr><td>Thu ngân ghi sổ</td><td><span class="term">producer</span></td></tr>
+  <tr><td>Thủ kho, kế toán đọc sổ</td><td><span class="term">consumer</span></td></tr>
+  <tr><td>Quầy giữ sổ</td><td><span class="term">broker</span> (server Kafka)</td></tr>
+  <tr><td>Bỏ trang cũ hơn 7 ngày</td><td><span class="term">retention</span></td></tr>
+</table>
+
+<h2>3 · Ba khái niệm cốt lõi</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Event</strong>: một bản ghi nói rằng "có chuyện đã xảy ra", ví dụ "đơn #1 đã thanh toán".<a class="cite" href="https://kafka.apache.org/intro#main-concepts-and-terminology">[Kafka intro]</a> Tài liệu Kafka còn gọi nó là <em>record</em> hay <em>message</em>; ba tên là một thứ.</dd>
+  <dt>Sinh ra vì</dt><dd>Thay vì <em>ra lệnh</em> cho từng service ("trừ tiền đi!"), ta chỉ <em>ghi lại sự thật</em>. Ai quan tâm thì tự đọc và tự quyết làm gì.</dd>
+  <dt>Dùng khi</dt><dd>Một việc đã xảy ra mà nhiều nơi cần biết, hoặc cần giữ lại lịch sử.</dd>
+  <dt>Không dùng khi</dt><dd>Bạn cần câu trả lời <em>ngay</em> để làm tiếp, ví dụ "kiểm tra mật khẩu đúng không". Việc đó cứ gọi thẳng (REST).</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Topic</strong>: một danh sách event có tên, chỉ được <em>ghi thêm vào cuối</em>. Không sửa, không chèn giữa. Kiểu danh sách này gọi là <strong>log</strong>.</dd>
+  <dt>Sinh ra vì</dt><dd>Chỉ ghi vào cuối thì thứ tự luôn rõ ràng, và đọc không cần xoá. Nhờ đó nhiều người đọc độc lập trên cùng một log.</dd>
+  <dt>Dùng khi</dt><dd>Gom các event <em>cùng loại</em>: <code>don-hang</code>, <code>thanh-toan</code>…</dd>
+  <dt>Không dùng khi</dt><dd>Bạn cần sửa hay xoá từng bản ghi theo ý mình. Đó là việc của database.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Offset</strong>: số thứ tự của event trong topic, bắt đầu từ 0, tăng dần.</dd>
+  <dt>Sinh ra vì</dt><dd>Consumer cần nhớ "mình đọc tới đâu". Đó chính là cái bookmark: một con số.</dd>
+  <dt>Dùng khi</dt><dd>Muốn đọc tiếp từ chỗ cũ, hoặc đọc lại từ một chỗ trước đó (<em>replay</em>).</dd>
+  <dt>Không dùng khi</dt><dd>Làm mã định danh nghiệp vụ (mã đơn). Offset là vị trí trong log, không phải id của đơn.</dd>
+</dl>
+
+<p>Đủ lý thuyết. Giờ ta kiểm chứng bằng Kafka thật.</p>
+
+<h2>4 · Bước 0: bật Kafka</h2>
+<p>File <code>lab/docker-compose.yml</code> chạy <strong>một</strong> broker Kafka 4.4.0, dùng image chính thức <code>apache/kafka</code>.<a class="cite" href="https://kafka.apache.org/quickstart#using-jvm-based-apache-kafka-docker-image">[Quickstart]</a></p>
+<pre><code>cd lab
+docker compose up -d</code></pre>
+<div class="expect"><pre><code> Container kafka Created
+ Container kafka Starting
+ Container kafka Started</code></pre></div>
+<p>Lần đầu Docker sẽ tải image về (vài trăm MB). Đợi khoảng 10 giây cho Kafka khởi động xong rồi làm bước tiếp.</p>
+<p>Các lệnh Kafka nằm <em>bên trong</em> container, ở <code>/opt/kafka/bin/</code>. Vì vậy mọi lệnh đều bắt đầu bằng <code>docker exec -it kafka</code> (chạy lệnh trong container tên <code>kafka</code>). <code>--bootstrap-server localhost:9092</code> là địa chỉ của broker.</p>
+
+<h2>5 · Bước 1: tạo cuốn sổ (topic)</h2>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang</code></pre>
+<div class="expect"><pre><code>Created topic don-hang.</code></pre></div>
+
+<h2>6 · Bước 2: ghi 3 event (làm producer)</h2>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic don-hang</code></pre>
+<p>Bạn sẽ thấy dấu nhắc <code>&gt;</code>. <strong>Mỗi dòng bạn gõ rồi Enter là một event.</strong> Gõ đúng 3 dòng sau, rồi bấm <kbd>Ctrl+C</kbd> để thoát:</p>
+<pre><code>&gt;don #1 da dat
+&gt;don #2 da dat
+&gt;don #1 da thanh toan</code></pre>
+<p>Producer không in gì khi ghi thành công. Không thấy lỗi tức là 3 event đã nằm trong topic.</p>
+
+<h2>7 · Bước 3: đọc từ đầu (làm consumer)</h2>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --from-beginning</code></pre>
+<p>3 event hiện ra. Consumer <em>không tự thoát</em>: nó ngồi chờ event mới. Bấm <kbd>Ctrl+C</kbd>:</p>
+<div class="expect"><pre><code>The consumer rebalance protocol (KIP-848) is production-ready! Set group.protocol=consumer to try it out. ...
+don #1 da dat
+don #2 da dat
+don #1 da thanh toan
+Processed a total of 3 messages</code></pre></div>
+<ul>
+  <li>Dòng đầu (<code>KIP-848 ...</code>) là lời quảng cáo một tính năng mới của Kafka 4.x. Bỏ qua; ta sẽ gặp lại nó ở bài consumer group.</li>
+  <li><code>--from-beginning</code>: đọc từ event đầu tiên còn trong topic.</li>
+  <li><code>Processed a total of 3 messages</code>: in ra lúc bạn bấm Ctrl+C, cho biết đã đọc bao nhiêu event.</li>
+</ul>
+
+<h2>8 · Bước 4: đọc lại lần nữa</h2>
+<p><strong>Đoán trước khi chạy:</strong> consumer vừa đọc xong 3 event. Nếu chạy <em>đúng lệnh đó</em> một lần nữa, bạn sẽ thấy mấy event: 0 hay 3?</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --from-beginning</code></pre>
+<div class="expect"><pre><code>don #1 da dat
+don #2 da dat
+don #1 da thanh toan
+Processed a total of 3 messages</code></pre></div>
+<p>Vẫn đủ 3. <strong>Đọc không làm mất event.</strong> Đây là điểm khác lớn nhất giữa Kafka và các hàng đợi tin nhắn kiểu cũ, nơi tin nhắn biến mất khi đã được xử lý. Tài liệu Kafka nói rõ: event trong topic có thể đọc bao nhiêu lần tuỳ ý, và không bị xoá sau khi đọc.<a class="cite" href="https://kafka.apache.org/intro#main-concepts-and-terminology">[Kafka intro]</a></p>
+<p>(Từ giờ mình lược dòng <code>KIP-848</code> khỏi các output mẫu cho gọn.)</p>
+
+<h2>9 · Bước 5: nhìn thấy offset</h2>
+<p>Thêm <code>--formatter-property print.offset=true</code> để consumer in số thứ tự của mỗi event:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --from-beginning --formatter-property print.offset=true</code></pre>
+<div class="expect"><pre><code>Offset:0	don #1 da dat
+Offset:1	don #2 da dat
+Offset:2	don #1 da thanh toan
+Processed a total of 3 messages</code></pre></div>
+<p>Đúng như cuốn sổ: dòng đầu là 0, mỗi event mới được số kế tiếp, theo đúng thứ tự bạn đã ghi.</p>
+
+<h2>10 · Bước 6: bỏ <code>--from-beginning</code> thì sao?</h2>
+<p><strong>Đoán trước:</strong> chạy consumer <em>không</em> có <code>--from-beginning</code>, đợi vài giây rồi Ctrl+C. Bạn thấy mấy event?</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang</code></pre>
+<div class="expect"><pre><code>Processed a total of 0 messages</code></pre></div>
+<p>Không event nào. Không có <code>--from-beginning</code> thì consumer đặt bookmark ở <strong>cuối sổ</strong>: nó chỉ đọc những event được ghi <em>sau</em> lúc nó bật. 3 event cũ vẫn ở đó (bước 4 đã chứng minh); chỉ là consumer này không lật về đầu.</p>
+<div class="remember">Đọc từ đâu là do <strong>consumer</strong> chọn (một con số offset), không phải do Kafka. Kafka chỉ giữ sổ.</div>
+
+<h2>11 · Vậy event có bị xoá bao giờ không?</h2>
+<p>Có, nhưng theo <strong>thời gian</strong>, không theo việc đọc. Mỗi topic có thời gian giữ (<em>retention</em>), hết hạn thì event cũ bị bỏ.<a class="cite" href="https://kafka.apache.org/intro#main-concepts-and-terminology">[Kafka intro]</a> Xem cấu hình của topic vừa tạo:</p>
+<pre><code>docker exec kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 --entity-type topics --entity-name don-hang --describe --all | grep ' retention.ms='</code></pre>
+<p>Lệnh <code>--describe --all</code> in ra hàng chục cấu hình; <code>grep</code> chỉ giữ lại đúng dòng <code>retention.ms</code>. (Ở đây không có <code>-it</code> vì kết quả được chuyển sang <code>grep</code> chứ không phải bạn gõ tương tác.)</p>
+<div class="expect"><pre><code>  retention.ms=604800000 sensitive=false synonyms={}</code></pre></div>
+<p><code>604800000</code> mili giây = 7 ngày. Event được giữ 7 ngày, dù đã có 0 hay 100 consumer đọc qua.</p>
+
+<div class="callout"><strong>Lưu ý về lab.</strong> <code>docker compose restart</code> giữ nguyên dữ liệu. <code>docker compose down</code> <em>xoá sạch</em> topic và event (lab không gắn ổ lưu trữ ngoài). Mình cố ý để vậy, để mỗi bài bắt đầu từ trạng thái sạch.</div>
+
+<h2>12 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Service gọi thẳng nhau → một chỗ chết kéo cả hệ thống, thêm người nghe phải sửa người nói, người đến sau mất chuyện cũ.</li>
+  <li>Kafka là cuốn sổ: <strong>producer</strong> ghi <strong>event</strong> vào cuối một <strong>topic</strong>; <strong>consumer</strong> tự đọc.</li>
+  <li>Mỗi event có <strong>offset</strong> (0, 1, 2…). Consumer chọn đọc từ offset nào.</li>
+  <li>Đọc không xoá → nhiều consumer đọc độc lập, đọc lại được (<em>replay</em>). Event chỉ mất khi hết <strong>retention</strong> (mặc định 7 ngày).</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Kafka khác message queue truyền thống thế nào?"</strong>
+<p><em>"Kafka lưu event trong một log chỉ ghi thêm. Consumer đọc theo offset và tự giữ vị trí của mình, nên đọc không xoá event: nhiều consumer đọc độc lập và có thể đọc lại. Event chỉ bị xoá theo retention. Còn queue truyền thống thường xoá tin nhắn khi đã được xử lý."</em></p></div>
+
+<h2>13 · Tự kiểm tra</h2>
+<p>Đừng kéo lên đọc lại. Nghĩ ra đáp án trong đầu trước rồi mới bấm. Việc phải cố nhớ lại chính là thứ giúp bạn nhớ lâu.</p>
+<div class="quiz" data-quiz="q1"></div>
+<script type="application/json" id="q1">[
+ {"q":"Consumer vừa đọc xong 3 event trong topic <code>don-hang</code>. Chuyện gì xảy ra với 3 event đó?",
+  "options":["Bị xoá ngay lập tức sau khi đọc","Vẫn còn nguyên, đọc lại được nhiều lần","Chuyển sang một topic khác để lưu trữ","Chỉ còn lại event cuối cùng được ghi"],
+  "answer":1,"why":"Đọc không xoá. Bước 4 đã chứng minh: chạy lại consumer vẫn thấy đủ 3 event."},
+ {"q":"Topic đang có các event ở offset 0, 1, 2. Event tiếp theo được ghi vào sẽ có offset bao nhiêu?",
+  "options":["Offset là 4","Offset là 1","Offset là 3","Offset là 0"],
+  "answer":2,"why":"Offset tăng dần từng bước một, theo thứ tự ghi. Sau 2 là 3. Offset không bao giờ được dùng lại."},
+ {"q":"Topic đã có 3 event, không ai ghi thêm. Chạy console consumer <strong>không</strong> có <code>--from-beginning</code> sẽ thế nào?",
+  "options":["In ra cả ba event từ offset 0","Chỉ in ra event cuối cùng, offset 2","Báo lỗi vì thiếu tham số bắt buộc","Không in event nào, chờ event mới tới"],
+  "answer":3,"why":"Không có <code>--from-beginning</code>, consumer bắt đầu ở cuối log và chỉ đọc event ghi sau lúc nó bật. Bước 6 cho ra <code>Processed a total of 0 messages</code>."},
+ {"q":"Với cấu hình mặc định ta vừa xem, event bị xoá khỏi topic khi nào?",
+  "options":["Khi hết hạn giữ, mặc định bảy ngày","Khi mọi consumer đã đọc qua event đó","Khi topic có hơn một nghìn event cũ","Khi producer gửi lệnh xoá riêng event đó"],
+  "answer":0,"why":"Xoá theo thời gian (<code>retention.ms=604800000</code> = 7 ngày), không theo việc đọc."},
+ {"q":"Cửa hàng thêm dịch vụ thống kê sau 2 ngày chạy. Vì sao nó vẫn tính được các đơn của 2 ngày qua?",
+  "options":["Producer tự ghi lại các event cũ hơn","Event vẫn còn, đọc lại từ offset đầu","Order service phải gọi lại từng đơn cũ","Không được, event đã bị đọc là mất"],
+  "answer":1,"why":"Event còn trong topic tới khi hết retention. Dịch vụ mới chỉ cần đọc từ đầu (như <code>--from-beginning</code>). Đây là rắc rối số 3 ở mục 1 đã được giải quyết."}
+]</script>
+
+<h2>14 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Mở <strong>hai</strong> cửa sổ terminal.</p>
+<ol>
+  <li>Cửa sổ A: chạy consumer <em>không</em> có <code>--from-beginning</code>, có in offset (lệnh của bước 6, thêm <code>--formatter-property print.offset=true</code>). Để nó chạy.</li>
+  <li>Cửa sổ B: chạy producer, ghi một event <code>don #3 da dat</code>.</li>
+</ol>
+<p><strong>Trước khi làm, hãy đoán:</strong> cửa sổ A sẽ in ra gì, với offset bao nhiêu?</p>
+<details><summary>Xem đáp án</summary>
+<p>Ngay khi bạn Enter ở cửa sổ B, cửa sổ A in:</p>
+<div class="expect"><pre><code>Offset:3	don #3 da dat</code></pre></div>
+<p>Consumer A bắt đầu ở cuối sổ nên chỉ thấy event mới; event mới được offset kế tiếp là 3, vì 0, 1, 2 đã có chủ. Bấm Ctrl+C ở A sẽ thấy <code>Processed a total of 1 messages</code>.</p>
+</details>
+<p>Sau đó, trả lời trong chat với teacher (Claude), bằng lời của bạn và không nhìn lại bài: <em>"Vì sao trong Kafka, nhiều dịch vụ có thể cùng đọc một topic mà không 'giành' event của nhau?"</em> (2–3 câu). Mình sẽ đọc và chỉ ra chỗ còn hổng.</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: đọc một topic chưa tồn tại thì sao?</summary>
+<p>Thử chạy consumer với <code>--topic khong-ton-tai</code>. Bạn sẽ thấy cảnh báo <code>UNKNOWN_TOPIC_OR_PARTITION</code>, nhưng sau đó <code>--list</code> lại cho thấy topic này <em>đã được tạo</em>. Lý do: broker mặc định bật <code>auto.create.topics.enable</code>, tự tạo topic khi có client hỏi tới.<a class="cite" href="https://kafka.apache.org/44/configuration/broker-configs/#brokerconfigs_auto.create.topics.enable">[Broker config]</a> Tiện cho lab, nhưng nguy hiểm khi đi làm: gõ sai tên topic là sinh ra một topic rác. Môi trường thật thường tắt nó đi.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/intro">Apache Kafka — Introduction</a>, đọc mục <em>"What is event streaming?"</em> và <em>"Main Concepts and Terminology"</em>. Đây là định nghĩa gốc do chính dự án Kafka viết. Đoạn nói về partition bạn có thể lướt qua; đó là chủ đề bài 2.</p>
+<p>Tra nhanh: <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/cli.html">Cheat sheet lệnh CLI</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Chỗ nào chưa hiểu, dù nhỏ nhất, cứ hỏi teacher (Claude) ngay. Ví dụ: "event khác gì một dòng trong bảng database?", "<code>docker exec -it</code> nghĩa là gì?", hay "nếu sổ không bao giờ xoá thì ổ cứng có đầy không?" Không có câu hỏi nào là ngớ ngẩn.</p>
+
+<div class="footer-nav"><a href="../reference/lo-trinh.html">← Lộ trình</a><a href="0002-partition-va-key.html">Bài 2: Partition và key →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

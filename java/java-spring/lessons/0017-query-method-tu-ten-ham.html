@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 17 · Truy vấn từ tên method</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Truy vấn từ tên method</h1>
+<p class="subtitle">Bài 17 · Đặt tên method đúng quy ước, Spring Data tự viết câu SQL <code>where</code></p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0015-entity-va-jpa-repository.html">bài 15</a>, <a href="0011-request-param-loc-va-tim-kiem.html">bài 11</a> (lọc, tìm kiếm)</span><span>Thư mục thực hành: <code>lab/l0017</code></span></div>
+
+<div class="callout"><strong>Ôn bài 16:</strong> Muốn dữ liệu H2 còn lại sau khi tắt app, cần 2 dòng cấu hình nào?
+<details><summary>Xem lại</summary><p><code>spring.datasource.url=jdbc:h2:file:./data/shopdb</code> (ghi xuống file) và <code>spring.jpa.hibernate.ddl-auto=update</code> (tự tạo bảng còn thiếu, không xoá dữ liệu).</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết method tìm kiếm trong repository chỉ bằng cách đặt tên, không viết thân method.</li>
+  <li>Đọc được tên kiểu <code>findByNameContainingIgnoreCase</code> và đoán ra câu SQL.</li>
+  <li>Biết vì sao gõ sai tên thuộc tính thì app không khởi động được, và đó là điều tốt.</li>
+</ul>
+
+<h2>1 · Vấn đề: lọc trong Java là lấy hết rồi mới chọn</h2>
+<p>Ở bài 11, <code>findByMaxPrice</code> làm thế này:</p>
+<pre><code>products.values().stream().filter(p -&gt; p.price() &lt;= maxPrice).toList();</code></pre>
+<p>Với map trong RAM thì ổn. Với database, nếu viết <code>repo.findAll().stream().filter(...)</code>, app sẽ kéo <strong>toàn bộ</strong> bảng về (có thể là 1 triệu sản phẩm) chỉ để giữ lại vài cái. Database giỏi việc lọc hơn nhiều. Việc lọc nên nằm trong câu SQL: <code>select … where price &lt;= ?</code>.</p>
+
+<div class="analogy"><p>Bạn gọi điện cho kho: <em>"Gửi tôi <strong>tất cả</strong> hàng trong kho, tôi tự chọn cái dưới 200 nghìn"</em>, rồi một xe tải chở cả kho đến. Cách đúng là nói: <em>"Gửi tôi <strong>những món dưới 200 nghìn</strong>"</em>. Thủ kho lọc tại chỗ, chỉ gửi đúng thứ bạn cần. Spring Data cho bạn nói câu thứ hai bằng <strong>tên method</strong>.</p></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Derived query</span> (truy vấn suy ra từ tên): bạn khai báo một method trong interface repository với tên theo quy ước (<code>findBy</code> + tên thuộc tính + điều kiện). Lúc khởi động, Spring Data đọc tên đó và tự tạo câu truy vấn.<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html#jpa.query-methods.query-creation">[Spring Data JPA: Query Creation]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Phần lớn truy vấn là "tìm theo một vài cột". Viết SQL tay cho từng cái rất lặp lại.</dd>
+  <dt>Dùng khi</dt><dd>Điều kiện đơn giản trên 1–2 thuộc tính: bằng, nhỏ hơn, chứa chuỗi, trong khoảng, sắp xếp.</dd>
+  <dt>Không dùng khi</dt><dd>Tên trở nên quá dài (kiểu <code>findByAAndBOrCAndDOrderByE…</code>) hoặc cần nối nhiều bảng. Khi đó viết truy vấn tay bằng <code>@Query</code> (học sau).</dd>
+</dl>
+
+<h2>2 · Cách đọc một tên method</h2>
+<pre><code>find  By  <span class="hl">Name</span>  <span class="hl">Containing</span>  <span class="hl">IgnoreCase</span> (String keyword)
+ │     │     │         │            └─ không phân biệt hoa thường
+ │     │     │         └─ "chứa" chuỗi  → like '%…%'
+ │     │     └─ thuộc tính name của entity Product
+ │     └─ bắt đầu phần điều kiện (where)
+ └─ loại truy vấn: find = lấy danh sách / Optional</code></pre>
+<p>Tham số của method được điền vào các <code>?</code> theo đúng thứ tự.</p>
+<table>
+  <tr><th>Từ khoá trong tên</th><th>SQL tương ứng</th><th>Ví dụ</th></tr>
+  <tr><td>(không có gì)</td><td><code>= ?</code></td><td><code>findByName(String name)</code></td></tr>
+  <tr><td><code>LessThanEqual</code> / <code>GreaterThan</code></td><td><code>&lt;= ?</code> / <code>&gt; ?</code></td><td><code>findByPriceLessThanEqual(long max)</code></td></tr>
+  <tr><td><code>Between</code></td><td><code>between ? and ?</code></td><td><code>findByPriceBetween(long min, long max)</code></td></tr>
+  <tr><td><code>Containing</code></td><td><code>like '%?%'</code></td><td><code>findByNameContaining(String s)</code></td></tr>
+  <tr><td><code>IgnoreCase</code></td><td><code>upper(…) = upper(?)</code></td><td><code>findByNameIgnoreCase(String s)</code></td></tr>
+  <tr><td><code>And</code> / <code>Or</code></td><td><code>and</code> / <code>or</code></td><td><code>findByNameAndPrice(String n, long p)</code></td></tr>
+  <tr><td><code>OrderBy…Asc</code>/<code>Desc</code></td><td><code>order by … asc/desc</code></td><td><code>findByPriceLessThanOrderByPriceAsc(long p)</code></td></tr>
+</table>
+<p>Phần đầu cũng có nhiều loại: <code>find…By</code> (lấy), <code>count…By</code> (đếm), <code>exists…By</code> (có hay không), <code>delete…By</code> (xoá).<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/repositories/query-methods-details.html">[Spring Data: Defining Query Methods]</a></p>
+
+<h2>3 · Xem code trong lab</h2>
+<p><code>lab/l0017</code> giống bài 15 (database trong RAM), nhưng repository có thêm 4 method. <strong>Không có thân method nào:</strong></p>
+<pre><code>public interface ProductRepository extends JpaRepository&lt;Product, Long&gt; {
+    List&lt;Product&gt; <span class="hl">findByPriceLessThanEqual</span>(long maxPrice);
+    List&lt;Product&gt; <span class="hl">findByNameContainingIgnoreCase</span>(String keyword);
+    long <span class="hl">countByPriceGreaterThan</span>(long price);
+    boolean <span class="hl">existsByName</span>(String name);
+}</code></pre>
+<p><code>App.java</code> lưu 4 sản phẩm (Áo thun 150000, Quần jean 450000, Mũ lưỡi trai 90000, Giày thể thao 900000), rồi gọi lần lượt 4 method.</p>
+
+<h2>4 · Bước 1: chạy và so tên method với SQL</h2>
+<pre><code>cd lab/l0017
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> với mỗi method, Hibernate sẽ in câu <code>where</code> nào? Viết ra giấy trước khi xem.</p>
+<div class="expect"><pre><code>(… các dòng create table / insert như bài 15 …)
+--- 1. Giá &lt;= 200000
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 <span class="hl">where p1_0.price&lt;=?</span>
+Product[id=1, name=Áo thun, price=150000]
+Product[id=3, name=Mũ lưỡi trai, price=90000]
+--- 2. Tên chứa 'JEAN'
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 <span class="hl">where upper(p1_0.name) like upper(?)</span> escape '\'
+Product[id=2, name=Quần jean, price=450000]
+--- 3. Đếm sản phẩm giá &gt; 400000
+Hibernate: <span class="hl">select count(p1_0.id)</span> from product p1_0 where p1_0.price&gt;?
+2
+--- 4. Đã có 'Áo thun' chưa? Có 'Áo khoác' chưa?
+Hibernate: select p1_0.id from product p1_0 where p1_0.name=? <span class="hl">fetch first ? rows only</span>
+Hibernate: select p1_0.id from product p1_0 where p1_0.name=? fetch first ? rows only
+true / false</code></pre></div>
+<ul>
+  <li><strong>1.</strong> <code>LessThanEqual</code> → <code>&lt;=</code>. Database lọc, chỉ 2 dòng được gửi về app.</li>
+  <li><strong>2.</strong> <code>Containing</code> + <code>IgnoreCase</code> → <code>upper(name) like upper(?)</code>. Spring tự thêm <code>%</code> hai đầu từ khoá. Tìm "JEAN" vẫn ra "Quần jean". So với bài 11, bạn không phải tự gọi <code>toLowerCase()</code>.</li>
+  <li><strong>3.</strong> <code>countBy</code> → <code>select count(…)</code>. Database đếm và trả về đúng một con số, không trả về danh sách.</li>
+  <li><strong>4.</strong> <code>existsBy</code> → chỉ lấy cột <code>id</code>, và <code>fetch first ? rows only</code> (lấy tối đa 1 dòng). Hỏi "có hay không" thì thấy một dòng là đủ, không cần đếm hết.</li>
+</ul>
+
+<h2>5 · Bước 2 (thí nghiệm): gõ sai tên thuộc tính</h2>
+<p>Trong <code>ProductRepository.java</code>, đổi <code>findByPriceLessThanEqual</code> thành <code>findByPriseLessThanEqual</code> (sai chính tả: <code>Prise</code>). Sửa luôn chỗ gọi trong <code>App.java</code> cho khớp, để code vẫn biên dịch được. Chạy lại.</p>
+<p><strong>Đoán trước:</strong> lỗi xảy ra lúc khởi động, hay lúc gọi method ở bước 1?</p>
+<div class="expect"><pre><code>Caused by: org.springframework.data.repository.query.QueryCreationException: Could not create query for
+public abstract java.util.List dev.lab.ProductRepository.findByPriseLessThanEqual(long); ...
+Caused by: org.springframework.data.mapping.PropertyReferenceException:
+<span class="bad-hl">No property 'prise' found for type 'Product'; Did you mean 'price'</span></code></pre></div>
+<p>Dịch: <em>"Không tạo được truy vấn cho method findByPriseLessThanEqual… Không có thuộc tính 'prise' trong kiểu Product. Có phải ý bạn là 'price'?"</em>. Spring còn gợi ý tên đúng.</p>
+<p>Lỗi xảy ra <strong>lúc khởi động</strong>, không dòng <code>---</code> nào được in ra. Spring Data đọc tên mọi method ngay khi tạo bean repository. Đây là điều tốt: sai tên thì app không lên, thay vì chạy được vài ngày rồi mới hỏng đúng lúc khách bấm tìm kiếm.</p>
+<div class="remember">Tên trong method là tên <strong>thuộc tính Java</strong> của entity (<code>price</code>), viết hoa chữ đầu khi ghép vào tên method (<code>Price</code>). Không phải tên cột trong database.</div>
+<p>Sửa lại cho đúng trước khi làm tiếp.</p>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Đừng <code>findAll()</code> rồi lọc trong Java. Hãy để database lọc bằng <code>where</code>.</li>
+  <li>Derived query: <code>find/count/exists/delete</code> + <code>By</code> + Thuộc tính + Điều kiện (+ <code>OrderBy…</code>). Không viết thân method.</li>
+  <li>Từ khoá hay dùng: <code>LessThanEqual</code>, <code>GreaterThan</code>, <code>Between</code>, <code>Containing</code>, <code>IgnoreCase</code>, <code>And</code>/<code>Or</code>, <code>OrderBy…Asc/Desc</code>.</li>
+  <li>Sai tên thuộc tính → lỗi ngay lúc khởi động, kèm gợi ý "Did you mean…".</li>
+  <li>Tên quá dài hoặc truy vấn phức tạp → <code>@Query</code> (học sau).</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q17"></div>
+<script type="application/json" id="q17">[
+ {"q":"Method nào sinh ra <code>where p1_0.price&gt;?</code>?",
+  "options":["findByPriceLessThan(long p)","findByPriceGreaterThan(long p)","findByPriceBetween(long p)","findByPriceContaining(long p)"],
+  "answer":1,"why":"<code>GreaterThan</code> → <code>&gt;</code>. <code>LessThan</code> → <code>&lt;</code>, <code>Between</code> cần hai tham số."},
+ {"q":"Vì sao <code>repo.findAll().stream().filter(...)</code> là cách lọc kém với database?",
+  "options":["Vì stream không dùng được với List","Vì filter không chạy trên entity","Vì findAll trả về Optional chứ không phải List","Vì kéo cả bảng về app rồi mới lọc"],
+  "answer":3,"why":"Database lọc ngay bằng <code>where</code> và chỉ gửi về những dòng cần. Kéo cả bảng thì tốn mạng, tốn RAM."},
+ {"q":"Repository có method <code>findByPrise(long p)</code> nhưng entity chỉ có field <code>price</code>. Chuyện gì xảy ra?",
+  "options":["App không khởi động, báo No property 'prise'","Khởi động được, gọi method thì trả rỗng","Khởi động được, gọi method thì lỗi 500","Spring tự sửa thành price và chạy bình thường"],
+  "answer":0,"why":"Spring Data kiểm tra tên mọi method lúc tạo bean repository, tức là lúc khởi động."},
+ {"q":"<code>existsByName</code> sinh câu SQL có <code>fetch first ? rows only</code>. Vì sao?",
+  "options":["Vì H2 bắt buộc có giới hạn số dòng","Vì name là khoá chính của bảng","Để biết có hay không, chỉ cần một dòng","Để lấy sản phẩm đầu tiên trả về cho client"],
+  "answer":2,"why":"Hỏi \"có hay không\" thì thấy một dòng là đủ. Không cần đếm hay lấy hết."},
+ {"q":"<em>(Ôn bài 11)</em> Endpoint <code>GET /products?maxPrice=200000</code> lấy <code>maxPrice</code> bằng annotation nào?",
+  "options":["@PathVariable Long maxPrice","@RequestBody Long maxPrice","@Value Long maxPrice","@RequestParam Long maxPrice"],
+  "answer":3,"why":"Tham số sau dấu <code>?</code> là query string, dùng <code>@RequestParam</code>. Bài 18 sẽ nối nó với <code>findByPriceLessThanEqual</code>."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Viết một method trả về các sản phẩm có giá <strong>từ 100000 đến 500000</strong>, sắp xếp <strong>giá giảm dần</strong>. Chỉ được khai báo method trong repository, không viết thân. Gọi nó trong <code>App.java</code> với <code>(100000, 500000)</code>.</p>
+<p><strong>Đoán trước:</strong> câu SQL và những sản phẩm nào được in ra, theo thứ tự nào?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>List&lt;Product&gt; findByPriceBetweenOrderByPriceDesc(long min, long max);</code></pre>
+<div class="expect"><pre><code>Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.price between ? and ? order by p1_0.price desc
+Product[id=2, name=Quần jean, price=450000]
+Product[id=1, name=Áo thun, price=150000]</code></pre></div>
+<p><code>between</code> tính cả hai đầu mút. Mũ (90000) và giày (900000) nằm ngoài khoảng.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Đọc tên <code>countByNameContainingAndPriceLessThan</code> và viết ra câu SQL mà bạn nghĩ nó sẽ sinh ra."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html">Spring Data JPA Reference: Query Methods</a>, xem bảng "Supported keywords inside method names". Đó là bảng tra đầy đủ mọi từ khoá.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "lấy 10 sản phẩm rẻ nhất viết sao?", "<code>@Query</code> trông thế nào?", "phân trang với Spring Data làm sao?"</p>
+
+<div class="footer-nav"><a href="0016-luu-xuong-file-va-ddl-auto.html">← Bài 16: Lưu xuống file</a><a href="0018-noi-jpa-vao-rest-api.html">Bài 18: Nối database vào API →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

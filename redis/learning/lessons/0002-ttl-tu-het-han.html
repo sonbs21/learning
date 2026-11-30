@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 2 · TTL: cho dữ liệu tự hết hạn</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>TTL: cho dữ liệu tự biến mất đúng lúc</h1>
+<p class="subtitle">Bài 2 · <code>EXPIRE</code>, <code>TTL</code>, <code>SET … EX</code> và cái bẫy làm key sống mãi</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: bài 1 (<code>SET</code>/<code>GET</code>/<code>DEL</code>)</span><span>Redis 8.12</span></div>
+
+<div class="callout"><strong>Ôn bài trước (nhớ lại, đừng mở bài 1):</strong> <code>GET</code> một key không tồn tại trả về gì? <code>SET</code> vào key đã có thì sao?
+<details><summary>Xem lại</summary><p><code>(nil)</code>, không phải lỗi. <code>SET</code> ghi đè, không báo gì. Hôm nay bạn sẽ thấy "ghi đè" còn xoá luôn một thứ khác nữa.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết TTL là gì và vì sao gần như mọi key cache đều phải có TTL.</li>
+  <li>Đặt, xem, gỡ thời hạn của key: <code>EXPIRE</code>, <code>TTL</code>, <code>PERSIST</code>, <code>SET … EX</code>.</li>
+  <li>Tránh được bẫy phổ biến: <code>SET</code> lại một key làm mất thời hạn của nó.</li>
+</ul>
+
+<p>Chuẩn bị: <code>docker start redis-hoc</code> (hoặc <code>docker run -d --name redis-hoc redis:8</code> nếu chưa có), rồi <code>docker exec -it redis-hoc redis-cli</code>.</p>
+
+<h2>1 · Câu chuyện</h2>
+<div class="analogy">
+<p>Tờ ghi chú ở quầy lễ tân (bài 1) ngày càng dài. Có những dòng chỉ đúng trong một lúc: "mã mở cửa phòng 305 cho khách vừa check-in: 4829" chỉ nên dùng trong 5 phút. Nếu cứ để đó, tờ giấy đầy rác, và tệ hơn, có người đọc nhầm mã cũ.</p>
+<p>Giải pháp: viết bằng <strong>mực tự phai</strong>. Mỗi dòng ghi kèm "phai sau 5 phút". Hết giờ, chữ tự biến mất, không ai phải đi xoá.</p>
+</div>
+<table>
+  <tr><th>Câu chuyện</th><th>Redis</th></tr>
+  <tr><td>Mực tự phai</td><td>Key có <strong>thời hạn</strong> (expire)</td></tr>
+  <tr><td>"Còn bao lâu thì phai?"</td><td><strong>TTL</strong> (time to live), số giây còn lại</td></tr>
+  <tr><td>Chữ biến mất</td><td>Redis tự xoá key, <code>GET</code> trả <code>(nil)</code></td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>TTL</strong> (time to live) là thời gian sống còn lại của một key. Khi bạn đặt thời hạn cho key, <em>"After the timeout has expired, the key will automatically be deleted"</em>: hết giờ, Redis tự xoá key.<a class="cite" href="https://redis.io/docs/latest/commands/expire/">[EXPIRE]</a></dd>
+  <dt>Sinh ra vì</dt><dd>RAM có hạn (bài 1). Rất nhiều dữ liệu trong Redis chỉ đúng trong một khoảng thời gian: mã OTP, phiên đăng nhập, bản sao cache của dữ liệu trong database. Không tự xoá thì RAM đầy dần và dữ liệu cũ bị đọc nhầm.</dd>
+  <dt>Dùng khi</dt><dd>Gần như mọi key cache, OTP, session, khoá tạm, bộ đếm theo khung thời gian (bài 3).</dd>
+  <dt>Không dùng khi</dt><dd>Dữ liệu phải giữ lâu dài và Redis là nơi duy nhất có nó (ví dụ bảng xếp hạng cả mùa giải). Khi đó key không có TTL, và bạn phải tự lo dung lượng.</dd>
+</dl>
+
+<h2>2 · Key bình thường thì sống mãi</h2>
+<pre><code>SET otp:0901 482913
+TTL otp:0901</code></pre>
+<div class="expect"><pre><code>OK
+(integer) -1</code></pre></div>
+<p><code>-1</code> nghĩa là: key <em>có tồn tại</em> nhưng <em>không có thời hạn</em>.<a class="cite" href="https://redis.io/docs/latest/commands/ttl/">[TTL]</a> Mọi key bạn tạo ở bài 1 đều như vậy.</p>
+
+<h2>3 · Đặt thời hạn: <code>EXPIRE</code></h2>
+<pre><code>EXPIRE otp:0901 10
+TTL otp:0901</code></pre>
+<div class="expect"><pre><code>(integer) 1
+(integer) 10</code></pre></div>
+<p><code>EXPIRE</code> trả <code>1</code> là đặt được thời hạn. Còn 10 giây. Đợi vài giây rồi hỏi lại:</p>
+<pre><code>TTL otp:0901
+GET otp:0901</code></pre>
+<div class="expect"><pre><code>(integer) 7
+"482913"</code></pre></div>
+<p>Đồng hồ đang đếm ngược, key vẫn đọc được bình thường.</p>
+
+<p><strong>Đoán trước:</strong> đợi hết 10 giây. <code>GET</code> và <code>TTL</code> sẽ trả gì?</p>
+<pre><code>GET otp:0901
+TTL otp:0901
+EXISTS otp:0901</code></pre>
+<div class="expect"><pre><code>(nil)
+(integer) -2
+(integer) 0</code></pre></div>
+<p>Key đã biến mất. <code>TTL</code> trả <code>-2</code> nghĩa là <em>key không tồn tại</em>.<a class="cite" href="https://redis.io/docs/latest/commands/ttl/">[TTL]</a></p>
+
+<div class="remember">Đọc kết quả <code>TTL</code>: <strong>số dương</strong> = còn bấy nhiêu giây · <strong>-1</strong> = có key, sống mãi · <strong>-2</strong> = không có key.</div>
+
+<p><strong>Đoán trước:</strong> <code>EXPIRE</code> một key không tồn tại thì sao?</p>
+<pre><code>EXPIRE nokey 10</code></pre>
+<div class="expect"><pre><code>(integer) 0</code></pre></div>
+<p><code>0</code>: không đặt được, vì không có key để đặt. Không phải lỗi.<a class="cite" href="https://redis.io/docs/latest/commands/expire/">[EXPIRE]</a></p>
+
+<h2>4 · Gộp làm một: <code>SET … EX</code></h2>
+<p><code>SET</code> rồi <code>EXPIRE</code> là hai lệnh. Nếu app của bạn chết ngay giữa hai lệnh (deploy, mất mạng…), key được tạo nhưng không bao giờ có thời hạn. <code>SET</code> có sẵn tuỳ chọn <code>EX</code> (giây) và <code>PX</code> (mili giây) để làm cả hai trong <strong>một</strong> lệnh.<a class="cite" href="https://redis.io/docs/latest/commands/set/">[SET]</a></p>
+<pre><code>SET session:abc user1 EX 100
+TTL session:abc</code></pre>
+<div class="expect"><pre><code>OK
+(integer) 100</code></pre></div>
+<pre><code>SET k 1 PX 1500
+PTTL k</code></pre>
+<div class="expect"><pre><code>OK
+(integer) 1422</code></pre></div>
+<p><code>PTTL</code> giống <code>TTL</code> nhưng tính bằng mili giây. Số của bạn sẽ hơi khác, tuỳ bạn gõ nhanh hay chậm.</p>
+<div class="remember">Đi làm, hãy viết <code>SET key value EX giây</code>, đừng tách thành <code>SET</code> rồi <code>EXPIRE</code>.</div>
+
+<h2>5 · Cái bẫy: <code>SET</code> lại thì mất thời hạn</h2>
+<p><strong>Đoán trước:</strong> <code>session:abc</code> đang còn ~100 giây. Giờ bạn cập nhật value bằng <code>SET</code> thường (không có <code>EX</code>). TTL còn bao nhiêu?</p>
+<pre><code>SET session:abc user2
+TTL session:abc</code></pre>
+<div class="expect"><pre><code>OK
+(integer) -1</code></pre></div>
+<p>Thời hạn bị xoá, key giờ <strong>sống mãi</strong>. Docs: <em>"Any previous time to live associated with the key is discarded on successful SET operation."</em><a class="cite" href="https://redis.io/docs/latest/commands/set/">[SET]</a> Đây là bug rất thật: code cập nhật cache quên <code>EX</code>, key không bao giờ hết hạn, dữ liệu cũ nằm đó mãi, và RAM tăng dần qua từng tháng.</p>
+
+<p>Nếu muốn đổi value mà <em>giữ nguyên</em> đồng hồ, dùng <code>KEEPTTL</code>:</p>
+<pre><code>SET session:abc user3 EX 100
+SET session:abc user4 KEEPTTL
+TTL session:abc
+GET session:abc</code></pre>
+<div class="expect"><pre><code>OK
+OK
+(integer) 100
+"user4"</code></pre></div>
+
+<h3>Lệnh nào xoá thời hạn, lệnh nào không?</h3>
+<p>Quy tắc trong docs: thời hạn chỉ bị xoá bởi lệnh <em>xoá hoặc ghi đè toàn bộ nội dung</em> key (như <code>DEL</code>, <code>SET</code>). Lệnh chỉ <em>sửa</em> value (như <code>INCR</code> mà bài 3 sẽ học) thì giữ nguyên thời hạn.<a class="cite" href="https://redis.io/docs/latest/commands/expire/">[EXPIRE]</a></p>
+<pre><code>SET views 5 EX 100
+INCR views
+TTL views</code></pre>
+<div class="expect"><pre><code>OK
+(integer) 6
+(integer) 100</code></pre></div>
+
+<h3>Gỡ thời hạn có chủ đích: <code>PERSIST</code></h3>
+<pre><code>PERSIST session:abc
+TTL session:abc</code></pre>
+<div class="expect"><pre><code>(integer) 1
+(integer) -1</code></pre></div>
+
+<h2>6 · Nối vào công việc thật</h2>
+<table>
+  <tr><th>Bài toán</th><th>Lệnh</th><th>Vì sao TTL đó</th></tr>
+  <tr><td>Mã OTP đăng nhập</td><td><code>SET otp:0901234567 482913 EX 300</code></td><td>OTP chỉ hợp lệ 5 phút; hết giờ tự vô hiệu, không cần job dọn dẹp</td></tr>
+  <tr><td>Phiên đăng nhập</td><td><code>SET session:&lt;token&gt; 42 EX 1800</code></td><td>Không hoạt động 30 phút thì đăng xuất</td></tr>
+  <tr><td>Cache thông tin sản phẩm</td><td><code>SET product:7 '{...}' EX 600</code></td><td>Dù quên xoá cache khi giá đổi, tối đa 10 phút sau dữ liệu cũng tự làm mới</td></tr>
+</table>
+<p>Dòng cuối là lý do quan trọng nhất của TTL trong cache: nó là <strong>lưới an toàn</strong>. Code xoá cache có thể có bug, TTL đảm bảo dữ liệu sai không sống mãi. Cách xoá cache đúng lúc là một phần riêng sau này (cache patterns).</p>
+
+<div class="callout"><strong>Câu phỏng vấn: "Redis xoá key hết hạn như thế nào? Hết giờ là xoá ngay khỏi RAM à?"</strong>
+<p><em>"Không hẳn. Redis dùng hai cách. Thụ động: khi client truy cập một key đã hết hạn, Redis thấy hết hạn thì xoá rồi trả như không tồn tại. Chủ động: định kỳ Redis lấy ngẫu nhiên một số key có thời hạn để kiểm tra và xoá những key đã hết hạn. Nên key hết hạn mà không ai đụng tới có thể còn nằm trong RAM một lúc, nhưng client không bao giờ đọc được nó."</em><a class="cite" href="https://redis.io/docs/latest/commands/expire/">[EXPIRE, phần Appendix]</a></p></div>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>TTL</strong> = thời gian sống còn lại. Hết giờ, Redis tự xoá key.</li>
+  <li><code>TTL</code>: dương = còn bấy nhiêu giây, <code>-1</code> = sống mãi, <code>-2</code> = không có key.</li>
+  <li>Dùng <code>SET key value EX giây</code>: một lệnh, không bao giờ quên đặt hạn.</li>
+  <li><code>SET</code> thường <strong>xoá</strong> thời hạn cũ. Muốn giữ: <code>KEEPTTL</code>. <code>INCR</code> giữ thời hạn. <code>PERSIST</code> gỡ thời hạn.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<p>Nghĩ ra đáp án trước rồi mới bấm. Câu cuối ôn lại bài 1.</p>
+<div class="quiz" data-quiz="q2"></div>
+<script type="application/json" id="q2">[
+ {"q":"<code>TTL cart:5</code> trả <code>(integer) -1</code>. Nghĩa là gì?",
+  "options":["Key không tồn tại trong Redis","Key vừa hết hạn đúng một giây","Key tồn tại và không có thời hạn","Key sẽ hết hạn trong một giây"],
+  "answer":2,"why":"<code>-1</code> = có key, không thời hạn. <code>-2</code> mới là không có key."},
+ {"q":"Key <code>session:x</code> còn TTL 900. Bạn chạy <code>SET session:x new</code>. TTL giờ là?",
+  "options":["-1, vì SET xoá thời hạn cũ đi","900, vì SET giữ nguyên thời hạn","-2, vì key bị xoá rồi tạo lại","0, vì SET đặt lại đồng hồ về 0"],
+  "answer":0,"why":"<em>Any previous time to live associated with the key is discarded on successful SET operation.</em> Muốn giữ thì thêm <code>KEEPTTL</code>."},
+ {"q":"Vì sao nên viết <code>SET k v EX 60</code> thay vì <code>SET k v</code> rồi <code>EXPIRE k 60</code>?",
+  "options":["EXPIRE đã bị xoá khỏi Redis 8","App chết giữa hai lệnh thì key sống mãi","SET có EX luôn chạy nhanh gấp đôi","EXPIRE chỉ nhận đơn vị là mili giây"],
+  "answer":1,"why":"Hai lệnh tách rời có thể bị cắt ngang ở giữa. Một lệnh <code>SET … EX</code> làm cả hai cùng lúc."},
+ {"q":"(Ôn bài 1) <code>DEL a b c</code> trả <code>(integer) 2</code>. Điều đó cho biết gì?",
+  "options":["Lệnh bị lỗi ở key thứ hai","Hai key bị khoá, chưa xoá được","Redis còn lại hai key trong RAM","Có hai trong ba key đã bị xoá"],
+  "answer":3,"why":"<code>DEL</code> trả về số key xoá được: hai key tồn tại và đã bị xoá, một key không có."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p><strong>Viết ra giấy trước</strong> kết quả từng dòng, rồi chạy để chấm (gõ liền, đừng đợi):</p>
+<pre><code>SET otp:1 111 EX 60
+SET otp:1 222
+TTL otp:1
+EXPIRE otp:1 30
+SET otp:1 333 KEEPTTL
+TTL otp:1
+DEL otp:1
+TTL otp:1</code></pre>
+<details><summary>Xem đáp án</summary>
+<ol>
+  <li><code>OK</code></li>
+  <li><code>OK</code></li>
+  <li><code>(integer) -1</code>: dòng 2 xoá thời hạn.</li>
+  <li><code>(integer) 1</code></li>
+  <li><code>OK</code></li>
+  <li><code>(integer) 30</code> (hoặc 29 nếu bạn gõ chậm): <code>KEEPTTL</code> giữ đồng hồ.</li>
+  <li><code>(integer) 1</code></li>
+  <li><code>(integer) -2</code></li>
+</ol>
+</details>
+<p>Rồi trả lời trong chat với teacher (Claude): <em>"Bạn được giao làm tính năng OTP. Bạn chọn key và lệnh nào, TTL bao nhiêu, và điều gì xảy ra nếu đồng nghiệp viết thêm một chỗ <code>SET</code> lại OTP mà quên <code>EX</code>?"</em> Kèm câu trả lời thử thách bài 1 nếu bạn chưa gửi.</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: tắt Redis một lúc thì đồng hồ TTL có dừng không?</summary>
+<p>Không. Redis lưu thời điểm hết hạn là một mốc thời gian tuyệt đối, nên <em>"the time virtually passes when your Redis server remains stopped"</em>: tắt server 1 giờ thì key hạn 30 phút đã hết khi bật lên lại.<a class="cite" href="https://redis.io/docs/latest/develop/using-commands/keyspace/">[Keys and values]</a> Độ phân giải thời hạn luôn là 1 mili giây.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://redis.io/docs/latest/commands/expire/">Redis docs: EXPIRE</a>. Đọc phần mô tả, các tuỳ chọn, và phần Appendix về cách Redis xoá key hết hạn.</p>
+<p>Tra nhanh: <a href="../reference/lenh-co-ban.html">Cheat sheet lệnh</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào cứ hỏi teacher (Claude). Ví dụ: "TTL của session nên tính từ lúc đăng nhập hay từ lần hoạt động cuối?", "EXPIRE có tốn RAM không?".</p>
+
+<div class="footer-nav"><a href="0001-redis-la-gi-set-get.html">← Bài 1: Redis là gì</a><a href="0003-incr-va-tinh-nguyen-tu.html">Bài 3: INCR và tính nguyên tử →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

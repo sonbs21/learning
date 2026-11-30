@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 1 · Redis là gì: cất và lấy dữ liệu đầu tiên</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Redis là gì? Bật nó lên và cất món dữ liệu đầu tiên</h1>
+<p class="subtitle">Bài 1 · Chưa cần Java, chỉ cần Docker và <code>redis-cli</code></p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: dùng terminal, lệnh <code>docker</code> cơ bản</span><span>Redis 8.12</span></div>
+
+<p>Bài này chỉ có <strong>một ý</strong>: Redis là một server giữ dữ liệu dạng <em>key → value</em> trong RAM, và bạn nói chuyện với nó bằng các lệnh ngắn. Hết bài, bạn sẽ tự bật Redis lên và cất, lấy, xoá dữ liệu bằng tay.</p>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được Redis là gì, sinh ra để giải quyết vấn đề gì, khi nào <em>không</em> nên dùng.</li>
+  <li>Chạy được Redis bằng Docker và kết nối vào bằng <code>redis-cli</code>.</li>
+  <li>Dùng được 4 lệnh: <code>SET</code>, <code>GET</code>, <code>DEL</code>, <code>EXISTS</code>, và đọc đúng từng kiểu kết quả trả về.</li>
+</ul>
+
+<h2>1 · Bắt đầu bằng một câu chuyện</h2>
+
+<div class="analogy">
+<p>Bạn làm ở quầy lễ tân một khách sạn. Hồ sơ của mọi khách nằm trong <strong>kho lưu trữ dưới tầng hầm</strong>: đầy đủ, chắc chắn, nhưng mỗi lần cần là phải đi xuống, tìm đúng tủ, đúng ngăn.</p>
+<p>Ngày nào cũng có hàng trăm người hỏi cùng vài câu: "Wifi mật khẩu gì?", "Phòng 305 của ai?". Nên bạn dán một <strong>tờ ghi chú ngay trên bàn</strong>, mỗi dòng có dạng <em>tên → nội dung</em>:</p>
+<pre><code>wifi      → khachsan2026
+phong:305 → Nguyễn Văn An</code></pre>
+<p>Ai hỏi là trả lời ngay, khỏi xuống hầm. Nhưng tờ ghi chú thì <em>nhỏ</em>, không chép được cả kho vào đó.</p>
+</div>
+
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong thực tế</th></tr>
+  <tr><td>Kho dưới tầng hầm</td><td>Database thường (PostgreSQL, MySQL): dữ liệu nằm trên ổ đĩa, truy vấn linh hoạt nhưng chậm hơn</td></tr>
+  <tr><td>Tờ ghi chú trên bàn</td><td><strong>Redis</strong>: dữ liệu nằm trong RAM, lấy cực nhanh</td></tr>
+  <tr><td>Mỗi dòng <em>tên → nội dung</em></td><td>Một cặp <strong>key → value</strong></td></tr>
+  <tr><td>Tờ giấy nhỏ</td><td>RAM nhỏ và đắt hơn ổ đĩa nhiều</td></tr>
+</table>
+
+<h2>2 · Đặt tên cho hai khái niệm</h2>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Redis</strong> là một chương trình <em>server</em> giữ dữ liệu <strong>trong RAM</strong>. Chương trình khác (app Java của bạn, hoặc <code>redis-cli</code>) gửi lệnh tới nó qua mạng để cất và lấy dữ liệu. Docs chính thức gọi nó là <em>"an in-memory but persistent on disk database"</em>: chạy trong RAM, nhưng vẫn có thể ghi xuống đĩa để không mất khi tắt.<a class="cite" href="https://redis.io/docs/latest/develop/get-started/faq/">[Redis FAQ]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Database trên đĩa phải làm nhiều việc cho mỗi truy vấn. Khi app hỏi đi hỏi lại cùng một dữ liệu (trang chủ, giỏ hàng, phiên đăng nhập…), database thành nút cổ chai. Đặt dữ liệu trong RAM thì đọc/ghi rất nhanh, đổi lại là <em>"data sets that can't be larger than memory"</em>: dữ liệu không được lớn hơn RAM.<a class="cite" href="https://redis.io/docs/latest/develop/get-started/faq/">[Redis FAQ]</a></dd>
+  <dt>Dùng khi</dt><dd>Cần đọc/ghi rất nhanh dữ liệu tra theo một cái tên biết trước: cache, phiên đăng nhập, bộ đếm, giới hạn số request, bảng xếp hạng, hàng đợi nhỏ. Docs liệt kê: <em>"database, cache, streaming engine, message broker, and more"</em>.<a class="cite" href="https://redis.io/docs/latest/develop/get-started/">[Quick starts]</a></dd>
+  <dt>Không dùng khi</dt><dd>Làm <em>nơi lưu chính</em> cho dữ liệu lớn hơn RAM, hoặc dữ liệu cần truy vấn phức tạp (JOIN, lọc theo nhiều cột, báo cáo). Đơn hàng, hoá đơn vẫn để ở PostgreSQL; Redis thường đứng <em>cạnh</em> database, không thay nó.</dd>
+</dl>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Key-value</strong>: mỗi món dữ liệu có một <strong>key</strong> (cái tên, là một chuỗi, duy nhất) và một <strong>value</strong> (nội dung). Muốn lấy value thì phải biết key.<a class="cite" href="https://redis.io/docs/latest/develop/using-commands/keyspace/">[Keys and values]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Tra theo một cái tên chính xác là kiểu tra cứu đơn giản và nhanh nhất có thể, giống tra từ điển, giống <code>HashMap.get(key)</code> trong Java.</dd>
+  <dt>Dùng khi</dt><dd>Bạn luôn biết trước "tên" của thứ cần lấy: <code>user:1</code>, <code>cart:42</code>, <code>session:abc</code>.</dd>
+  <dt>Không dùng khi</dt><dd>Câu hỏi kiểu "tìm mọi khách ở Hà Nội đã mua trên 1 triệu". Key-value không trả lời được câu đó; đó là việc của SQL.</dd>
+</dl>
+
+<div class="remember">Redis giống một <code>HashMap</code> khổng lồ, nằm ở một <em>process riêng</em>, mà nhiều chương trình cùng dùng chung qua mạng.</div>
+
+<h2>3 · Bật Redis lên</h2>
+<p>Ta chạy Redis bằng Docker, theo đúng hướng dẫn chính thức.<a class="cite" href="https://redis.io/docs/latest/operate/oss_and_stack/install/install-stack/docker/">[Run Redis on Docker]</a> Đặt tên container là <code>redis-hoc</code> để không đụng Redis nào khác bạn đang có:</p>
+<pre><code>docker run -d --name redis-hoc redis:8</code></pre>
+<ul>
+  <li><code>-d</code>: chạy nền, trả lại terminal cho bạn.</li>
+  <li><code>--name redis-hoc</code>: đặt tên để các lệnh sau gọi tới.</li>
+  <li><code>redis:8</code>: image Redis bản 8 chính thức.</li>
+</ul>
+<div class="expect"><pre><code>80eb335fbb69488f8fdfc7c8c3fc289f46e5a8b52e8057fb0f43c64375cf6c5e</code></pre></div>
+<p>Chuỗi dài đó là ID của container (của bạn sẽ khác). Kiểm tra nó đang chạy:</p>
+<pre><code>docker ps --filter name=redis-hoc</code></pre>
+<div class="expect"><pre><code>CONTAINER ID   IMAGE     STATUS        PORTS      NAMES
+80eb335fbb69   redis:8   Up 1 second   6379/tcp   redis-hoc</code></pre></div>
+<p><code>6379/tcp</code> là cổng mặc định Redis lắng nghe. Giờ Redis server đã chạy và đang chờ lệnh.</p>
+<p class="ask">Nếu báo <code>Conflict. The container name "/redis-hoc" is already in use</code>: container đã có từ trước, chỉ cần <code>docker start redis-hoc</code>.</p>
+
+<h2>4 · Nói chuyện với Redis bằng <code>redis-cli</code></h2>
+<p>Server thì không có giao diện. Ta cần một <strong>client</strong>: chương trình gửi lệnh tới server rồi in kết quả. Redis có sẵn client dòng lệnh tên là <code>redis-cli</code>, nằm ngay trong container:</p>
+<pre><code>docker exec -it redis-hoc redis-cli</code></pre>
+<p>Dấu nhắc đổi thành <code>127.0.0.1:6379&gt;</code>: bạn đang ở trong <code>redis-cli</code>, nối tới server ở địa chỉ 127.0.0.1, cổng 6379. Từ đây gõ lệnh Redis.</p>
+
+<p><strong>Đoán trước:</strong> gõ <code>PING</code>, server sẽ trả gì?</p>
+<pre><code>PING</code></pre>
+<div class="expect"><pre><code>PONG</code></pre></div>
+<p>Đây là lệnh "còn sống không?". Thấy <code>PONG</code> nghĩa là client nói chuyện được với server.</p>
+
+<h2>5 · Cất và lấy: <code>SET</code> và <code>GET</code></h2>
+<p>Cất tên của người dùng số 1:</p>
+<pre><code>SET user:1:name An</code></pre>
+<div class="expect"><pre><code>OK</code></pre></div>
+<p>Đọc: "đặt (<code>SET</code>) key <code>user:1:name</code> bằng value <code>An</code>". Server trả <code>OK</code> là đã cất xong.<a class="cite" href="https://redis.io/docs/latest/commands/set/">[SET]</a></p>
+<pre><code>GET user:1:name</code></pre>
+<div class="expect"><pre><code>"An"</code></pre></div>
+<p>Dấu ngoặc kép chỉ là cách <code>redis-cli</code> in một chuỗi cho dễ nhìn. Value thật là <code>An</code>.</p>
+
+<p><strong>Đoán trước:</strong> lấy một key chưa từng cất, <code>user:2:name</code>. Bạn nghĩ sẽ là lỗi, chuỗi rỗng, hay gì khác?</p>
+<pre><code>GET user:2:name</code></pre>
+<div class="expect"><pre><code>(nil)</code></pre></div>
+<p><code>(nil)</code> nghĩa là "không có gì": key không tồn tại.<a class="cite" href="https://redis.io/docs/latest/commands/get/">[GET]</a> Không phải lỗi. Trong Java, nó sẽ thành <code>null</code>, giống <code>map.get()</code> với key lạ.</p>
+
+<h3>Cất đè lên key đã có</h3>
+<p><strong>Đoán trước:</strong> <code>SET</code> lần nữa vào <code>user:1:name</code> thì Redis báo lỗi "đã tồn tại", hay ghi đè?</p>
+<pre><code>SET user:1:name Binh
+GET user:1:name</code></pre>
+<div class="expect"><pre><code>OK
+"Binh"</code></pre></div>
+<p>Ghi đè, không hỏi han gì. Docs: <em>"If key already holds a value, it is overwritten"</em>.<a class="cite" href="https://redis.io/docs/latest/commands/set/">[SET]</a> Giống <code>map.put()</code>. Đi làm, đây là nguồn bug quen thuộc: hai chỗ trong code vô tình dùng chung một key.</p>
+
+<h2>6 · Kiểm tra và xoá: <code>EXISTS</code>, <code>DEL</code></h2>
+<pre><code>EXISTS user:1:name</code></pre>
+<div class="expect"><pre><code>(integer) 1</code></pre></div>
+<p>Kiểu kết quả mới: <code>(integer)</code>, một con số. <code>EXISTS</code> trả về <em>số key tồn tại</em>: 1 là có.</p>
+
+<p><strong>Đoán trước:</strong> gọi <code>DEL</code> hai lần liên tiếp trên cùng key. Hai con số trả về là gì?</p>
+<pre><code>DEL user:1:name
+DEL user:1:name</code></pre>
+<div class="expect"><pre><code>(integer) 1
+(integer) 0</code></pre></div>
+<p><code>DEL</code> trả về <em>số key đã xoá được</em>. Lần đầu xoá được 1. Lần hai key không còn, xoá được 0, và cũng không báo lỗi.</p>
+<pre><code>GET user:1:name</code></pre>
+<div class="expect"><pre><code>(nil)</code></pre></div>
+
+<h2>7 · Hai cái bẫy khi gõ lệnh</h2>
+<h3>Value có dấu cách</h3>
+<pre><code>SET greeting xin chao ban</code></pre>
+<div class="expect"><pre><code>(error) ERR syntax error</code></pre></div>
+<p><code>redis-cli</code> tách lệnh theo dấu cách, nên Redis nhận <code>SET</code> với 4 thứ: <code>greeting</code>, <code>xin</code>, <code>chao</code>, <code>ban</code>. Từ thứ ba trở đi bị hiểu là tuỳ chọn của <code>SET</code>, và không tuỳ chọn nào tên <code>chao</code>, nên lỗi cú pháp. Bọc value trong ngoặc kép:</p>
+<pre><code>SET greeting "xin chao ban"
+GET greeting</code></pre>
+<div class="expect"><pre><code>OK
+"xin chao ban"</code></pre></div>
+
+<h3>Key phân biệt hoa thường, lệnh thì không</h3>
+<pre><code>set Greeting x
+GET Greeting
+KEYS *</code></pre>
+<div class="expect"><pre><code>OK
+"x"
+1) "Greeting"
+2) "greeting"</code></pre></div>
+<p><code>set</code> viết thường vẫn chạy: tên lệnh không phân biệt hoa thường. Nhưng <code>Greeting</code> và <code>greeting</code> là <strong>hai key khác nhau</strong>. <code>KEYS *</code> liệt kê mọi key (kiểu kết quả thứ tư: danh sách đánh số; thứ tự có thể khác trên máy bạn).</p>
+<div class="callout"><strong>Chỉ dùng <code>KEYS *</code> khi học.</strong> Trên server thật có hàng triệu key, lệnh này duyệt hết một lượt và làm Redis đứng hình cho mọi client khác. Vì sao "đứng hình cho mọi client" là chủ đề của <a href="0004-mot-luong-xu-ly-lenh.html">bài 4</a> (Redis xử lý lệnh bằng một luồng).</div>
+
+<h2>8 · Dữ liệu nằm ở server, không nằm ở <code>redis-cli</code></h2>
+<p>Thoát <code>redis-cli</code> bằng <code>exit</code>. Bạn đã thoát client, nhưng server vẫn chạy. Giờ hỏi server từ ngoài, chạy lệnh một lần không cần vào chế độ tương tác:</p>
+<pre><code>docker exec redis-hoc redis-cli GET greeting</code></pre>
+<div class="expect"><pre><code>xin chao ban</code></pre></div>
+<p>Dữ liệu vẫn còn: nó sống trong <em>server</em>. <code>redis-cli</code> chỉ là một client, đến rồi đi. Sau này app Java của bạn cũng chỉ là một client khác, đọc đúng dữ liệu này.</p>
+<p>Để ý: lần này không có ngoặc kép. Khi output không phải màn hình tương tác, <code>redis-cli</code> in value thô để script dễ dùng.</p>
+
+<h2>9 · Đặt tên key cho đàng hoàng</h2>
+<p>Bạn đã thấy key dạng <code>user:1:name</code>. Đây là quy ước của chính Redis: dùng dấu <code>:</code> chia key thành từng phần, kiểu <em>"object-type:id"</em>, ví dụ <code>user:1000</code>.<a class="cite" href="https://redis.io/docs/latest/develop/using-commands/keyspace/">[Keys and values]</a> Redis không bắt buộc, nhưng mọi team đều làm vậy, để nhìn key là biết nó thuộc về cái gì.</p>
+<table>
+  <tr><th>Tốt</th><th>Không tốt</th><th>Vì sao</th></tr>
+  <tr><td><code>user:42:name</code></td><td><code>u42n</code></td><td>Người sau không đoán được nghĩa</td></tr>
+  <tr><td><code>product:7:price</code></td><td><code>price</code></td><td>Chỉ có một key <code>price</code> cho mọi sản phẩm: ghi đè lẫn nhau</td></tr>
+</table>
+
+<div class="callout"><strong>Câu phỏng vấn: "Redis là gì, khác gì MySQL/PostgreSQL?"</strong>
+<p><em>"Redis là một kho key-value giữ dữ liệu trong RAM, nên đọc ghi rất nhanh, đổi lại dữ liệu phải vừa RAM và chỉ tra cứu theo key chứ không truy vấn linh hoạt như SQL. Nó có thể ghi xuống đĩa để không mất khi khởi động lại. Thường dùng làm cache, lưu session, bộ đếm, rate limit, đứng cạnh database chính chứ không thay thế."</em></p></div>
+
+<h2>10 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Redis</strong> = server giữ dữ liệu key → value trong RAM. Nhanh, nhưng giới hạn bởi RAM và chỉ tra theo key.</li>
+  <li><code>redis-cli</code> là <strong>client</strong>; dữ liệu sống ở <strong>server</strong>.</li>
+  <li><code>SET</code> cất (ghi đè không báo), <code>GET</code> lấy (<code>(nil)</code> nếu không có), <code>DEL</code>/<code>EXISTS</code> trả về <em>số key</em>.</li>
+  <li>Value có dấu cách phải bọc ngoặc kép. Key phân biệt hoa thường. Đặt tên key kiểu <code>loai:id:truong</code>.</li>
+</ol>
+</div>
+
+<h2>11 · Tự kiểm tra</h2>
+<p>Đừng kéo lên đọc lại. Nghĩ ra đáp án trong đầu trước rồi mới bấm. Việc phải cố nhớ lại chính là thứ giúp bạn nhớ lâu.</p>
+<div class="quiz" data-quiz="q1"></div>
+<script type="application/json" id="q1">[
+ {"q":"Redis nhanh chủ yếu nhờ đâu, và cái giá phải trả là gì?",
+  "options":["Dữ liệu trên đĩa SSD, giá là tốn ổ cứng","Dữ liệu trong RAM, giá là phải vừa bộ nhớ","Dùng SQL tối ưu, giá là phải viết câu khó","Nén dữ liệu, giá là tốn CPU khi giải nén"],
+  "answer":1,"why":"Docs: <em>very high write and read speed is achieved with the limitation of data sets that can't be larger than memory</em>."},
+ {"q":"Bạn chạy <code>SET cart:9 3</code> rồi <code>SET cart:9 5</code>. <code>GET cart:9</code> trả về gì?",
+  "options":["(error) key cart:9 đã tồn tại rồi","\"3\" vì lệnh SET thứ hai bị bỏ qua","\"5\" vì SET ghi đè value đang có","1) \"3\" 2) \"5\" vì giữ cả hai giá trị"],
+  "answer":2,"why":"<code>SET</code> ghi đè, không báo lỗi, giống <code>map.put()</code>."},
+ {"q":"<code>DEL order:1</code> trả <code>(integer) 0</code>. Điều đó nghĩa là gì?",
+  "options":["Key không tồn tại nên không xoá gì","Xoá thất bại vì Redis đang bận việc","Đã xoá xong và value cũ bằng số 0","Key bị khoá, cần thử lại lần nữa"],
+  "answer":0,"why":"<code>DEL</code> trả về <em>số key đã xoá được</em>. 0 nghĩa là không có key nào để xoá, và đó không phải lỗi."},
+ {"q":"Trường hợp nào <strong>không</strong> nên dùng Redis làm nơi lưu chính?",
+  "options":["Phiên đăng nhập của người dùng web","Bộ đếm lượt xem bài viết theo id","Cache trang chủ đọc rất nhiều lần","Báo cáo doanh thu lọc theo nhiều cột"],
+  "answer":3,"why":"Báo cáo cần lọc, gộp theo nhiều cột: đó là việc của SQL. Redis chỉ tra theo key."}
+]</script>
+
+<h2>12 · Thử thách nhỏ</h2>
+<div class="lab">
+<p><strong>Trước khi gõ, viết ra giấy</strong> kết quả của từng dòng sau (theo đúng thứ tự), rồi mới chạy trong <code>redis-cli</code> để chấm:</p>
+<pre><code>SET product:1:name "Ao thun"
+SET Product:1:name Quan
+GET product:1:name
+EXISTS product:1:name product:2:name
+DEL product:1:name Product:1:name
+GET product:1:name
+SET product:1:price 100000 VND</code></pre>
+<details><summary>Xem đáp án</summary>
+<ol>
+  <li><code>OK</code></li>
+  <li><code>OK</code>: <code>Product</code> viết hoa là key khác.</li>
+  <li><code>"Ao thun"</code>: không bị dòng 2 ghi đè.</li>
+  <li><code>(integer) 1</code>: <code>EXISTS</code> nhận nhiều key, trả về số key tồn tại; <code>product:2:name</code> không có.</li>
+  <li><code>(integer) 2</code>: <code>DEL</code> cũng nhận nhiều key, xoá được cả hai.</li>
+  <li><code>(nil)</code></li>
+  <li><code>(error) ERR syntax error</code>: <code>VND</code> bị hiểu là tuỳ chọn của <code>SET</code>. Cần <code>"100000 VND"</code>.</li>
+</ol>
+<p>Dòng 4 và 5 có một thứ bài chưa dạy: <code>EXISTS</code>/<code>DEL</code> nhận nhiều key cùng lúc. Nếu bạn đoán đúng nhờ suy ra từ "trả về <em>số</em> key", rất tốt.</p>
+</details>
+<p>Sau đó, trả lời trong chat với teacher (Claude), không nhìn lại bài: <em>"Redis khác PostgreSQL ở điểm nào, và vì sao người ta thường dùng cả hai cùng lúc thay vì chỉ một?"</em> (2–3 câu). Mình sẽ đọc và chỉ ra chỗ còn hổng. Gửi kèm các dòng bạn đoán sai, nếu có.</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: tắt Redis đi thì dữ liệu có mất không?</summary>
+<p>Mình đã thử thật: <code>docker restart redis-hoc</code> rồi <code>GET greeting</code> vẫn ra <code>"xin chao ban"</code>. Nhưng <code>docker rm -f redis-hoc</code> rồi tạo container mới thì <code>DBSIZE</code> bằng <code>(integer) 0</code>.</p>
+<p>Lý do: Redis mặc định chụp dữ liệu xuống một file trên đĩa (<code>CONFIG GET save</code> cho ra <code>"3600 1 300 100 60 10000"</code>), và file đó nằm <em>trong</em> container. Xoá container là mất file. Chụp khi nào, mất bao nhiêu dữ liệu nếu máy sập giữa hai lần chụp, là chủ đề phần <em>persistence</em> (RDB, AOF) sau này. Bây giờ chỉ cần nhớ: <strong>đừng coi Redis là nơi lưu an toàn tuyệt đối</strong> khi chưa hiểu cấu hình của nó.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://redis.io/docs/latest/develop/using-commands/keyspace/">Redis docs: Keys and values</a>. Đọc phần đầu tới hết mục quy ước đặt tên key (bạn có bản dịch tiếng Việt ở <code>../docs/4 - Using commands/1 - Keys and values.md</code>). Các mục TTL, SCAN phía dưới để dành cho bài sau.</p>
+<p>Tra nhanh: <a href="../reference/lenh-co-ban.html">Cheat sheet lệnh</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+
+<p class="ask">Chỗ nào chưa hiểu, dù nhỏ nhất, cứ hỏi teacher (Claude) ngay. Ví dụ: "<code>docker exec -it</code> khác gì <code>docker exec</code>?", "RAM mất điện thì sao?", hay "Redis khác <code>HashMap</code> trong Java ở chỗ nào?". Không có câu hỏi nào là ngớ ngẩn.</p>
+
+<div class="footer-nav"><span></span><a href="0002-ttl-tu-het-han.html">Bài 2: TTL, cho dữ liệu tự hết hạn →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

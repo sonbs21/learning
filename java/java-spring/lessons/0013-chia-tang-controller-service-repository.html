@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 13 · Chia tầng</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Chia ba tầng: Controller, Service, Repository</h1>
+<p class="subtitle">Bài 13 · Mỗi class một việc, và vì sao chuyện này giúp bước sang database nhẹ nhàng</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0004-configuration-va-bean.html">bài 4</a> (stereotype), <a href="0010-rest-api-post-json.html">bài 10</a></span><span>Thư mục thực hành: <code>lab/l0013</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 12:</strong> Status nào cho "xoá thành công"? PUT thiếu field <code>price</code> thì giá thành bao nhiêu?
+<details><summary>Xem lại</summary><p>Xoá thành công: <code>204 No Content</code>. PUT thay <em>toàn bộ</em> sản phẩm, nên thiếu <code>price</code> (kiểu <code>long</code>) thì giá thành 0.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết mỗi tầng làm gì và <em>không được</em> làm gì.</li>
+  <li>Tách phần lưu dữ liệu ra một class <code>@Repository</code> riêng.</li>
+  <li>Đặt luật cửa hàng ("giá phải lớn hơn 0") đúng chỗ, và để controller "dịch" lỗi nghiệp vụ thành status HTTP.</li>
+</ul>
+
+<h2>1 · Vấn đề: <code>ProductService</code> đang ôm quá nhiều việc</h2>
+<p>Nhìn lại <code>ProductService</code> ở bài 12. Nó vừa <strong>cất dữ liệu</strong> (<code>ConcurrentHashMap</code>, <code>AtomicLong</code>), vừa <strong>là nơi đặt luật</strong> (nếu có). Phần sau của khoá học, ta sẽ thay cái map bằng database. Lúc đó phải sửa đúng cái class đang chứa luật cửa hàng, và rất dễ làm hỏng luật.</p>
+<p>Ở bài 10 còn một chuyện bỏ ngỏ: gửi giá âm thì app vẫn nhận. Luật "giá phải lớn hơn 0" nên đặt ở đâu? Trong controller? Trong service? Bài này trả lời.</p>
+
+<div class="analogy"><p>Một nhà hàng có ba vị trí:</p>
+<ul>
+  <li><strong>Phục vụ</strong>: nói chuyện với khách, nhận order, mang món ra. Không nấu, không vào kho.</li>
+  <li><strong>Đầu bếp</strong>: biết công thức và quy tắc của bếp ("thịt phải chín kỹ", "hết cá thì không nhận món cá"). Không ra gặp khách, không quan tâm kho xếp thế nào.</li>
+  <li><strong>Thủ kho</strong>: cất và lấy nguyên liệu. Không biết công thức, không gặp khách.</li>
+</ul>
+<p>Nhà hàng chuyển từ tủ lạnh sang kho lạnh lớn hơn thì chỉ thủ kho phải học cách mới. Phục vụ và đầu bếp vẫn làm như cũ.</p></div>
+
+<table>
+  <tr><th>Nhà hàng</th><th>Tầng</th><th>Annotation</th><th>Chỉ lo việc</th><th>Không được biết</th></tr>
+  <tr><td>Phục vụ</td><td>Web (Controller)</td><td><code>@RestController</code></td><td>Đường dẫn, JSON, status code</td><td>Luật cửa hàng, dữ liệu cất ở đâu</td></tr>
+  <tr><td>Đầu bếp</td><td>Nghiệp vụ (Service)</td><td><code>@Service</code></td><td>Luật cửa hàng: giá &gt; 0, tính tiền, giảm giá…</td><td>HTTP, dữ liệu cất ở đâu</td></tr>
+  <tr><td>Thủ kho</td><td>Lưu trữ (Repository)</td><td><code>@Repository</code></td><td>Cất, lấy, xoá dữ liệu</td><td>Luật cửa hàng, HTTP</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Kiến trúc phân tầng</span> (layered architecture): chia code thành các tầng, mỗi tầng một trách nhiệm. Tầng trên chỉ gọi tầng ngay dưới nó: Controller → Service → Repository.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/classpath-scanning.html#beans-stereotype-annotations">[Spring docs: Stereotype annotations]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để thay một phần (đổi map sang database, đổi REST sang giao diện khác) mà không đụng các phần còn lại. Và để luật nghiệp vụ nằm ở <em>một chỗ</em>, ai gọi vào cũng phải qua.</dd>
+  <dt>Dùng khi</dt><dd>Gần như mọi backend Spring Boot. Đây là cấu trúc mặc định mà các dự án thật dùng.</dd>
+  <dt>Không dùng khi</dt><dd>Một script nhỏ chạy một lần, hoặc một bản thử vứt đi. Đừng tạo tầng rỗng chỉ để "đủ bộ".</dd>
+</dl>
+<p>Ba annotation <code>@RestController</code>, <code>@Service</code>, <code>@Repository</code> bạn đã gặp ở bài 4: cả ba đều là <code>@Component</code>, tên khác nhau chỉ để <em>nói rõ tầng</em>.</p>
+
+<h2>2 · Xem code trong lab</h2>
+<p><code>lab/l0013</code> có 3 class cho 3 tầng. Đọc theo thứ tự từ dưới lên.</p>
+
+<h3>① Repository: chỉ cất và lấy</h3>
+<pre><code><span class="hl">@Repository</span>
+public class ProductRepository {
+    private final Map&lt;Long, Product&gt; products = new ConcurrentHashMap&lt;&gt;();
+    private final AtomicLong nextId = new AtomicLong(1);
+
+    public Product save(String name, long price) { ... }      // cấp id rồi cất
+    public List&lt;Product&gt; findAll() { ... }
+    public Optional&lt;Product&gt; findById(Long id) { ... }
+}</code></pre>
+<p>Map và bộ đếm id chuyển hẳn sang đây. Class này không có một chữ <code>if</code> nào về giá hay tên. Nó không biết thế nào là sản phẩm "hợp lệ".</p>
+
+<h3>② Service: luật cửa hàng</h3>
+<pre><code>@Service
+public class ProductService {
+    private final ProductRepository productRepository;     // DI qua constructor (bài 1–2)
+
+    public Product create(String name, long price) {
+        if (name == null || name.isBlank()) {
+            throw new <span class="hl">IllegalArgumentException</span>("Tên sản phẩm không được trống");
+        }
+        if (price &lt;= 0) {
+            throw new <span class="hl">IllegalArgumentException</span>("Giá phải lớn hơn 0");
+        }
+        return productRepository.save(name, price);
+    }
+    // findAll, findById: chuyển thẳng xuống repository
+}</code></pre>
+<p>Luật nằm ở service, và nó báo lỗi bằng exception <em>của Java</em> (<code>IllegalArgumentException</code>: "tham số không hợp lệ"), <strong>không</strong> bằng status HTTP. Service không biết có HTTP trên đời.</p>
+<p><code>findAll</code> và <code>findById</code> chỉ gọi thẳng xuống repository. Thấy thừa? Đúng là hôm nay chúng chưa làm gì thêm. Nhưng nếu controller gọi thẳng repository, ngày mai thêm luật (ví dụ "ẩn sản phẩm ngừng bán") thì sẽ không có chỗ để đặt.</p>
+
+<h3>③ Controller và <code>main</code>: hai "cửa vào" của cùng một service</h3>
+<p>Controller giữ nguyên như bài 10, nhưng giờ gọi service mới. Trong <code>App.java</code> có thêm một cửa vào nữa, không qua HTTP:</p>
+<pre><code>ConfigurableApplicationContext context = SpringApplication.run(App.class, args);
+ProductService service = context.getBean(ProductService.class);   // xin bean như bài 2
+service.create("Áo thun", 150000);
+service.create("Quần jean", 450000);
+try {
+    service.create("Áo lỗi", -1);
+} catch (IllegalArgumentException e) {
+    System.out.println("&gt;&gt;&gt; Không tạo được: " + e.getMessage());
+}
+System.out.println("&gt;&gt;&gt; Đã nạp " + service.findAll().size() + " sản phẩm mẫu");</code></pre>
+
+<pre><code>  curl (HTTP)                 main() (không HTTP)
+      │                              │
+      ▼                              │
+ ProductController                   │
+      │                              │
+      └──────────────┬───────────────┘
+                     ▼
+              ProductService     ← luật nằm ở đây: ai vào cũng phải qua
+                     │
+                     ▼
+             ProductRepository   ← chỉ cất / lấy</code></pre>
+
+<h2>3 · Bước 1: chạy và xem dữ liệu mẫu</h2>
+<p><strong>Terminal 1:</strong></p>
+<pre><code>cd lab/l0013
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> trong 3 lần gọi <code>create</code> ở <code>main</code>, lần nào thành công?</p>
+<div class="expect"><pre><code>... Tomcat started on port 8080 (http) with context path '/'
+... Started App in 0.926 seconds (process running for 1.079)
+&gt;&gt;&gt; Không tạo được: Giá phải lớn hơn 0
+&gt;&gt;&gt; Đã nạp 2 sản phẩm mẫu</code></pre></div>
+<p>Luật đã chặn "Áo lỗi" ngay trong <code>main</code>, không có HTTP nào ở đây. Để ý thứ tự: Tomcat khởi động <em>trước</em>, rồi <code>main</code> mới nạp dữ liệu. Hãy đợi dòng <code>Đã nạp</code> rồi mới gọi curl.</p>
+<p><strong>Terminal 2:</strong></p>
+<pre><code>curl -i http://localhost:8080/products</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 200
+Content-Type: application/json
+
+[{"id":1,"name":"Áo thun","price":150000},{"id":2,"name":"Quần jean","price":450000}]</code></pre></div>
+<p>Kết quả giống hệt bài 10. Bên ngoài không thấy gì thay đổi, chỉ có cách tổ chức bên trong khác đi. Kiểu sửa code như vậy gọi là <span class="term">refactor</span>.</p>
+
+<h2>4 · Bước 2: gửi giá âm qua HTTP</h2>
+<pre><code>curl -i -X POST http://localhost:8080/products \
+     -H 'Content-Type: application/json' -d '{"name":"Mũ","price":-5}'</code></pre>
+<p><strong>Đoán trước:</strong> luật vẫn chặn, nhưng status là gì?</p>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 500</span>
+Content-Type: application/json
+
+{"timestamp":"...","status":500,"error":"Internal Server Error","path":"/products"}</code></pre></div>
+<p>Terminal 1:</p>
+<div class="expect"><pre><code>ERROR ... Servlet.service() for servlet [dispatcherServlet] ... threw exception
+[Request processing failed: java.lang.IllegalArgumentException: Giá phải lớn hơn 0] with root cause</code></pre></div>
+<p>Dịch: <em>"Xử lý request thất bại: IllegalArgumentException: Giá phải lớn hơn 0"</em>. Luật đã chạy đúng, sản phẩm không được lưu. Nhưng <strong>500</strong> nghĩa là "server bị lỗi". Thật ra server không hỏng gì cả, <em>client</em> gửi dữ liệu sai, nên phải là <strong>400</strong>.</p>
+<p>Chuyện xảy ra thế này: service ném <code>IllegalArgumentException</code>, controller không bắt, và exception bay lên tới Spring. Spring không biết exception này là "lỗi của client", nên coi mọi exception lạ là lỗi server, tức 500. Trong nhà hàng, đầu bếp nói "không làm được món này", nhưng phục vụ không chuyển lời mà chạy ra hét "bếp cháy rồi!".</p>
+
+<h2>5 · Bước 3: controller "dịch" lỗi nghiệp vụ sang HTTP</h2>
+<p>Tắt server. Sửa method <code>create</code> trong <code>ProductController.java</code>:</p>
+<pre><code>@PostMapping
+@ResponseStatus(HttpStatus.CREATED)
+public Product create(@RequestBody NewProduct request) {
+    <span class="hl">try {</span>
+        return productService.create(request.name(), request.price());
+    <span class="hl">} catch (IllegalArgumentException e) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+    }</span>
+}</code></pre>
+<p>Phục vụ nghe đầu bếp nói "không làm được", rồi báo lại cho khách bằng ngôn ngữ của khách: <code>400 Bad Request</code>. Đổi từ lỗi nghiệp vụ sang status HTTP là việc của tầng web, vì chỉ tầng web biết HTTP.</p>
+<p>Chạy lại server. <strong>Đoán trước</strong> status của 3 lệnh sau:</p>
+<pre><code>curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":-5}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"   ","price":90000}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":90000}'</code></pre>
+<div class="expect"><pre><code><span class="hl">HTTP/1.1 400</span>
+...{"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}
+
+<span class="hl">HTTP/1.1 400</span>
+...{"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}
+
+HTTP/1.1 201
+...{"id":3,"name":"Mũ","price":90000}</code></pre></div>
+<p>Tên toàn dấu cách cũng bị chặn, nhờ <code>isBlank()</code>. Câu thông báo (<code>"Giá phải lớn hơn 0"</code>) không hiện trong body, vì Spring Boot mặc định ẩn nó. Bạn đã gặp chuyện này ở thử thách bài 10 (<code>server.error.include-message</code>).</p>
+
+<div class="remember"><strong>Luật nằm ở service, cách nói bằng HTTP nằm ở controller.</strong> Đặt luật trong controller thì <code>main</code> (và mọi cửa vào khác sau này: job chạy đêm, hàng đợi tin nhắn…) sẽ đi vòng qua luật mà không ai hay.</div>
+<p>Viết <code>try/catch</code> trong từng method controller sẽ nhanh chóng lặp lại khắp nơi. Spring có cách gom việc "dịch lỗi" về <strong>một chỗ</strong> (<code>@RestControllerAdvice</code>). Phần xử lý lỗi sẽ học cách đó. Hôm nay, <code>try/catch</code> giúp bạn thấy rõ ai làm việc gì.</p>
+
+<h2>6 · Vì sao đáng công: nhìn trước phần database</h2>
+<p>Ở phần sau, <code>ProductRepository</code> sẽ được thay bằng một interface của Spring Data JPA. Spring tự viết phần cài đặt, dữ liệu nằm trong database thật, không mất khi tắt app.<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/repositories/core-concepts.html">[Spring Data: Repositories]</a> Khi đó:</p>
+<table>
+  <tr><th>Class</th><th>Có phải sửa không?</th></tr>
+  <tr><td><code>ProductRepository</code></td><td>Có, đây là chỗ duy nhất đổi lớn</td></tr>
+  <tr><td><code>ProductService</code></td><td>Gần như không (luật giữ nguyên)</td></tr>
+  <tr><td><code>ProductController</code></td><td>Không</td></tr>
+</table>
+<p>Giống nhà hàng đổi kho: chỉ thủ kho phải học lại.</p>
+
+<details class="deep"><summary>Đào sâu: sao không tạo interface <code>ProductRepository</code> ngay bây giờ?</summary>
+<p>Bạn có thể nghĩ tới bài 1: phụ thuộc vào interface (<code>MessageSender</code>) để dễ thay. Hôm nay ta chỉ có <em>một</em> cách lưu (map), nên interface chưa đem lại gì và chỉ thêm một file. Khi sang JPA, chính Spring Data sẽ yêu cầu bạn viết <code>ProductRepository</code> là một interface. Nguyên tắc: tạo interface khi thực sự có hai cách cài đặt, hoặc khi framework yêu cầu, chứ không làm "để dành".</p>
+</details>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Controller (HTTP) → Service (luật) → Repository (cất/lấy). Tầng trên chỉ gọi tầng ngay dưới.</li>
+  <li>Repository không có luật. Service không biết HTTP. Controller không chứa luật.</li>
+  <li>Service báo lỗi bằng exception Java (<code>IllegalArgumentException</code>). Không ai bắt thì Spring trả <strong>500</strong>.</li>
+  <li>Controller bắt và "dịch" sang <code>ResponseStatusException(BAD_REQUEST)</code> → <strong>400</strong>.</li>
+  <li>Luật ở service thì mọi cửa vào (HTTP, <code>main</code>, sau này là job…) đều phải qua.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q13"></div>
+<script type="application/json" id="q13">[
+ {"q":"Luật \"mỗi đơn hàng tối đa 5 sản phẩm\" nên đặt ở tầng nào?",
+  "options":["Controller, vì nó nhận request","Service, vì đó là luật cửa hàng","Repository, vì nó lưu đơn hàng","Trong record Product cho gọn"],
+  "answer":1,"why":"Luật nghiệp vụ nằm ở service, để mọi cửa vào (HTTP, main, job…) đều phải đi qua."},
+ {"q":"Service ném <code>IllegalArgumentException</code>, controller <em>không</em> bắt. Client nhận status gì?",
+  "options":["400 Bad Request","404 Not Found","201 Created","500 Internal Server Error"],
+  "answer":3,"why":"Spring không biết exception đó là lỗi của client, nên coi là lỗi server."},
+ {"q":"Vì sao service ném <code>IllegalArgumentException</code> chứ không ném <code>ResponseStatusException</code>?",
+  "options":["Để service không phụ thuộc vào HTTP","Vì ResponseStatusException chạy chậm hơn","Vì service không được ném exception","Vì Spring cấm dùng exception ở service"],
+  "answer":0,"why":"Service có thể được gọi từ <code>main</code>, job, hàng đợi… nơi không có HTTP. Đổi sang status là việc của controller."},
+ {"q":"Sang phần database, tầng nào phải sửa nhiều nhất?",
+  "options":["Controller, vì đổi đường dẫn","Service, vì đổi luật cửa hàng","Repository, vì đổi chỗ cất dữ liệu","Cả ba tầng phải viết lại hết"],
+  "answer":2,"why":"Chỉ repository biết dữ liệu cất ở đâu. Đó là lý do tách nó ra."},
+ {"q":"<em>(Ôn bài 4)</em> <code>@Repository</code> và <code>@Component</code> khác nhau thế nào khi Spring quét?",
+  "options":["@Repository chỉ được tạo khi có database","@Repository không được tiêm vào service","@Repository là bean prototype mặc định","Đều thành bean, tên chỉ để nói rõ tầng"],
+  "answer":3,"why":"<code>@Repository</code>, <code>@Service</code>, <code>@Controller</code> đều là <code>@Component</code>. (<code>@Repository</code> còn được Spring dịch lỗi database, sẽ gặp ở phần JPA.)"}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Cửa hàng thêm luật: <strong>giá không được quá 100 triệu</strong> (chặn gõ nhầm thêm số 0). Thêm luật này vào <em>đúng tầng</em>, với thông báo <code>"Giá không được quá 100 triệu"</code>. Mẹo: Java cho viết <code>100_000_000</code> cho dễ đọc.</p>
+<p><strong>Đoán trước:</strong> gửi <code>{"name":"Xe máy","price":200000000}</code> thì status là gì? Có phải sửa controller không?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>// ProductService.create, sau 2 luật cũ:
+if (price &gt; 100_000_000) {
+    throw new IllegalArgumentException("Giá không được quá 100 triệu");
+}</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 400
+...{"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}</code></pre></div>
+<p><strong>Không phải sửa controller.</strong> Nó đã bắt mọi <code>IllegalArgumentException</code> và dịch sang 400. Luật mới chỉ thêm ở một chỗ, và <code>main</code> cũng tự được bảo vệ.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Kể 3 tầng và việc của mỗi tầng bằng ví dụ nhà hàng của riêng bạn (hoặc một ví dụ đời thường khác)."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://spring.io/guides/gs/accessing-data-jpa">Spring Guide: Accessing Data with JPA</a>. Chỉ cần đọc lướt để thấy repository sẽ trông thế nào ở phần sau, chưa cần chạy. Về stereotype: <a href="https://docs.spring.io/spring-framework/reference/core/beans/classpath-scanning.html#beans-stereotype-annotations">Spring Framework Reference: @Component and Further Stereotype Annotations</a>.</p>
+<p>Tra nhanh: <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/ioc-di.html">IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "DTO nên đi tới tầng nào?", "service gọi service khác được không?", "chia package theo tầng hay theo tính năng?"</p>
+
+<div class="footer-nav"><a href="0012-put-delete-response-entity.html">← Bài 12: Sửa và xoá</a><a href="0014-moc-1-api-cua-hang.html">Mốc 1: API cửa hàng →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

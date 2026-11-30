@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 2 · Container và @Component</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Để Spring lắp ráp object giúp bạn</h1>
+<p class="subtitle">Bài 2 · Container, bean và <code>@Component</code></p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0001-vi-sao-can-dependency-injection.html">bài 1</a></span><span>Thư mục thực hành: <code>lab/l0002</code></span></div>
+
+<div class="callout"><strong>Ôn bài 1 (trả lời trong đầu trước khi đọc tiếp):</strong> Dependency Injection là gì? Sau khi dùng DI, vấn đề nào vẫn còn trong app lớn?
+<details><summary>Xem lại</summary><p>DI: class khai báo thứ nó cần qua constructor, bên ngoài tạo rồi truyền vào. Vấn đề còn lại: hàm <code>main</code> phải tự <code>new</code> và lắp hàng trăm object theo đúng thứ tự.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <em>container</em> và <em>bean</em> là gì.</li>
+  <li>Dùng <code>@Component</code> để Spring tự tạo và tự lắp object.</li>
+  <li>Đọc được lỗi bạn sẽ gặp nhiều nhất khi đi làm: <code>required a bean of type ... that could not be found</code>.</li>
+</ul>
+
+<h2>1 · Câu chuyện: xưởng lắp ráp</h2>
+<div class="analogy">
+<p>Một xưởng lắp ráp xe đạp có một <strong>quản đốc</strong>. Sáng nào quản đốc cũng làm cùng một việc:</p>
+<ol>
+  <li>Đi một vòng quanh kho, tìm những linh kiện có <strong>dán tem "xưởng quản lý"</strong>.</li>
+  <li>Đọc phiếu của từng linh kiện: "khung xe cần 2 bánh", "bánh cần 1 lốp"…</li>
+  <li>Lắp theo đúng thứ tự: lốp trước, rồi bánh, rồi mới tới khung.</li>
+  <li>Cất các món đã lắp lên kệ. Ai cần món nào thì tới kệ xin.</li>
+</ol>
+<p>Bạn chỉ cần làm hai việc: <strong>dán tem</strong> lên linh kiện, và <strong>ghi rõ trên phiếu</strong> linh kiện đó cần gì.</p>
+</div>
+
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Spring</th></tr>
+  <tr><td>Quản đốc + kệ chứa đồ</td><td><span class="term">container</span>, trong code tên là <code>ApplicationContext</code></td></tr>
+  <tr><td>Tem "xưởng quản lý"</td><td>Annotation <code>@Component</code> đặt trên class</td></tr>
+  <tr><td>Phiếu ghi "cần gì"</td><td>Tham số của constructor (DI ở bài 1)</td></tr>
+  <tr><td>Món đã lắp xong, nằm trên kệ</td><td><span class="term">bean</span>: object do container tạo và giữ</td></tr>
+  <tr><td>Tới kệ xin đồ</td><td><code>context.getBean(...)</code></td></tr>
+</table>
+<p><em>Annotation</em> là mấy chữ bắt đầu bằng <code>@</code> đặt phía trên class hoặc method. Bản thân nó không chạy gì cả. Nó chỉ là một cái <strong>nhãn dán</strong> để chương trình khác (ở đây là Spring) đọc rồi xử lý. Bạn đã thấy cách đọc nhãn này ở <a href="../../java-core/lessons/0019-proxy-va-reflection.html">java-core bài 19</a>.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Container</strong> (<code>ApplicationContext</code>) là một object của Spring. Nó tìm các class được đánh dấu, tạo object, truyền dependency vào, rồi giữ các object đó suốt lúc app chạy. Mỗi object do container quản lý gọi là một <strong>bean</strong>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/introduction.html">[Spring docs]</a></dd>
+  <dt>Sinh ra vì</dt><dd>DI bắt <code>main</code> tự lắp mọi object. App có hàng trăm class thì việc đó vừa dài vừa dễ sai thứ tự.</dd>
+  <dt>Dùng khi</dt><dd>Gắn <code>@Component</code> cho các class <em>làm dịch vụ</em> do bạn viết (service, bộ gửi tin, repository…).</dd>
+  <dt>Không dùng khi</dt><dd>Không gắn cho object <em>dữ liệu</em> (<code>Order</code>, <code>Product</code>, DTO): những thứ đó tạo mới mỗi lần, cứ <code>new</code> như thường. Class của <em>thư viện</em> thì bạn không sửa được để gắn nhãn: dùng <code>@Bean</code> (<a href="0004-configuration-va-bean.html">bài 4</a>).</dd>
+</dl>
+
+<h2>2 · Xem code trong lab</h2>
+<p>Thư mục <code>lab/l0002</code> là một project Spring Boot nhỏ. Code nằm ở <code>src/main/java/dev/lab/</code>, gồm 4 file. Cũng là đèn B của bài 1, chỉ thêm tem:</p>
+<pre><code>// MessageSender.java: cái đui chuẩn, giống bài 1
+public interface MessageSender {
+    void send(String to, String message);
+}
+
+// EmailSender.java
+<span class="hl">@Component</span>                                     // dán tem
+public class EmailSender implements MessageSender {
+    public EmailSender() {
+        System.out.println("(Spring đang gọi new EmailSender())");
+    }
+    ...
+}
+
+// OrderService.java
+<span class="hl">@Component</span>                                     // dán tem
+public class OrderService {
+    private final MessageSender sender;
+
+    public OrderService(MessageSender sender) {    // phiếu: "tôi cần một MessageSender"
+        System.out.println("(Spring đang gọi new OrderService(...), truyền vào: "
+                + sender.getClass().getSimpleName() + ")");
+        this.sender = sender;
+    }
+    ...
+}</code></pre>
+<p>Hai constructor có in ra một dòng để bạn <strong>nhìn thấy</strong> lúc Spring tạo object. Bình thường không ai làm vậy cả, ở đây chỉ để quan sát.</p>
+<p>File thứ tư là <code>App.java</code>, nơi khởi động Spring:</p>
+<pre><code><span class="hl">@SpringBootApplication</span>
+public class App {
+    public static void main(String[] args) {
+        System.out.println("1. Khởi động Spring");
+        ApplicationContext context = <span class="hl">SpringApplication.run(App.class, args)</span>;
+
+        System.out.println("2. Xin container bean OrderService");
+        OrderService orderService = <span class="hl">context.getBean(OrderService.class)</span>;
+        orderService.placeOrder("an@example.com");
+    }
+}</code></pre>
+<ul>
+  <li><code>SpringApplication.run(...)</code> tạo container rồi trả nó về. Đây là lúc quản đốc làm cả 4 bước buổi sáng.</li>
+  <li><code>@SpringBootApplication</code> có nhiều tác dụng (sẽ học dần). Ở bài này chỉ cần biết một điều: nó bảo Spring <strong>đi tìm tem <code>@Component</code> trong package của class này</strong> (<code>dev.lab</code>) và mọi package con.<a class="cite" href="https://docs.spring.io/spring-boot/reference/using/using-the-springbootapplication-annotation.html">[Spring Boot docs]</a> Việc đi tìm này gọi là <span class="term">component scan</span>.</li>
+  <li><code>context.getBean(OrderService.class)</code> nghĩa là "cho tôi bean kiểu <code>OrderService</code>".</li>
+</ul>
+<p>Để ý: trong cả 4 file <strong>không có chỗ nào</strong> gọi <code>new EmailSender()</code> hay <code>new OrderService(...)</code>.</p>
+
+<h2>3 · Chạy</h2>
+<p><strong>Trước khi chạy, hãy đoán:</strong> dòng "(Spring đang gọi new …)" sẽ in ra <em>trước</em> hay <em>sau</em> dòng "2. Xin container bean OrderService"?</p>
+<pre><code>cd lab/l0002
+mvn -o -q spring-boot:run</code></pre>
+<p>(<code>mvn</code> là Maven, công cụ build. <code>spring-boot:run</code> biên dịch rồi chạy app. <code>-o</code> là chạy offline, dùng thư viện đã tải sẵn trên máy. <code>-q</code> là chạy im lặng, chỉ in output của app. Lần đầu có thể mất khoảng 10 giây.)</p>
+<div class="expect"><pre><code>1. Khởi động Spring
+(Spring đang gọi new EmailSender())
+(Spring đang gọi new OrderService(...), truyền vào: EmailSender)
+2. Xin container bean OrderService
+Đã tạo đơn hàng cho an@example.com
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!</code></pre></div>
+<p>Đọc từng dòng:</p>
+<ol class="flow">
+  <li>Spring tìm thấy 2 class có <code>@Component</code>: <code>EmailSender</code> và <code>OrderService</code>.</li>
+  <li>Spring đọc constructor của <code>OrderService</code>: nó cần một <code>MessageSender</code>. Bean nào là <code>MessageSender</code>? <code>EmailSender</code>. Vậy phải tạo <code>EmailSender</code> <strong>trước</strong>.</li>
+  <li>Spring tạo <code>EmailSender</code>, rồi tạo <code>OrderService</code> và <strong>truyền <code>EmailSender</code> vào</strong> constructor.</li>
+  <li>Tất cả xảy ra <em>bên trong</em> <code>SpringApplication.run(...)</code>, tức là trước dòng "2.". Khi bạn gọi <code>getBean</code>, bean đã nằm sẵn trên kệ.</li>
+</ol>
+
+<div class="callout">
+  <strong>"Inversion of Control" (IoC) là gì?</strong>
+  <p>Ở bài 1, <em>code của bạn</em> (hàm <code>main</code>) điều khiển việc tạo và lắp object. Giờ quyền đó được <strong>đảo ngược</strong>: container điều khiển, còn code của bạn chỉ khai báo. "Đảo ngược quyền điều khiển" chính là <em>Inversion of Control</em>. Docs của Spring nói rõ: DI là một dạng cụ thể của IoC.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/introduction.html">[Spring docs]</a> Vì vậy container còn được gọi là <strong>IoC container</strong>.</p>
+</div>
+
+<h2>4 · Thí nghiệm A: bóc tem <code>EmailSender</code></h2>
+<p>Làm hỏng có chủ đích là cách nhanh nhất để hiểu. Mở <code>EmailSender.java</code>, <strong>xoá dòng <code>@Component</code></strong>, rồi chạy lại.</p>
+<p><strong>Đoán trước:</strong> chuyện gì sẽ xảy ra?</p>
+<div class="expect"><pre><code>1. Khởi động Spring
+...
+***************************
+APPLICATION FAILED TO START
+***************************
+
+Description:
+
+<span class="bad-hl">Parameter 0 of constructor in dev.lab.OrderService required a bean of type 'dev.lab.MessageSender' that could not be found.</span>
+
+Action:
+
+Consider defining a bean of type 'dev.lab.MessageSender' in your configuration.</code></pre></div>
+<p>Phía trên khung này còn một dòng <code>WARN</code> rất dài, có thể bỏ qua. Spring Boot đã tóm tắt lại lỗi trong khung <code>APPLICATION FAILED TO START</code>, nên chỉ cần đọc phần <code>Description</code>. Dịch từng cụm:</p>
+<table>
+  <tr><th>Cụm trong lỗi</th><th>Nghĩa</th></tr>
+  <tr><td><code>Parameter 0 of constructor in dev.lab.OrderService</code></td><td>Tham số đầu tiên (đếm từ 0) trong constructor của <code>OrderService</code>…</td></tr>
+  <tr><td><code>required a bean of type 'dev.lab.MessageSender'</code></td><td>…cần một bean kiểu <code>MessageSender</code>…</td></tr>
+  <tr><td><code>that could not be found</code></td><td>…nhưng trên kệ không có bean nào như vậy.</td></tr>
+</table>
+<p>Lý do: <code>EmailSender</code> mất tem, nên quản đốc không biết tới nó. Class vẫn còn đó, nhưng <strong>không phải bean</strong>. Để ý thêm: app <em>dừng ngay lúc khởi động</em>, không đợi tới lúc có người đặt hàng mới lỗi. Spring báo lỗi sớm như vậy là để bạn sửa trước khi app lên production.</p>
+<div class="remember">Gặp <code>required a bean of type X that could not be found</code>, hãy kiểm tra: (1) class cài đặt X có <code>@Component</code> chưa? (2) class đó có nằm trong package của class <code>@SpringBootApplication</code> (hoặc package con) không?</div>
+<p>Thêm <code>@Component</code> trở lại rồi chạy lại cho chắc là đã hết lỗi.</p>
+
+<h2>5 · Thí nghiệm B: bóc tem <code>OrderService</code></h2>
+<p>Lần này xoá <code>@Component</code> trong <code>OrderService.java</code>. <strong>Đoán trước:</strong> lỗi xuất hiện lúc khởi động, hay ở dòng <code>getBean</code>?</p>
+<div class="expect"><pre><code>1. Khởi động Spring
+(Spring đang gọi new EmailSender())
+2. Xin container bean OrderService
+Exception in thread "main" org.springframework.beans.factory.<span class="bad-hl">NoSuchBeanDefinitionException: No qualifying bean of type 'dev.lab.OrderService' available</span></code></pre></div>
+<p>Lần này app khởi động <strong>thành công</strong>, vì không ai cần <code>OrderService</code> cả. Lỗi chỉ xảy ra ở dòng "2.", khi bạn tới kệ xin một món không có trên kệ. <code>NoSuchBeanDefinitionException</code> nghĩa là "không có bean nào như vậy". Thêm <code>@Component</code> trở lại.</p>
+
+<h2>6 · Spring và Spring Boot khác nhau ở đâu?</h2>
+<p>Container là của <strong>Spring Framework</strong>, có từ năm 2003. <strong>Spring Boot</strong> ra đời sau, chạy trên Spring Framework, để khởi động Spring thật nhanh: chỉ cần một dòng <code>SpringApplication.run(...)</code> là có container, không phải tự viết cấu hình. Khi đi làm, người ta nói "dự án Spring Boot", nhưng phần lớn cơ chế bên dưới (bean, DI, container) là của Spring Framework.</p>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Container</strong> (<code>ApplicationContext</code>) tìm class có <code>@Component</code>, tạo object, tiêm dependency, giữ lại. Object đó là <strong>bean</strong>.</li>
+  <li>Spring tạo bean <em>lúc khởi động</em>, theo đúng thứ tự dependency.</li>
+  <li>Container quyết định thay cho code của bạn → <strong>Inversion of Control</strong>. DI là cách thực hiện IoC.</li>
+  <li>Lỗi <code>required a bean ... could not be found</code> → thiếu <code>@Component</code> hoặc class nằm ngoài package được quét.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q2"></div>
+<script type="application/json" id="q2">[
+ {"q":"Trong Spring, <strong>bean</strong> là gì?",
+  "options":["Class Java có getter, setter, constructor rỗng","Object do container tạo, lắp và quản lý","File cấu hình mô tả cách nối các class","Annotation đặt phía trên một class bất kỳ"],
+  "answer":1,"why":"Bean là object do container quản lý. Đáp án đầu là <em>JavaBean</em>, một khái niệm khác, rất dễ nhầm."},
+ {"q":"Xoá <code>@Component</code> khỏi <code>EmailSender</code>. Vì sao app không khởi động được?",
+  "options":["Interface MessageSender cũng cần thêm @Component","Constructor của OrderService phải dùng @Autowired","Maven không biên dịch được class thiếu annotation","Không còn bean MessageSender để truyền vào OrderService"],
+  "answer":3,"why":"Class không có tem thì không thành bean. <code>OrderService</code> cần một <code>MessageSender</code> mà trên kệ không có. <code>@Autowired</code> không bắt buộc khi class chỉ có một constructor.<a href='https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired.html'>[docs]</a>"},
+ {"q":"Dòng \"(Spring đang gọi new EmailSender())\" in ra lúc nào?",
+  "options":["Bên trong SpringApplication.run, trước getBean","Ngay khi gọi context.getBean(OrderService.class)","Lúc gọi placeOrder lần đầu tiên trong main","Lúc Maven biên dịch file EmailSender.java"],
+  "answer":0,"why":"Spring tạo bean lúc khởi động container, theo thứ tự dependency. <code>getBean</code> chỉ lấy bean có sẵn trên kệ."},
+ {"q":"\"Inversion of Control\" đảo ngược điều gì?",
+  "options":["Thứ tự chạy các dòng trong method main","Chiều dữ liệu đi từ database lên giao diện","Quyền tạo và lắp object: từ code sang container","Thứ tự import các package trong một file"],
+  "answer":2,"why":"Trước đây code của bạn tự tạo và lắp object. Giờ container làm việc đó, code chỉ khai báo thứ nó cần."},
+ {"q":"<em>(Ôn bài 1)</em> <code>OrderService</code> nhận <code>MessageSender</code> (interface) thay vì <code>EmailSender</code>. Lợi ích là gì?",
+  "options":["Đổi sang SMS không phải sửa OrderService","Chương trình chạy nhanh hơn khi gửi email","Không cần viết class EmailSender nữa","Spring không cho tiêm class cụ thể vào"],
+  "answer":0,"why":"Phụ thuộc vào \"cái đui chuẩn\" (interface) thì thay \"bóng\" nào cũng được, không phải sửa \"thân đèn\"."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Tạo class <code>Greeter</code> có <code>@Component</code>, với method <code>hello()</code> in ra "Xin chào từ một bean". Lấy nó ra trong <code>main</code> bằng <code>getBean</code> rồi gọi <code>hello()</code>.</p>
+<p>Sau đó di chuyển <code>Greeter.java</code> sang package <strong><code>dev.other</code></strong> (tạo thư mục <code>src/main/java/dev/other/</code>, sửa dòng <code>package</code>, thêm <code>import dev.other.Greeter;</code> trong <code>App</code>). Chạy lại. <strong>Đoán trước:</strong> có lỗi không, lỗi gì?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lỗi <code>NoSuchBeanDefinitionException: No qualifying bean of type 'dev.other.Greeter' available</code>. <code>dev.other</code> không phải package con của <code>dev.lab</code>, nên component scan không đi tới đó. Class vẫn có tem, nhưng quản đốc không đi qua kho đó. Đây là lỗi hay gặp khi mới tạo project.</p>
+</details>
+<p>Rồi trả lời trong chat với teacher (Claude), không nhìn lại bài: <em>"DI và IoC khác nhau thế nào?"</em> (2–3 câu).</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/introduction.html">Spring Framework Reference: Introduction to the Spring IoC Container and Beans</a>. Chỉ khoảng 2 đoạn văn, nhưng đó là định nghĩa gốc của IoC, container và bean.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC, DI &amp; Bean</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "Spring tìm class bằng cách nào?", "<code>@SpringBootApplication</code> gồm những gì?"</p>
+
+<div class="footer-nav"><a href="0001-vi-sao-can-dependency-injection.html">← Bài 1: Vì sao cần DI</a><a href="0003-nhieu-ung-vien-primary-qualifier.html">Bài 3: Nhiều ứng viên →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lộ trình Spring Boot</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Lộ trình: Spring Boot từ con số 0</h1>
+<p class="subtitle">Bài khái niệm (lab nhỏ) xen kẽ mốc dự án (một backend cửa hàng online, xây dần)</p>
+
+<h2>Phần 1 · Nền móng: bean và container</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0001-vi-sao-can-dependency-injection.html">1</a></td><td>Vì sao cần Dependency Injection (Java thuần)</td><td><code>l0001</code></td></tr>
+  <tr><td><a href="../lessons/0002-container-va-component.html">2</a></td><td>Container, bean, <code>@Component</code></td><td><code>l0002</code></td></tr>
+  <tr><td><a href="../lessons/0003-nhieu-ung-vien-primary-qualifier.html">3</a></td><td>Nhiều ứng viên: <code>@Primary</code>, <code>@Qualifier</code>, <code>List</code></td><td><code>l0003</code></td></tr>
+  <tr><td><a href="../lessons/0004-configuration-va-bean.html">4</a></td><td><code>@Configuration</code> và <code>@Bean</code></td><td><code>l0004</code></td></tr>
+  <tr><td><a href="../lessons/0005-singleton-va-prototype.html">5</a></td><td>Singleton và prototype (bean phải stateless)</td><td><code>l0005</code></td></tr>
+  <tr><td><a href="../lessons/0006-vong-doi-bean.html">6</a></td><td>Vòng đời: <code>@PostConstruct</code>, <code>@PreDestroy</code></td><td><code>l0006</code></td></tr>
+</table>
+
+<h2>Phần 2 · Cấu hình</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0007-application-properties-va-value.html">7</a></td><td><code>application.properties</code>, <code>@Value</code>, ghi đè khi chạy</td><td><code>l0007</code></td></tr>
+  <tr><td><a href="../lessons/0008-profile-va-configuration-properties.html">8</a></td><td>Profile và <code>@ConfigurationProperties</code></td><td><code>l0008</code></td></tr>
+</table>
+
+<h2>Phần 3 · Web</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0009-rest-api-get.html">9</a></td><td>HTTP và REST API đầu tiên (GET)</td><td><code>l0009</code></td></tr>
+  <tr><td><a href="../lessons/0010-rest-api-post-json.html">10</a></td><td>POST, <code>@RequestBody</code>, JSON, status code</td><td><code>l0010</code></td></tr>
+  <tr><td><a href="../lessons/0011-request-param-loc-va-tim-kiem.html">11</a></td><td>Lọc và tìm kiếm: query string, <code>@RequestParam</code></td><td><code>l0011</code></td></tr>
+  <tr><td><a href="../lessons/0012-put-delete-response-entity.html">12</a></td><td>Sửa và xoá: <code>PUT</code>, <code>DELETE</code>, <code>ResponseEntity</code>, idempotent</td><td><code>l0012</code></td></tr>
+  <tr><td><a href="../lessons/0013-chia-tang-controller-service-repository.html">13</a></td><td>Chia tầng: Controller → Service → Repository</td><td><code>l0013</code></td></tr>
+  <tr><td><a href="../lessons/0014-moc-1-api-cua-hang.html">14</a></td><td><strong>Mốc dự án 1:</strong> API cửa hàng trong bộ nhớ (sản phẩm, đơn hàng, cấu hình), có máy tự chấm <code>kiem-tra.sh</code></td><td><code>shop/</code></td></tr>
+</table>
+
+<h2>Phần 4 · Database</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0015-entity-va-jpa-repository.html">15</a></td><td>Entity và <code>JpaRepository</code> (H2 trong RAM)</td><td><code>l0015</code></td></tr>
+  <tr><td><a href="../lessons/0016-luu-xuong-file-va-ddl-auto.html">16</a></td><td>Lưu xuống file, <code>spring.datasource.url</code>, <code>ddl-auto</code></td><td><code>l0016</code></td></tr>
+  <tr><td><a href="../lessons/0017-query-method-tu-ten-ham.html">17</a></td><td>Truy vấn từ tên method (derived query)</td><td><code>l0017</code></td></tr>
+  <tr><td><a href="../lessons/0018-noi-jpa-vao-rest-api.html">18</a></td><td>Nối database vào REST API (đổi repository bài 13)</td><td><code>l0018</code></td></tr>
+  <tr><td><a href="../lessons/0019-moc-2-cua-hang-co-database.html">19</a></td><td><strong>Mốc dự án 2:</strong> chuyển <code>shop/</code> sang database, máy chấm <code>kiem-tra-2.sh</code> tự khởi động lại server</td><td><code>shop/</code></td></tr>
+</table>
+
+<h2>Phần 5 · Validation và xử lý lỗi</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0020-validation-voi-valid.html">20</a></td><td><code>@Valid</code> + <code>@NotBlank</code>/<code>@Positive</code>/<code>@Max</code> trên DTO</td><td><code>l0020</code></td></tr>
+  <tr><td><a href="../lessons/0021-rest-controller-advice.html">21</a></td><td><code>@RestControllerAdvice</code>, <code>@ExceptionHandler</code>, JSON lỗi riêng</td><td><code>l0021</code></td></tr>
+  <tr><td><a href="../lessons/0022-tra-loi-validation-tung-field.html">22</a></td><td>Trả lỗi validation theo từng field</td><td><code>l0022</code></td></tr>
+  <tr><td><a href="../lessons/0023-moc-3-loi-chuyen-nghiep.html">23</a></td><td><strong>Mốc dự án 3:</strong> lỗi "chuyên nghiệp" cho <code>shop/</code>, máy chấm <code>kiem-tra-3.sh</code> (kiểm tra cả body lỗi và code)</td><td><code>shop/</code></td></tr>
+</table>
+
+<h2>Phần 6 · Quan hệ giữa entity</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0024-quan-he-many-to-one.html">24</a></td><td><code>@ManyToOne</code>: cột <code>product_id</code>, khoá ngoại, <code>left join</code></td><td><code>l0024</code></td></tr>
+  <tr><td><a href="../lessons/0025-van-de-n-cong-1.html">25</a></td><td>Vấn đề N+1 và <code>@EntityGraph</code></td><td><code>l0025</code></td></tr>
+</table>
+
+<h2>Phần 7 · Test</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0026-unit-test-dau-tien.html">26</a></td><td>Unit test với JUnit 5 + AssertJ, không cần Spring</td><td><code>l0026</code></td></tr>
+  <tr><td><a href="../lessons/0027-test-controller-voi-webmvctest.html">27</a></td><td><code>@WebMvcTest</code> + MockMvc + <code>@MockitoBean</code></td><td><code>l0027</code></td></tr>
+  <tr><td><a href="../lessons/0028-test-ca-ung-dung-springboottest.html">28</a></td><td><code>@SpringBootTest</code>: không chạy <code>main</code>, test phải độc lập</td><td><code>l0028</code></td></tr>
+  <tr><td><a href="../lessons/0029-moc-4-quan-he-va-test.html">29</a></td><td><strong>Mốc 4:</strong> <code>shop/</code> có <code>@ManyToOne</code>, 409, không N+1, có test (<code>kiem-tra-4.sh</code>)</td><td><code>shop/</code></td></tr>
+</table>
+
+<h2>Phần 8 · Transaction</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0030-transactional.html">30</a></td><td><code>@Transactional</code>: commit/rollback, flush, checked exception không rollback</td><td><code>l0030</code></td></tr>
+  <tr><td><a href="../lessons/0031-bay-self-invocation.html">31</a></td><td>Proxy và bẫy self-invocation (<code>this.place()</code> không có transaction)</td><td><code>l0031</code></td></tr>
+</table>
+
+<h2>Phần 9 · JPA nâng cao</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0032-fetch-lazy.html">32</a></td><td><code>FetchType.LAZY</code>, proxy Hibernate, <code>LazyInitializationException</code></td><td><code>l0032</code></td></tr>
+  <tr><td><a href="../lessons/0033-one-to-many-cascade.html">33</a></td><td><code>@OneToMany(mappedBy)</code> + cascade, bẫy bảng nối và gắn một phía</td><td><code>l0033</code></td></tr>
+  <tr><td><a href="../lessons/0034-query-va-join-fetch.html">34</a></td><td><code>@Query</code> (JPQL) và <code>join fetch</code> lồng nhau; inner vs <code>left join fetch</code></td><td><code>l0034</code></td></tr>
+  <tr><td><a href="../lessons/0035-phan-trang-pageable.html">35</a></td><td>Phân trang <code>Pageable</code>/<code>Page</code>, sort, giới hạn 2000, <code>VIA_DTO</code></td><td><code>l0035</code></td></tr>
+  <tr><td><a href="../lessons/0036-moc-5-gio-hang.html">36</a></td><td><strong>Mốc 5:</strong> giỏ hàng nhiều dòng, trừ kho trong transaction, phân trang không N+1 (<code>kiem-tra-5.sh</code>)</td><td><code>shop/</code></td></tr>
+</table>
+
+<h2>Phần 10 · Bên dưới Spring</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0037-auto-configuration.html">37</a></td><td>Auto-configuration: file imports, <code>@ConditionalOnClass</code>/<code>OnMissingBean</code>, report <code>--debug</code>, back off</td><td><code>l0037</code></td></tr>
+  <tr><td><a href="../lessons/0038-conditional-on-property.html">38</a></td><td><code>@ConditionalOnProperty</code>: chọn bean bằng cấu hình</td><td><code>l0038</code></td></tr>
+  <tr><td><a href="../lessons/0039-async.html">39</a></td><td><code>@Async</code> + <code>@EnableAsync</code>: chạy nền trên <code>task-…</code>; thiếu Enable / self-invocation → chạy trên <code>main</code></td><td><code>l0039</code></td></tr>
+  <tr><td><a href="../lessons/0040-cacheable.html">40</a></td><td><code>@Cacheable</code>/<code>@CacheEvict</code>: cache trúng thì method không chạy; stale data</td><td><code>l0040</code></td></tr>
+</table>
+
+<h2>Phần 11 · Security</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0041-spring-security-mac-dinh.html">41</a></td><td>Starter security: mọi URL khóa, 401, HTTP Basic, <code>/login</code>, 16 filter</td><td><code>l0041</code></td></tr>
+  <tr><td><a href="../lessons/0042-user-mat-khau-phan-quyen.html">42</a></td><td>CSRF che lỗi thành 401; <code>SecurityFilterChain</code>, BCrypt, role; 401 vs 403</td><td><code>l0042</code></td></tr>
+  <tr><td><a href="../lessons/0043-jwt.html">43</a></td><td>JWT: phát token, <code>Bearer</code>, chữ ký chống sửa, <code>SCOPE_</code>, hết hạn (du di 60s)</td><td><code>l0043</code></td></tr>
+  <tr><td><a href="../lessons/0044-test-voi-security.html">44</a></td><td>Test có Security: <code>@Import(SecurityConfig)</code>, <code>.with(jwt())</code>, test "xanh nhầm", phá quy tắc để kiểm tra test</td><td><code>l0044</code></td></tr>
+  <tr><td><a href="../lessons/0045-moc-6-khoa-shop.html">45</a></td><td><strong>Mốc 6:</strong> shop/ có JWT, phân quyền, mỗi khách chỉ thấy đơn của mình (<code>kiem-tra-6.sh</code>, 34 mục)</td><td><code>shop/</code></td></tr>
+</table>
+
+<h2>Phần 12 · Ra đời thật</h2>
+<table>
+  <tr><th>Bài</th><th>Một ý chính</th><th>Lab</th></tr>
+  <tr><td><a href="../lessons/0046-flyway-migration.html">46</a></td><td>Flyway: <code>V1__…sql</code>, <code>flyway_schema_history</code>, checksum mismatch, <code>ddl-auto=validate</code></td><td><code>l0046</code></td></tr>
+  <tr><td><a href="../lessons/0047-postgresql-docker.html">47</a></td><td>PostgreSQL trong Docker: driver, <code>flyway-database-postgresql</code>, <code>${DB_PASSWORD}</code>, chữ hoa/thường</td><td><code>l0047</code></td></tr>
+  <tr><td><a href="../lessons/0048-datajpatest.html">48</a></td><td><code>@DataJpaTest</code>: H2 in-memory + Flyway, rollback mỗi test, <code>flush()</code>/<code>clear()</code></td><td><code>l0048</code></td></tr>
+  <tr><td><a href="../lessons/0049-testcontainers.html">49</a></td><td>Testcontainers + <code>@ServiceConnection</code>: test trên PostgreSQL thật, tự dọn</td><td><code>l0049</code></td></tr>
+  <tr><td><a href="../lessons/0050-moc-7-postgresql.html">50</a></td><td><strong>Mốc 7:</strong> shop/ trên PostgreSQL, Flyway, Testcontainers (<code>kiem-tra-7.sh</code>, 11 mục, chạy lại kiem-tra-6.sh)</td><td><code>shop/</code></td></tr>
+  <tr><td><a href="../lessons/0051-on-phong-van-spring-web.html">51</a></td><td>Ôn phỏng vấn 1: Spring core, Web, Test (14 thẻ tự chấm)</td><td>-</td></tr>
+  <tr><td><a href="../lessons/0052-on-phong-van-du-lieu-bao-mat.html">52</a></td><td>Ôn phỏng vấn 2: JPA, transaction, Flyway, Security, JWT (15 thẻ tự chấm)</td><td>-</td></tr>
+</table>
+
+<h2>Phía trước (dự kiến, sẽ sửa theo tiến độ)</h2>
+<ul>
+  <li><strong>Lộ trình chính đã xong (52 bài, 7 mốc).</strong> Việc tiếp theo là <em>làm</em>: các mốc <code>shop/</code> từ <a href="../lessons/0014-moc-1-api-cua-hang.html">Mốc 1</a>, ôn thẻ bài 51–52 hằng tuần. Chủ đề mở rộng (Actuator, Docker image, Redis, Kafka) chỉ soạn khi bạn yêu cầu.</li>
+</ul>
+
+<h2>Cách chạy lab</h2>
+<pre><code>cd lab/l00NN
+mvn -o -q spring-boot:run          # bài 2–25, 30–35, 37–43, 46
+DB_PASSWORD=shop123 mvn -o -q spring-boot:run   # bài 47 (cần container spring-hoc-pg)
+mvn -o test                        # bài 26–28, 44, 48–49 (chạy test; 49 cần Docker)
+java Truoc.java                    # riêng bài 1 (Java thuần)</code></pre>
+<p>Mỗi bài là một project riêng, sửa thoải mái. Muốn làm lại từ đầu: <code>git checkout -- lab/l00NN</code>.</p>
+
+<p>Xem thêm: <a href="glossary.html">Bảng thuật ngữ</a> · <a href="jpa.html">JPA</a> · <a href="errors.html">Lỗi</a> · <a href="testing.html">Test</a> · <a href="ioc-di.html">IoC/DI</a> · <a href="config.html">Cấu hình</a> · <a href="rest.html">REST</a> · <a href="security.html">Security</a></p>
+</body>
+</html>

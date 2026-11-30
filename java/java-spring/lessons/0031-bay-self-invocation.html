@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 31 · Bẫy self-invocation</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Khi <code>@Transactional</code> "không chạy": gọi method trong cùng class</h1>
+<p class="subtitle">Bài 31 · Nhìn thấy proxy của Spring, và hiểu vì sao <code>this.place()</code> đi vòng qua nó</p>
+<div class="meta"><span>~20 phút</span><span>Cần biết: <a href="0030-transactional.html">bài 30</a>, <a href="../../java-core/lessons/0019-proxy-va-reflection.html">java-core bài 19</a> (proxy)</span><span>Thư mục thực hành: <code>lab/l0031</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 30:</strong> Có <code>@Transactional</code> trên <code>place</code>, đơn 2 nổ ở bước báo kho. Kho còn mấy áo, và vì sao?
+<details><summary>Xem lại</summary><p>8. Exception (unchecked) làm transaction rollback, lệnh <code>update</code> không bao giờ được gửi. Bài này giữ nguyên <code>@Transactional</code> đó, nhưng gọi <code>place</code> theo một cách khác.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Thấy tận mắt class proxy mà Spring tạo cho bean có <code>@Transactional</code>.</li>
+  <li>Giải thích vì sao gọi một method <code>@Transactional</code> từ method khác <em>trong cùng class</em> thì không có transaction.</li>
+  <li>Biết hai cách sửa.</li>
+</ul>
+
+<h2>1 · Hiện tượng</h2>
+<p><code>lab/l0031</code> là l0030 đã sửa xong ở bài 30 (<code>place</code> có <code>@Transactional</code>), thêm một method mới để ghi log trước khi đặt hàng:</p>
+<pre><code>// KHÔNG có @Transactional, gọi place() của chính class này
+public Order placeWithLog(Long productId, int quantity) {
+    System.out.println("[LOG] Bắt đầu đặt " + quantity + " sản phẩm " + productId);
+    return <span class="hl">place(productId, quantity)</span>;
+}
+
+@Transactional
+public Order place(Long productId, int quantity) { ... như bài 30 ... }</code></pre>
+<p><code>App.java</code> đặt đơn 2 bằng <code>service.placeWithLog(id, 3)</code>, và in ra class thật của bean <code>service</code>.</p>
+<pre><code>cd lab/l0031
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> <code>place</code> vẫn có <code>@Transactional</code>. Sau đơn 2 kho còn 8 hay 5?</p>
+<div class="expect"><pre><code>Class thật của bean: <span class="hl">dev.lab.OrderService$$SpringCGLIB$$0</span>
+&gt;&gt;&gt; Ban đầu: kho còn 10 áo, có 0 đơn
+--- Đơn 1: đặt 2 áo, mọi thứ bình thường
+[KHO] 2 x Áo thun
+&gt;&gt;&gt; Sau đơn 1: kho còn 8 áo, có 1 đơn
+--- Đơn 2: đặt 3 áo, nhưng hệ thống báo kho bị hỏng
+[LOG] Bắt đầu đặt 3 sản phẩm 1
+Đặt hàng thất bại: Không gửi được thông báo cho kho
+&gt;&gt;&gt; Sau đơn 2: kho còn <span class="bad-hl">5</span> áo, có 1 đơn</code></pre></div>
+<p><strong>5.</strong> Lại mất 3 áo, y như khi chưa có <code>@Transactional</code>. Annotation vẫn nằm đó, nhưng không có tác dụng.</p>
+
+<h2>2 · Dòng đầu tiên là manh mối</h2>
+<p>Bean bạn lấy từ container không phải <code>OrderService</code>, mà là <code>OrderService$$SpringCGLIB$$0</code>: một class con do Spring sinh ra lúc chạy (bằng thư viện CGLIB). Đó là <span class="term">proxy</span>. Để so sánh, đã chạy thật với bản <em>không</em> có <code>@Transactional</code> nào:</p>
+<div class="expect"><pre><code>Class thật của bean: dev.lab.OrderService</code></pre></div>
+<p>Không có gì cần bọc thì Spring đưa bạn object gốc. Có <code>@Transactional</code> thì Spring đưa bạn một <em>lớp vỏ</em> bọc ngoài object gốc.</p>
+
+<div class="analogy"><p>Bạn gọi tổng đài của một công ty để gặp anh Nam. Tổng đài (proxy) ghi âm cuộc gọi (mở transaction), rồi nối máy cho anh Nam (object gốc). Nói chuyện xong, tổng đài lưu bản ghi âm (commit). Nhưng nếu anh Nam quay sang tự hỏi chính mình một câu, câu đó <em>không đi qua tổng đài</em>, nên không có ai ghi âm cả.</p></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Self-invocation</span>: một method của bean gọi method khác <em>của chính nó</em> (<code>place(...)</code>, tức <code>this.place(...)</code>). <code>this</code> là object gốc, không phải proxy, nên lời gọi đi thẳng, không qua lớp vỏ. Tài liệu Spring: <em>"only external method calls coming in through the proxy are intercepted. This means that self-invocation … does not lead to an actual transaction at runtime even if the invoked method is marked with @Transactional"</em>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html">[Spring Framework: Using @Transactional]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Spring thêm tính năng (transaction, cache, bảo mật…) bằng cách bọc bean trong proxy, không sửa code của bạn. Cái giá: chỉ lời gọi đi <em>qua</em> proxy mới được bọc.</dd>
+  <dt>Gặp khi</dt><dd>Một method không có annotation gọi một method có annotation trong cùng class.</dd>
+  <dt>Không gặp khi</dt><dd>Lời gọi đến từ một bean khác (controller gọi service, <code>App</code> gọi service): những lời gọi đó luôn đi qua proxy.</dd>
+</dl>
+
+<p>Lần theo đường đi của đơn 2:</p>
+<pre><code>App ──► proxy.placeWithLog()        placeWithLog KHÔNG có @Transactional → proxy chỉ chuyển tiếp
+          └─► gốc.placeWithLog()
+                └─► this.place()    this = object gốc → đi thẳng, proxy không biết
+                      ① trừ kho, save → không có transaction → tự commit ngay
+                      ② báo kho → nổ
+                      → không có gì để rollback</code></pre>
+
+<h2>3 · Hai cách sửa</h2>
+<p><strong>Cách 1: đặt <code>@Transactional</code> lên method được gọi từ bên ngoài.</strong> Lời gọi <code>App → placeWithLog</code> đi qua proxy, nên transaction mở ngay từ đó và bao luôn <code>place</code> bên trong. Kết quả thật:</p>
+<pre><code><span class="hl">@Transactional</span>
+public Order placeWithLog(Long productId, int quantity) { ... }</code></pre>
+<div class="expect"><pre><code>Class thật của bean: dev.lab.OrderService$$SpringCGLIB$$0
+...
+&gt;&gt;&gt; Sau đơn 2: kho còn <span class="hl">8</span> áo, có 1 đơn</code></pre></div>
+<p><strong>Cách 2: tách ra bean khác.</strong> Chuyển <code>placeWithLog</code> sang một class khác (ví dụ <code>OrderFacade</code>) nhận <code>OrderService</code> qua constructor. Khi đó <code>orderService.place(...)</code> là lời gọi <em>từ bên ngoài</em>, đi qua proxy. Đây là thử thách bên dưới.</p>
+<div class="remember">Khi <code>@Transactional</code> có vẻ "không chạy", câu hỏi đầu tiên là: <strong>lời gọi này có đi qua proxy không?</strong> Gọi từ bean khác thì có. Gọi <code>this.method()</code> trong cùng class thì không.</div>
+
+<details class="deep"><summary>Một cái bẫy nhỏ khi tự thử nghiệm</summary>
+<p>Nếu bạn "dọn" code bằng cách xoá dòng <code>products.save(product)</code> (dựa vào dirty checking ở thử thách bài 30), lab này sẽ in <strong>8</strong> chứ không phải 5. Đã chạy thật. Không phải vì có transaction, mà vì không có transaction <em>và</em> không có <code>save</code>: việc trừ kho không bao giờ được ghi xuống, kể cả ở những đơn thành công. Kết quả trông đúng chỉ do tình cờ. Lab giữ dòng <code>save</code> để bạn thấy đúng hiện tượng.</p>
+</details>
+
+<h2>4 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Bean có <code>@Transactional</code> là một proxy: <code>getClass()</code> in ra <code>…$$SpringCGLIB$$0</code>.</li>
+  <li>Chỉ lời gọi đi qua proxy mới được bọc transaction.</li>
+  <li><code>this.place()</code> trong cùng class đi thẳng vào object gốc → không có transaction, dù <code>place</code> có annotation.</li>
+  <li>Sửa: đặt annotation lên method được gọi từ ngoài, hoặc tách sang bean khác.</li>
+</ol>
+</div>
+
+<h2>5 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q31"></div>
+<script type="application/json" id="q31">[
+ {"q":"<code>service.getClass().getName()</code> in ra <code>dev.lab.OrderService$$SpringCGLIB$$0</code>. Điều đó cho biết gì?",
+  "options":["Bean bị tạo hai lần trong container","Class OrderService bị biên dịch lỗi","Bean là proxy bọc object gốc","Spring đã đổi tên package của bạn"],
+  "answer":2,"why":"Spring sinh một class con (bằng CGLIB) để bọc object gốc, vì bean có <code>@Transactional</code>. Không có annotation nào thì in <code>dev.lab.OrderService</code>."},
+ {"q":"<code>placeWithLog</code> (không annotation) gọi <code>place</code> (có <code>@Transactional</code>) trong cùng class. Có transaction không?",
+  "options":["Không, vì lời gọi không qua proxy","Có, vì place có annotation","Có, nhưng chỉ khi không có exception","Không, vì placeWithLog là public"],
+  "answer":0,"why":"<code>place(...)</code> ở đây là <code>this.place(...)</code>, <code>this</code> là object gốc. Proxy không thấy lời gọi đó."},
+ {"q":"Controller gọi <code>orderService.place(...)</code>, và <code>place</code> có <code>@Transactional</code>. Có transaction không?",
+  "options":["Không, controller không có annotation","Không, vì phải gọi qua placeWithLog","Chỉ có khi thêm rollbackFor vào","Có, lời gọi từ bean khác qua proxy"],
+  "answer":3,"why":"Controller nhận bean (proxy) qua constructor, nên mọi lời gọi của nó đều đi qua proxy."},
+ {"q":"Cách nào <strong>không</strong> sửa được lỗi self-invocation trong lab?",
+  "options":["Thêm @Transactional lên placeWithLog","Thêm @Transactional lần nữa lên place","Chuyển placeWithLog sang một bean khác","Cho App gọi thẳng service.place()"],
+  "answer":1,"why":"<code>place</code> đã có annotation. Vấn đề là lời gọi không đi qua proxy; thêm annotation lên <code>place</code> không thay đổi điều đó."},
+ {"q":"<em>(Ôn bài 30)</em> Mặc định, <code>@Transactional</code> rollback với loại exception nào?",
+  "options":["Unchecked: RuntimeException và Error","Mọi exception, kể cả checked","Chỉ những exception có rollbackFor","Chỉ DataIntegrityViolationException"],
+  "answer":0,"why":"Checked exception mặc định vẫn commit; cần <code>rollbackFor</code>."}
+]</script>
+
+<h2>6 · Thử thách</h2>
+<div class="lab">
+<p>Sửa bằng <strong>cách 2</strong>: tạo class <code>OrderFacade</code> (<code>@Service</code>) nhận <code>OrderService</code> qua constructor, chuyển <code>placeWithLog</code> sang đó (gọi <code>orderService.place(...)</code>), xoá <code>placeWithLog</code> khỏi <code>OrderService</code>. Trong <code>App</code>, lấy <code>OrderFacade</code> và gọi <code>facade.placeWithLog(id, 3)</code> cho đơn 2. Không thêm <code>@Transactional</code> nào mới.</p>
+<p><strong>Đoán trước:</strong> sau đơn 2 kho còn mấy? <code>OrderFacade</code> có phải là proxy không (in <code>facade.getClass().getName()</code>)?</p>
+<p>Bài này không có đáp án sẵn. Hãy chạy rồi gửi output vào chat, kèm câu trả lời: <em>"Vì sao cách 2 sửa được, dù không thêm annotation nào? Nếu là trưởng nhóm, bạn chọn cách 1 hay cách 2 cho <code>shop/</code>, vì sao?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html">Spring Framework Reference: Using @Transactional</a>. Đọc kỹ đoạn "In proxy mode (which is the default)…". Muốn hiểu proxy hoạt động thế nào: <a href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/tx-decl-explained.html">Understanding the Spring Framework's Declarative Transaction Implementation</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/ioc-di.html">Cheat sheet IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "method <code>private</code> có <code>@Transactional</code> thì sao?", "<code>@PostConstruct</code> gọi method có <code>@Transactional</code> được không?", "AspectJ mode là gì?"</p>
+
+<div class="footer-nav"><a href="0030-transactional.html">← Bài 30: @Transactional</a><a href="0032-fetch-lazy.html">Bài 32: LAZY →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

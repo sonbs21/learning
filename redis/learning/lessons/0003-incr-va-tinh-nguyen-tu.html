@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 3 · INCR và tính nguyên tử</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Hai người cùng cộng một con số: vì sao cần <code>INCR</code></h1>
+<p class="subtitle">Bài 3 · Race condition, mất cập nhật, và lệnh nguyên tử (atomic)</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: bài 1–2</span><span>Thực hành: <code>lab/l0003/race.sh</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước:</strong> <code>TTL</code> trả <code>-1</code> và <code>-2</code> khác nhau thế nào? Lệnh nào làm mất thời hạn của key?
+<details><summary>Xem lại</summary><p><code>-1</code>: có key, sống mãi. <code>-2</code>: không có key. <code>SET</code> thường (không <code>EX</code>/<code>KEEPTTL</code>) xoá thời hạn cũ. Bài này cuối cùng sẽ cần đúng chỗ đó.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Tự tay tạo ra một <em>race condition</em> và thấy dữ liệu bị mất.</li>
+  <li>Hiểu "nguyên tử" (atomic) nghĩa là gì, và vì sao <code>INCR</code> sửa được lỗi đó.</li>
+  <li>Dùng <code>INCR</code>, <code>INCRBY</code>, <code>DECR</code> làm bộ đếm, và biết khi nào chúng báo lỗi.</li>
+</ul>
+
+<h2>1 · Câu chuyện</h2>
+<div class="analogy">
+<p>Kho hàng ghi số áo còn lại trên một tấm bảng: <strong>10</strong>. Hai nhân viên cùng nhập thêm mỗi người 1 áo, cùng lúc:</p>
+<ol>
+  <li>An nhìn bảng: 10. Bình nhìn bảng: 10.</li>
+  <li>An tính 10 + 1 = 11, xoá bảng ghi <strong>11</strong>.</li>
+  <li>Bình tính 10 + 1 = 11, xoá bảng ghi <strong>11</strong>.</li>
+</ol>
+<p>Nhập 2 áo, bảng chỉ tăng 1. Một lần cập nhật đã <strong>biến mất</strong>, không ai báo lỗi gì. Vấn đề không nằm ở phép cộng, mà ở chỗ "nhìn" và "ghi" là <em>hai bước tách rời</em>, và người khác chen vào giữa được.</p>
+</div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Race condition</strong> (tranh chấp): kết quả sai vì nhiều client cùng đọc rồi ghi một dữ liệu, và thứ tự xen kẽ của chúng không được kiểm soát. Dạng hay gặp nhất là <strong>lost update</strong> (mất cập nhật) như câu chuyện trên.</dd>
+  <dt>Sinh ra vì</dt><dd>Mẫu "đọc → tính trong app → ghi lại" (<code>GET</code> rồi <code>SET</code>) gồm hai lệnh. Giữa hai lệnh, client khác có thể đọc cùng giá trị cũ.</dd>
+  <dt>Gặp khi</dt><dd>Nhiều instance app, nhiều thread, hay chỉ đơn giản là nhiều người dùng cùng lúc: đếm lượt xem, trừ tồn kho, đếm số request.</dd>
+  <dt>Không lo khi</dt><dd>Chỉ có đúng một nơi ghi dữ liệu đó, hoặc thao tác "đọc + sửa + ghi" được làm trong <em>một</em> bước không thể chen ngang (mục 3).</dd>
+</dl>
+
+<h2>2 · Tận mắt thấy dữ liệu bị mất</h2>
+<p>Script <code>lab/l0003/race.sh</code> chạy hai "client" song song bên trong container. Mỗi client lặp 500 lần: <code>GET stock</code>, cộng 1 trong shell, <code>SET stock</code>. Đúng ra kết quả phải là 2 × 500 = 1000. Phần thứ hai của script làm y hệt nhưng bằng <code>INCR</code>.</p>
+<pre><code>worker(){ i=0; while [ $i -lt 500 ]; do
+  v=$(redis-cli GET stock)              # bước 1: đọc
+  redis-cli SET stock $((v+1))          # bước 2: ghi
+  i=$((i+1)); done; }
+worker &amp; worker &amp; wait                  # hai client chạy cùng lúc</code></pre>
+<p><strong>Đoán trước:</strong> phần GET+SET ra bao nhiêu? Đúng 1000, hơi thiếu, hay thiếu rất nhiều?</p>
+<pre><code>sh lab/l0003/race.sh</code></pre>
+<div class="expect"><pre><code>GET+SET, 2 client x 500 lan: 515
+INCR,    2 client x 500 lan: 1000</code></pre></div>
+<p>Mình chạy 5 lần, phần GET+SET ra 515, 512, 537, 529, 521: lần nào cũng mất gần <strong>một nửa</strong>, và mỗi lần một khác. Phần <code>INCR</code> lần nào cũng đúng <strong>1000</strong>. Số của bạn sẽ khác, nhưng hình dạng thì giống.</p>
+<div class="remember">Race condition không gây lỗi, không có exception, không có log. Dữ liệu chỉ lặng lẽ sai. Vì vậy nó là loại bug khó phát hiện nhất.</div>
+
+<h2>3 · Vì sao <code>INCR</code> luôn đúng?</h2>
+<p><code>INCR stock</code> gửi <strong>một</strong> lệnh. Redis tự đọc, cộng 1, ghi lại, tất cả <em>bên trong server</em>, và trong lúc làm việc đó không lệnh nào khác chen vào được. Không có khoảng hở giữa "đọc" và "ghi" để client khác lọt vào.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một thao tác <strong>nguyên tử</strong> (atomic) chạy trọn vẹn như một bước duy nhất: người khác chỉ thấy trạng thái <em>trước</em> hoặc <em>sau</em>, không bao giờ thấy hay chen vào được trạng thái nửa chừng. Docs gọi bộ đếm là việc hiển nhiên nhất <em>"you can do with Redis atomic increment operations"</em>.<a class="cite" href="https://redis.io/docs/latest/commands/incr/">[INCR]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để loại bỏ race condition mà không cần khoá (lock) phức tạp phía app.</dd>
+  <dt>Dùng khi</dt><dd>Mọi kiểu "sửa dựa trên giá trị cũ": tăng, giảm, cộng thêm. Hãy để Redis làm phép tính, đừng kéo giá trị về app rồi ghi lại.</dd>
+  <dt>Không đủ khi</dt><dd>Logic cần nhiều bước có điều kiện, ví dụ "trừ kho <em>chỉ khi</em> còn đủ hàng". <code>INCR</code>/<code>DECR</code> không kiểm tra điều kiện; các phần sau sẽ học transaction và script cho việc đó.</dd>
+</dl>
+<p>Tại sao Redis đảm bảo được "không lệnh nào chen vào"? Vì nó xử lý lệnh bằng <strong>một luồng</strong>, từng lệnh một. Đó là toàn bộ chủ đề của <a href="0004-mot-luong-xu-ly-lenh.html">bài 4</a>.</p>
+
+<h2>4 · Dùng <code>INCR</code> cho đúng</h2>
+<p><strong>Đoán trước:</strong> <code>INCR</code> một key chưa tồn tại thì lỗi hay ra gì?</p>
+<pre><code>GET page:home:views
+INCR page:home:views
+INCR page:home:views
+GET page:home:views</code></pre>
+<div class="expect"><pre><code>(nil)
+(integer) 1
+(integer) 2
+"2"</code></pre></div>
+<p>Key chưa có thì được coi là 0 trước khi cộng: <em>"If the key does not exist, it is set to 0 before performing the operation."</em><a class="cite" href="https://redis.io/docs/latest/commands/incr/">[INCR]</a> Nhờ vậy không cần <code>SET page:home:views 0</code> trước. Để ý: <code>INCR</code> trả về <em>giá trị mới</em>, còn <code>GET</code> trả <code>"2"</code> có ngoặc kép, vì Redis lưu số dưới dạng string.</p>
+
+<h3>Các anh em của <code>INCR</code></h3>
+<pre><code>INCRBY page:home:views 10
+DECR page:home:views</code></pre>
+<div class="expect"><pre><code>(integer) 12
+(integer) 11</code></pre></div>
+<table>
+  <tr><th>Lệnh</th><th>Làm gì</th></tr>
+  <tr><td><code>INCR key</code> / <code>DECR key</code></td><td>Cộng / trừ 1</td></tr>
+  <tr><td><code>INCRBY key n</code> / <code>DECRBY key n</code></td><td>Cộng / trừ n</td></tr>
+  <tr><td><code>INCRBYFLOAT key 0.5</code></td><td>Cộng số thực</td></tr>
+</table>
+
+<h3>Khi nào <code>INCR</code> báo lỗi?</h3>
+<p><strong>Đoán trước:</strong> <code>INCR</code> trên value <code>An</code>, trên <code>9.5</code>, và trên <code>007</code>: cái nào chạy được?</p>
+<pre><code>SET name An
+INCR name
+SET price 9.5
+INCR price
+SET n 007
+INCR n</code></pre>
+<div class="expect"><pre><code>OK
+(error) ERR value is not an integer or out of range
+OK
+(error) ERR value is not an integer or out of range
+OK
+(error) ERR value is not an integer or out of range</code></pre></div>
+<p>Cả ba đều lỗi. Đọc thông báo: "value không phải số nguyên, hoặc nằm ngoài phạm vi". <code>9.5</code> không phải số nguyên; <code>007</code> có số 0 ở đầu nên Redis không coi là số nguyên chuẩn. Phạm vi là số nguyên có dấu 64 bit (như <code>long</code> trong Java).<a class="cite" href="https://redis.io/docs/latest/commands/incr/">[INCR]</a> Với số thực thì dùng <code>INCRBYFLOAT</code>:</p>
+<pre><code>INCRBYFLOAT price 0.5</code></pre>
+<div class="expect"><pre><code>"10"</code></pre></div>
+
+<h2>5 · Nối vào công việc thật</h2>
+<table>
+  <tr><th>Bài toán</th><th>Sai (race condition)</th><th>Đúng</th></tr>
+  <tr><td>Đếm lượt xem bài viết</td><td><code>GET</code> → +1 trong Java → <code>SET</code></td><td><code>INCR post:42:views</code></td></tr>
+  <tr><td>Tạo mã đơn hàng tăng dần</td><td>Đọc số lớn nhất rồi +1</td><td><code>INCR order:next_id</code>: hai request không bao giờ nhận trùng số</td></tr>
+  <tr><td>Giới hạn số request (rate limit)</td><td>Đọc số lần rồi ghi lại</td><td><code>INCR</code> + <code>EXPIRE</code> (thử thách bên dưới)</td></tr>
+</table>
+
+<div class="callout"><strong>Câu phỏng vấn: "Hai server cùng tăng một bộ đếm trong Redis, có bị sai không?"</strong>
+<p><em>"Nếu làm GET rồi SET từ app thì có: hai server có thể đọc cùng giá trị cũ, một lần cập nhật bị mất (lost update). Dùng INCR thì không, vì INCR là lệnh nguyên tử: Redis đọc, cộng và ghi bên trong server, và Redis thực thi lệnh tuần tự từng lệnh một nên không lệnh nào chen vào giữa được."</em></p></div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>GET</code> rồi <code>SET</code> từ app = hai bước, client khác chen vào được → <strong>lost update</strong>, lặng lẽ, không lỗi.</li>
+  <li><strong>Nguyên tử</strong> = trọn vẹn một bước, không ai thấy hay chen vào trạng thái nửa chừng.</li>
+  <li><code>INCR</code>/<code>DECR</code>/<code>INCRBY</code> là nguyên tử. Key chưa có coi như 0. Trả về giá trị mới.</li>
+  <li>Value không phải số nguyên 64 bit → <code>ERR value is not an integer or out of range</code>.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q3"></div>
+<script type="application/json" id="q3">[
+ {"q":"Hai client cùng chạy GET rồi SET +1 trên cùng key, mỗi client 100 lần. Kết quả thường là?",
+  "options":["Đúng 200 vì Redis rất nhanh","Báo lỗi vì hai client tranh nhau","Nhỏ hơn 200 và mỗi lần một khác","Lớn hơn 200 do bị cộng hai lần"],
+  "answer":2,"why":"Lost update: hai client đọc cùng giá trị cũ, cùng ghi cùng một số. Không có lỗi nào báo ra."},
+ {"q":"<code>INCR coupon:used</code> khi key chưa tồn tại trả về gì?",
+  "options":["(integer) 1, coi như bắt đầu từ 0","(nil), vì chưa có key để tăng","(error) key không tồn tại","(integer) 0, vì chưa có gì để tăng"],
+  "answer":0,"why":"<em>If the key does not exist, it is set to 0 before performing the operation.</em>"},
+ {"q":"Vì sao <code>INCR</code> không bị lost update?",
+  "options":["Redis tự thử lại khi thấy xung đột","Client phải khoá key trước khi gọi","Redis lưu số ở dạng nhị phân riêng","Đọc, cộng, ghi là một bước trong server"],
+  "answer":3,"why":"Không còn khoảng hở giữa đọc và ghi. Redis chạy từng lệnh một (bài 4)."},
+ {"q":"(Ôn bài 2) Key <code>views</code> có TTL 100. Chạy <code>INCR views</code>. TTL giờ là?",
+  "options":["-1, vì INCR xoá thời hạn đi","Vẫn khoảng 100, INCR giữ thời hạn","-2, vì INCR tạo ra key mới","0, vì INCR làm key hết hạn"],
+  "answer":1,"why":"Chỉ lệnh xoá hoặc ghi đè toàn bộ (DEL, SET…) mới xoá thời hạn. INCR chỉ sửa value."}
+]</script>
+
+<h2>8 · Thử thách: rate limiter đầu tiên</h2>
+<div class="lab">
+<p>Yêu cầu: mỗi IP chỉ được gọi API <strong>3 lần trong 10 giây</strong>. Một bạn đề xuất mỗi request làm:</p>
+<pre><code>INCR rl:1.2.3.4        # nếu kết quả &gt; 3 thì từ chối request
+EXPIRE rl:1.2.3.4 10</code></pre>
+<p><strong>Câu 1.</strong> Cách này có lỗi: nếu IP đó gọi đều đặn mỗi 2 giây, nó sẽ <em>không bao giờ</em> được mở khoá. Vì sao? (Gợi ý: mỗi request lại gọi <code>EXPIRE</code>.)</p>
+<p><strong>Câu 2.</strong> Bạn sửa thành "chỉ gọi <code>EXPIRE</code> khi <code>INCR</code> trả về 1". Chạy thử chuỗi sau, viết ra giấy kết quả trước:</p>
+<pre><code>INCR rl:1.2.3.4
+EXPIRE rl:1.2.3.4 10
+INCR rl:1.2.3.4
+INCR rl:1.2.3.4
+INCR rl:1.2.3.4
+TTL rl:1.2.3.4
+# đợi hơn 10 giây
+INCR rl:1.2.3.4
+TTL rl:1.2.3.4</code></pre>
+<details><summary>Xem đáp án</summary>
+<p><strong>Câu 1:</strong> mỗi <code>EXPIRE</code> đặt lại đồng hồ về 10 giây. Request đến mỗi 2 giây thì đồng hồ không bao giờ chạy về 0, bộ đếm không bao giờ reset, IP bị chặn vĩnh viễn.</p>
+<p><strong>Câu 2</strong> (chạy thật):</p>
+<pre><code>(integer) 1
+(integer) 1
+(integer) 2
+(integer) 3
+(integer) 4      ← &gt; 3: từ chối
+(integer) 10
+(integer) 1      ← key đã hết hạn, INCR tạo lại từ 0
+(integer) -1     ← key mới chưa có thời hạn!</code></pre>
+<p>Dòng cuối là lý do phải "gọi <code>EXPIRE</code> khi <code>INCR</code> trả về 1": key mới sinh ra không có TTL. Nếu code quên bước đó, bộ đếm sống mãi.</p>
+<p>Vẫn còn một lỗ hổng: app chết giữa <code>INCR</code> (trả 1) và <code>EXPIRE</code> thì sao? Đó chính là kiểu vấn đề "hai lệnh tách rời" của bài 2. Cách vá triệt để (transaction / script) sẽ đến ở phần sau.</p>
+</details>
+<p>Trả lời câu 1 trong chat với teacher (Claude) bằng lời của bạn trước khi mở đáp án.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://redis.io/docs/latest/commands/incr/">Redis docs: INCR</a>. Đọc phần mô tả và hai mục "Pattern: Counter", "Pattern: Rate limiter" (đã có lời giải nhiều cách cho thử thách trên, đọc sau khi tự nghĩ).</p>
+<p>Tra nhanh: <a href="../reference/lenh-co-ban.html">Cheat sheet lệnh</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Có gì chưa rõ cứ hỏi teacher (Claude). Ví dụ: "Trong Java, <code>AtomicInteger</code> có giống <code>INCR</code> không?", "Sao không dùng <code>synchronized</code> trong app cho xong?" (gợi ý: nghĩ tới chuyện có 3 instance app).</p>
+
+<div class="footer-nav"><a href="0002-ttl-tu-het-han.html">← Bài 2: TTL</a><a href="0004-mot-luong-xu-ly-lenh.html">Bài 4: Một luồng xử lý lệnh →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

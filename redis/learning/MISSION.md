@@ -1,20 +1,22 @@
-# Mission: Redis
+# Mission: Redis từ con số 0 đến dùng được trong công việc thật
 
 ## Why
-Nâng level backend: hiểu Redis tới tận bên trong (vì sao nhanh, lưu dữ liệu thế nào, replication/cluster chạy ra sao) để tự thiết kế, triển khai trên AWS ElastiCache và xử lý được sự cố production thay vì chỉ dùng Redis như một hộp đen.
+Hiểu Redis đến tận bản chất để dùng được trong công việc backend (Java/Spring), trả lời được phỏng vấn kiểu "nó hoạt động thế nào / tại sao", và xử lý được các bài toán khó ngoài đời (cache sai dữ liệu, hết RAM, mất dữ liệu, key nóng, khoá phân tán…).
 
 ## Success looks like
-- Giải thích được mô hình đơn luồng, event loop, và vì sao một lệnh chậm làm nghẽn mọi client
-- Chọn đúng data type + TTL cho các bài toán cache, session, rate limit, leaderboard, lock
-- Hiểu RDB/AOF, eviction policy, replication, failover, cluster mode và trade-off của chúng
-- Dựng và cấu hình ElastiCache (Valkey/Redis OSS): cluster mode, Multi-AZ, parameter group, CloudWatch alarm
-- Chẩn đoán được sự cố prod: latency spike, hot key, big key, cache stampede/avalanche/penetration, OOM, failover mất dữ liệu
+- Giải thích và chứng minh bằng lệnh: Redis lưu gì, ở đâu (RAM), vì sao nhanh, vì sao một luồng xử lý lệnh.
+- Chọn đúng kiểu dữ liệu (string, hash, list, set, sorted set…) cho một bài toán và giải thích vì sao.
+- Thiết kế cache đúng: TTL, cache-aside, invalidation, xử lý cache stampede / penetration.
+- Biết Redis giữ dữ liệu qua restart thế nào (RDB, AOF) và đánh đổi của từng cách; eviction khi hết RAM.
+- Dùng Redis trong Spring Boot (Spring Data Redis, `@Cacheable` với Redis), và đọc/debug được bằng `redis-cli`.
+- Trả lời được câu hỏi phỏng vấn về Redis từ cơ bản đến replication/sentinel/cluster.
 
 ## Constraints
-- Xuất phát điểm: gần như chưa biết Redis
-- Mỗi buổi 15–20 phút, một ý chính
-- Lab chạy bằng Docker trên máy local; ElastiCache học qua docs + console khi cần
+- Chưa dùng Redis bao giờ: dạy từ đầu.
+- Đã biết Java, đã học java-core và đang học Spring Boot (`../../java/java-spring/`).
+- Hình thức: `redis-cli` trước (Redis chạy bằng Docker), nối sang Java/Spring sau.
+- Môi trường: Linux, Docker, image `redis:8` (8.12).
 
-## Out of scope
-- Redis Stack/module (Search, JSON, TimeSeries), Redis Enterprise
-- Đọc source code C của Redis
+## Out of scope (hiện tại)
+- Redis Enterprise / Redis Cloud trả phí.
+- Module nâng cao (RediSearch, vector search, time series) — chỉ xem lại khi mission cần.

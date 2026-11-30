@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 38 · @ConditionalOnProperty</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Tự viết điều kiện: <code>@ConditionalOnProperty</code></h1>
+<p class="subtitle">Bài 38 · Dùng chính công cụ của auto-configuration để chọn bean bằng một dòng cấu hình, không sửa code</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0037-auto-configuration.html">bài 37</a>, <a href="0003-nhieu-ung-vien-primary-qualifier.html">bài 3</a>, <a href="0007-application-properties-va-value.html">bài 7</a></span><span>Thư mục thực hành: <code>lab/l0038</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 37:</strong> Auto-config quyết định tạo hay không tạo một bean dựa vào gì? Và làm sao xem được quyết định đó?
+<details><summary>Xem lại</summary><p>Dựa vào các điều kiện <code>@ConditionalOn…</code> (có class chưa, đã có bean chưa…). Xem bằng cờ <code>--debug</code>: Conditions Evaluation Report liệt kê Positive/Negative matches kèm lý do. Bài này bạn tự gắn điều kiện lên bean của mình, và thấy chính bean đó xuất hiện trong report.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Dùng <code>@ConditionalOnProperty</code> với <code>havingValue</code> và <code>matchIfMissing</code>.</li>
+  <li>Đổi cài đặt (console ↔ SMS) bằng file cấu hình, tham số dòng lệnh hoặc biến môi trường.</li>
+  <li>Đọc dòng của chính bean mình trong report <code>--debug</code>.</li>
+</ul>
+
+<h2>1 · Hiện tượng: hai ứng viên</h2>
+<p><code>lab/l0038</code> có interface <code>MessageSender</code> với hai cài đặt, cả hai đều <code>@Component</code>: <code>ConsoleSender</code> (in ra màn hình, dùng khi phát triển) và <code>SmsSender</code> (gửi SMS, dùng khi chạy thật). <code>App</code> lấy một <code>MessageSender</code> và gửi tin.</p>
+<pre><code>cd lab/l0038
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" org.springframework.beans.factory.<span class="bad-hl">NoUniqueBeanDefinitionException</span>: No qualifying bean of type 'dev.lab.MessageSender' available: expected single matching bean but found 2: consoleSender,smsSender</code></pre></div>
+<p>Lỗi quen thuộc của bài 3. Bài 3 sửa bằng <code>@Primary</code>/<code>@Qualifier</code>, nhưng cách đó <em>chọn cứng trong code</em>: muốn chuyển sang SMS khi lên server thật thì phải sửa code và build lại. Ta muốn chuyển bằng một dòng cấu hình. Bài 8 có <code>@Profile</code> cho việc tương tự; bài này dùng một công cụ chi tiết hơn, chính là thứ Spring Boot dùng bên trong các auto-config.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@ConditionalOnProperty(name = "…", havingValue = "…")</code>: chỉ tạo bean này nếu thuộc tính cấu hình <code>name</code> có giá trị <code>havingValue</code>. <code>matchIfMissing = true</code>: vẫn tạo nếu thuộc tính <em>không được đặt</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/features/developing-auto-configuration.html#features.developing-auto-configuration.condition-annotations.property-conditions">[Spring Boot: Property Conditions]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để bật/tắt hoặc chọn giữa các cài đặt bằng cấu hình, không cần build lại. Spring Boot dùng nó dày đặc trong auto-config (ví dụ chọn loại DataSource theo <code>spring.datasource.type</code>, dòng này xuất hiện trong report khi app có JPA).</dd>
+  <dt>Dùng khi</dt><dd>Chọn giữa nhiều cài đặt của cùng một interface (console/SMS, lưu file/lưu cloud), hoặc bật/tắt một tính năng.</dd>
+  <dt>Không dùng khi</dt><dd>Chỉ cần đổi một <em>giá trị</em> (phí ship, hotline): <code>@Value</code>/<code>@ConfigurationProperties</code> (bài 7–8) là đủ.</dd>
+</dl>
+
+<h2>2 · Bước 1: gắn điều kiện</h2>
+<pre><code>// SmsSender.java
+@Component
+<span class="hl">@ConditionalOnProperty(name = "shop.notify.channel", havingValue = "sms")</span>
+public class SmsSender implements MessageSender { ... }
+
+// ConsoleSender.java
+@Component
+<span class="hl">@ConditionalOnProperty(name = "shop.notify.channel", havingValue = "console", matchIfMissing = true)</span>
+public class ConsoleSender implements MessageSender { ... }</code></pre>
+<p>Import: <code>org.springframework.boot.autoconfigure.condition.ConditionalOnProperty</code>. Đọc thành lời: <em>"SmsSender chỉ có khi <code>shop.notify.channel=sms</code>. ConsoleSender có khi giá trị là <code>console</code>, hoặc khi không ai đặt giá trị nào."</em> Hai điều kiện loại trừ nhau, nên lúc nào cũng có đúng một bean.</p>
+<p>Chạy lại, chưa đặt thuộc tính nào. <strong>Đoán trước:</strong> bean nào được dùng?</p>
+<div class="expect"><pre><code>&gt;&gt;&gt; Đang dùng: ConsoleSender
+[CONSOLE] Đơn #1 đã được đặt</code></pre></div>
+<p>Không đặt gì → <code>matchIfMissing = true</code> → ConsoleSender. Đây là giá trị mặc định an toàn: người mới clone dự án về chạy thử sẽ không gửi SMS thật cho ai.</p>
+
+<h2>3 · Bước 2: chuyển sang SMS, không sửa code</h2>
+<p>Ba cách, đều đã chạy thật, đều cho cùng một kết quả:</p>
+<pre><code># ① tham số dòng lệnh
+mvn -o -q spring-boot:run -Dspring-boot.run.arguments=--shop.notify.channel=sms
+
+# ② biến môi trường (bài 7: chữ hoa, dấu chấm thành gạch dưới)
+SHOP_NOTIFY_CHANNEL=sms mvn -o -q spring-boot:run
+
+# ③ thêm dòng này vào application.properties
+shop.notify.channel=sms</code></pre>
+<div class="expect"><pre><code>&gt;&gt;&gt; Đang dùng: SmsSender
+[SMS → 0900-000-000] Đơn #1 đã được đặt</code></pre></div>
+<p>Trên server thật, người vận hành đặt biến môi trường <code>SHOP_NOTIFY_CHANNEL=sms</code>; cùng một file jar chạy ở máy dev thì in ra console. Code không đổi một chữ.</p>
+<p>Còn nếu gõ nhầm giá trị, ví dụ <code>--shop.notify.channel=email</code>?</p>
+<div class="expect"><pre><code>Exception in thread "main" org.springframework.beans.factory.<span class="bad-hl">NoSuchBeanDefinitionException</span>: No qualifying bean of type 'dev.lab.MessageSender' available</code></pre></div>
+<p>Không điều kiện nào đạt (<code>email</code> không phải <code>sms</code>, cũng không phải <code>console</code>, và thuộc tính <em>có</em> được đặt nên <code>matchIfMissing</code> không áp dụng). Không có bean nào. Lỗi xảy ra ngay lúc khởi động, không phải lúc gửi tin cho khách đầu tiên: đó là điều tốt.</p>
+
+<h2>4 · Bước 3: bean của bạn trong report</h2>
+<p>Để <code>shop.notify.channel=sms</code> trong <code>application.properties</code>, chạy với <code>--debug</code>:</p>
+<pre><code>mvn -o -q spring-boot:run -Dspring-boot.run.arguments=--debug &gt; dbg.log
+grep -n -A2 "ConsoleSender\|SmsSender" dbg.log</code></pre>
+<div class="expect"><pre><code>38:   <span class="hl">SmsSender matched:</span>
+39-      - @ConditionalOnProperty (shop.notify.channel=sms) matched (OnPropertyCondition)
+--
+151:   <span class="bad-hl">ConsoleSender:</span>
+152-      Did not match:
+153-         - @ConditionalOnProperty (shop.notify.channel=console) found different value in property 'shop.notify.channel' (OnPropertyCondition)</code></pre></div>
+<p>Hai class của bạn nằm ngay cạnh <code>JacksonAutoConfiguration</code> và <code>DataSourceAutoConfiguration</code> của bài 37, cùng định dạng, cùng loại lý do. Không có gì đặc biệt ở auto-config của Spring Boot: nó là cùng một cơ chế mà bạn vừa dùng.</p>
+<div class="remember"><code>@ConditionalOnProperty</code> an toàn để dùng trên bean của bạn (khác với <code>@ConditionalOnMissingBean</code>, bài 37), vì nó chỉ đọc cấu hình, không phụ thuộc thứ tự tạo bean. Luôn thiết kế để có đúng một ứng viên đạt, và đặt <code>matchIfMissing</code> cho lựa chọn an toàn nhất.</div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@ConditionalOnProperty(name, havingValue, matchIfMissing)</code>: tạo bean theo giá trị cấu hình.</li>
+  <li>Đổi giá trị bằng properties, <code>--tham-số</code> hoặc biến môi trường: không build lại.</li>
+  <li>Không ứng viên nào đạt → <code>NoSuchBeanDefinitionException</code> lúc khởi động. Hai cái cùng đạt → <code>NoUniqueBeanDefinitionException</code>.</li>
+  <li>Report <code>--debug</code> liệt kê cả điều kiện trên bean của bạn.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q38"></div>
+<script type="application/json" id="q38">[
+ {"q":"Không đặt <code>shop.notify.channel</code>. Bean nào được tạo?",
+  "options":["ConsoleSender, nhờ matchIfMissing","SmsSender, vì nó đứng trước","Cả hai, rồi lỗi trùng bean","Không bean nào được tạo"],
+  "answer":0,"why":"Chỉ <code>ConsoleSender</code> có <code>matchIfMissing = true</code>. Kết quả thật: <code>Đang dùng: ConsoleSender</code>."},
+ {"q":"Đặt <code>shop.notify.channel=email</code>. Chuyện gì xảy ra?",
+  "options":["Spring chọn ConsoleSender làm mặc định","Spring chọn SmsSender vì gần giống","Spring báo cảnh báo rồi chạy tiếp","NoSuchBeanDefinitionException lúc khởi động"],
+  "answer":3,"why":"Thuộc tính có đặt nên <code>matchIfMissing</code> không áp dụng, và giá trị không khớp điều kiện nào."},
+ {"q":"Biến môi trường nào đặt được <code>shop.notify.channel</code>?",
+  "options":["shop.notify.channel","SHOP_NOTIFY_CHANNEL","ShopNotifyChannel","SHOP-NOTIFY-CHANNEL"],
+  "answer":1,"why":"Relaxed binding (bài 7): chữ hoa, dấu chấm thành gạch dưới. Đã chạy thật: <code>SHOP_NOTIFY_CHANNEL=sms</code> → SmsSender."},
+ {"q":"So với <code>@Primary</code> (bài 3), <code>@ConditionalOnProperty</code> hơn ở điểm nào?",
+  "options":["Chạy nhanh hơn khi khởi động","Không cần interface MessageSender","Đổi lựa chọn bằng cấu hình, không sửa code","Cho phép hai bean cùng được dùng"],
+  "answer":2,"why":"<code>@Primary</code> chọn cứng trong code; điều kiện theo thuộc tính cho phép đổi bằng properties/biến môi trường."},
+ {"q":"<em>(Ôn bài 37)</em> Vì sao <code>@ConditionalOnMissingBean</code> rủi ro khi đặt trong <code>@Configuration</code> của bạn, còn <code>@ConditionalOnProperty</code> thì không?",
+  "options":["Vì nó phụ thuộc thứ tự đăng ký bean","Vì nó chỉ dùng được với class của Spring","Vì nó cần cờ --debug để chạy","Vì nó làm chậm việc khởi động"],
+  "answer":0,"why":"Điều kiện về bean xét theo những gì đã đăng ký lúc đó; chỉ auto-config được đảm bảo chạy sau. Điều kiện về thuộc tính chỉ đọc cấu hình."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Thêm cài đặt thứ ba <code>EmailSender</code> (in <code>[EMAIL → shop@example.com] …</code>), chọn bằng <code>shop.notify.channel=email</code>. Sau đó chạy lần lượt với ba giá trị <code>console</code>, <code>sms</code>, <code>email</code>, và một lần không đặt gì.</p>
+<p>Bài này không có đáp án sẵn. Gửi output của bốn lần chạy vào chat, kèm câu trả lời: <em>"Trong <code>shop/</code>, <code>ConsoleMessageSender</code> đang là <code>@Component</code> duy nhất. Nếu sau này có <code>SmsMessageSender</code>, bạn sẽ chọn giữa chúng bằng <code>@Profile</code> (bài 8) hay <code>@ConditionalOnProperty</code>? Vì sao?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/features/developing-auto-configuration.html#features.developing-auto-configuration.condition-annotations">Spring Boot Reference: Condition Annotations</a>. Đọc mục Property Conditions, rồi lướt các loại điều kiện khác (class, resource, web application) để biết chúng tồn tại.</p>
+<p>Tra nhanh: <a href="../reference/config.html">Cheat sheet cấu hình</a> · <a href="../reference/ioc-di.html">Cheat sheet IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@ConditionalOnProperty</code> khác <code>@Profile</code> thế nào khi chạy test?", "tự viết một <code>Condition</code> riêng được không?", "tự viết một auto-config cho thư viện của mình thì sao?"</p>
+
+<div class="footer-nav"><a href="0037-auto-configuration.html">← Bài 37: Auto-configuration</a><a href="0039-async.html">Bài 39: @Async →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

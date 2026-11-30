@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 7 · application.properties và @Value</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Đưa cấu hình ra khỏi code</h1>
+<p class="subtitle">Bài 7 · <code>application.properties</code>, <code>@Value</code> và ghi đè cấu hình khi chạy</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0006-vong-doi-bean.html">bài 6</a></span><span>Thư mục thực hành: <code>lab/l0007</code></span></div>
+
+<div class="callout"><strong>Ôn bài 6:</strong> Thứ tự vòng đời bean singleton là gì? <code>@PostConstruct</code> ném lỗi thì sao?
+<details><summary>Xem lại</summary><p>Constructor → tiêm dependency → <code>@PostConstruct</code> → dùng → <code>@PreDestroy</code> lúc tắt. <code>@PostConstruct</code> ném lỗi thì app dừng lúc khởi động.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Đọc một giá trị cấu hình vào bean bằng <code>@Value</code>.</li>
+  <li>Đổi cấu hình lúc chạy mà <strong>không sửa code, không build lại</strong>: bằng tham số dòng lệnh và biến môi trường.</li>
+  <li>Biết nguồn nào "thắng" khi một key được khai báo ở nhiều nơi.</li>
+</ul>
+
+<h2>1 · Vấn đề: một app, nhiều nơi chạy</h2>
+<p>Cùng một app phải chạy ở ít nhất 3 nơi: máy của bạn (<em>dev</em>), server để test, và server thật (<em>production</em>). Mỗi nơi có địa chỉ database khác, mật khẩu khác, tên miền khác.</p>
+<p>Nếu viết cứng những giá trị đó trong code (<code>String dbUrl = "localhost:5432"</code>), thì mỗi lần đổi nơi chạy là phải sửa code và build lại. Còn tệ hơn: mật khẩu production nằm trong code, ai đọc được repo là thấy.</p>
+
+<div class="analogy">
+<p>Một chiếc máy giặt có <strong>bảng điều khiển</strong> (núm chọn nhiệt độ, số vòng vắt). Nhà sản xuất không hàn chết "40 độ, 800 vòng" vào mạch điện. Mỗi nhà vặn núm theo ý mình, và <em>chiếc máy vẫn là một</em>.</p>
+<p>Ở đây, <strong>app là chiếc máy</strong>, còn <strong>cấu hình là các núm vặn</strong>.</p>
+</div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Externalized configuration</strong> (cấu hình bên ngoài): các giá trị thay đổi theo nơi chạy được để <em>ngoài</em> code, dưới dạng cặp <code>key=value</code>. Spring Boot đọc chúng từ nhiều nguồn: file <code>application.properties</code>, biến môi trường, tham số dòng lệnh…<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/external-config.html">[Spring Boot docs: Externalized Configuration]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để cùng một bản build chạy được ở mọi môi trường, và để bí mật (mật khẩu, API key) không nằm trong code.</dd>
+  <dt>Dùng khi</dt><dd>Giá trị <em>khác nhau giữa các môi trường</em> hoặc <em>có thể phải đổi mà không muốn build lại</em>: URL, mật khẩu, timeout, tên cửa hàng, giới hạn số lượng…</dd>
+  <dt>Không dùng khi</dt><dd>Hằng số không bao giờ đổi và là một phần của logic (ví dụ <code>MINUTES_PER_HOUR = 60</code>): cứ để là hằng số trong code.</dd>
+</dl>
+
+<h2>2 · File <code>application.properties</code></h2>
+<p>Mở <code>lab/l0007/src/main/resources/application.properties</code>:</p>
+<pre><code># Chỉ để log gọn: tắt logo và các dòng INFO (bài 7 sẽ giải thích file này)
+spring.main.banner-mode=off
+logging.level.root=warn
+
+# Cấu hình của cửa hàng
+<span class="hl">shop.name=Son Shop
+shop.hotline=1900-1234</span></code></pre>
+<ul>
+  <li>Mỗi dòng là một cặp <code>key=value</code>. Dòng bắt đầu bằng <code>#</code> là ghi chú.</li>
+  <li>Key thường có dấu chấm để chia nhóm: mọi key của cửa hàng đều bắt đầu bằng <code>shop.</code>.</li>
+  <li>Hai dòng <code>spring.main...</code> và <code>logging...</code> mà bạn thấy từ bài 2 cũng là cấu hình. Key của chính Spring Boot bắt đầu bằng <code>spring.</code>, <code>logging.</code>, <code>server.</code>…, còn key do bạn tự đặt thì tuỳ ý (ở đây là <code>shop.</code>).</li>
+  <li>Thư mục <code>src/main/resources</code> được đóng gói vào app khi build, và Spring Boot tự tìm file tên <code>application.properties</code> trong đó.</li>
+</ul>
+
+<h2>3 · Bước 1: đọc cấu hình bằng <code>@Value</code></h2>
+<p>Mở <code>OrderService.java</code>:</p>
+<pre><code>@Service
+public class OrderService {
+    private final String shopName;
+
+    public OrderService(<span class="hl">@Value("${shop.name}")</span> String shopName) {
+        this.shopName = shopName;
+    }
+
+    public void placeOrder(String customer) {
+        System.out.println("Gửi tới " + customer + ": Cảm ơn bạn đã đặt hàng tại " + shopName + "!");
+    }
+}</code></pre>
+<p><code>@Value("${shop.name}")</code> nghĩa là: "tham số này không phải bean. Hãy lấy giá trị của key <code>shop.name</code> rồi truyền vào". Cú pháp <code>${...}</code> gọi là <span class="term">placeholder</span> (chỗ giữ chỗ), sẽ được thay bằng giá trị thật.</p>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@Value("${key}")</code> đặt trên tham số constructor: Spring tìm giá trị của <code>key</code> trong các nguồn cấu hình rồi tiêm vào, tự đổi kiểu nếu cần (sang <code>int</code>, <code>boolean</code>…).</dd>
+  <dt>Sinh ra vì</dt><dd>Cần một cách đơn giản để đưa <em>một</em> giá trị cấu hình vào bean, theo đúng kiểu DI.</dd>
+  <dt>Dùng khi</dt><dd>Cần 1–2 giá trị lẻ.</dd>
+  <dt>Không dùng khi</dt><dd>Cần cả một nhóm key cùng tiền tố (<code>shop.name</code>, <code>shop.hotline</code>, <code>shop.email</code>…): dùng <code>@ConfigurationProperties</code> (<a href="0008-profile-va-configuration-properties.html">bài 8</a>).</dd>
+</dl>
+<pre><code>cd lab/l0007
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Son Shop!</code></pre></div>
+
+<h2>4 · Bước 2: ghi đè bằng tham số dòng lệnh</h2>
+<p>Giả sử trên server test, cửa hàng phải tên là "TestShop". Bạn <strong>không</strong> sửa file. Thay vào đó, truyền giá trị khi chạy:</p>
+<pre><code>mvn -o -q spring-boot:run -Dspring-boot.run.arguments=--shop.name=TestShop</code></pre>
+<p>(<code>-Dspring-boot.run.arguments=...</code> là cách nói với Maven: "truyền phần sau dấu bằng vào <code>args</code> của app". Khi chạy file jar trên server thì gõ gọn hơn: <code>java -jar app.jar --shop.name=TestShop</code>.)</p>
+<p><strong>Đoán trước:</strong> "Son Shop" hay "TestShop"?</p>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại TestShop!</code></pre></div>
+
+<h2>5 · Bước 3: ghi đè bằng biến môi trường</h2>
+<p>Trên server thật (Docker, Kubernetes…), cách phổ biến nhất là dùng <span class="term">biến môi trường</span> (environment variable): các cặp tên=giá trị mà hệ điều hành đưa cho chương trình khi chạy. Tên biến môi trường không được có dấu chấm, nên Spring Boot có quy tắc đổi tên: <strong>viết hoa, đổi <code>.</code> thành <code>_</code></strong>. Ví dụ <code>shop.name</code> → <code>SHOP_NAME</code>.<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties.relaxed-binding.environment-variables">[Spring Boot docs: Binding From Environment Variables]</a></p>
+<pre><code>SHOP_NAME="Env Shop" mvn -o -q spring-boot:run</code></pre>
+<p>(Viết <code>TEN=giá_trị</code> ngay trước lệnh là đặt biến môi trường <em>chỉ cho lần chạy đó</em>.)</p>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Env Shop!</code></pre></div>
+<p>Giờ đặt <strong>cả hai</strong>. <strong>Đoán trước:</strong> biến môi trường hay dòng lệnh thắng?</p>
+<pre><code>SHOP_NAME="Env Shop" mvn -o -q spring-boot:run -Dspring-boot.run.arguments=--shop.name=TestShop</code></pre>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại TestShop!</code></pre></div>
+
+<h2>6 · Ai thắng?</h2>
+<p>Spring Boot đọc cấu hình từ nhiều nguồn theo một thứ tự cố định. <strong>Nguồn đứng sau ghi đè nguồn đứng trước.</strong> Bản rút gọn, xếp từ yếu đến mạnh:<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/external-config.html">[Spring Boot docs: danh sách đầy đủ có 15 mục]</a></p>
+<ol class="flow">
+  <li><code>application.properties</code> trong app: giá trị mặc định, dùng cho dev.</li>
+  <li><code>application-{profile}.properties</code>: giá trị theo môi trường (<a href="0008-profile-va-configuration-properties.html">bài 8</a>).</li>
+  <li>Biến môi trường của hệ điều hành (<code>SHOP_NAME</code>).</li>
+  <li>Tham số dòng lệnh (<code>--shop.name=...</code>): <strong>mạnh nhất</strong> trong danh sách này.</li>
+</ol>
+<div class="remember">Càng gần lúc chạy thì càng mạnh. File trong app là mặc định. Người vận hành server ghi đè bằng biến môi trường hoặc dòng lệnh mà không phải đụng vào code.</div>
+
+<h2>7 · Bước 4: gõ sai key</h2>
+<p>Trong <code>OrderService</code>, đổi thành <code>@Value("${shop.nam}")</code> (thiếu chữ <code>e</code>). <strong>Đoán trước:</strong> app chạy với giá trị <code>null</code>, hay dừng lại?</p>
+<div class="expect"><pre><code>... ERROR ... Application run failed
+org.springframework.beans.factory.BeanCreationException: Error creating bean with name 'orderService' ...
+Caused by: org.springframework.util.PlaceholderResolutionException: <span class="bad-hl">Could not resolve placeholder 'shop.nam' in value "${shop.nam}"</span></code></pre></div>
+<p>App <strong>dừng ngay lúc khởi động</strong>: "không thay được placeholder <code>shop.nam</code>", vì không nguồn nào có key đó. Như vậy tốt hơn nhiều so với chạy tiếp với <code>null</code> rồi lỗi giữa chừng khi khách đang đặt hàng.</p>
+<p>Nếu key <em>được phép</em> thiếu, hãy cho nó một giá trị mặc định, viết sau dấu <code>:</code>:</p>
+<pre><code>@Value("${shop.nam<span class="hl">:Cửa hàng mặc định</span>}")</code></pre>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Cửa hàng mặc định!</code></pre></div>
+<p>Sửa lại thành <code>${shop.name}</code> sau khi thử.</p>
+
+<div class="callout"><strong>Trong công việc thật: không commit mật khẩu</strong>
+<p>File <code>application.properties</code> nằm trong repo, ai có quyền đọc code là thấy. Chỉ để ở đó giá trị cho dev, ví dụ mật khẩu database trên máy bạn. Mật khẩu thật của production thì đặt bằng biến môi trường hoặc một <em>secret manager</em> (công cụ chuyên lưu bí mật) trên server.</p></div>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Cấu hình = cặp <code>key=value</code>, để ngoài code. File mặc định: <code>src/main/resources/application.properties</code>.</li>
+  <li><code>@Value("${key}")</code> tiêm một giá trị. <code>${key:mặc_định}</code> cho phép thiếu key.</li>
+  <li>Ghi đè khi chạy: biến môi trường (<code>SHOP_NAME</code>) &lt; tham số dòng lệnh (<code>--shop.name=...</code>).</li>
+  <li>Thiếu key mà không có mặc định → app dừng lúc khởi động: <code>Could not resolve placeholder</code>.</li>
+</ol>
+</div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q7"></div>
+<script type="application/json" id="q7">[
+ {"q":"Vì sao không viết cứng địa chỉ database trong code?",
+  "options":["Java không cho chuỗi dài trong code","Mỗi nơi chạy cần giá trị khác, đổi phải build","Spring chỉ đọc được giá trị trong file","Code sẽ chạy chậm hơn khi có hằng số"],
+  "answer":1,"why":"Cấu hình ngoài code giúp cùng một bản build chạy ở mọi môi trường. Ngoài ra bí mật cũng không nằm trong repo."},
+ {"q":"Key <code>shop.name</code> ứng với biến môi trường nào?",
+  "options":["shop.name","SHOP-NAME","ShopName","SHOP_NAME"],
+  "answer":3,"why":"Viết hoa, đổi dấu chấm thành gạch dưới."},
+ {"q":"File ghi <code>Son Shop</code>, biến môi trường ghi <code>Env Shop</code>, dòng lệnh ghi <code>TestShop</code>. Kết quả?",
+  "options":["Son Shop","Env Shop","TestShop","Báo lỗi trùng key"],
+  "answer":2,"why":"Tham số dòng lệnh mạnh nhất trong 3 nguồn này. Đã chạy thử ở bước 3."},
+ {"q":"<code>@Value(\"${shop.nam}\")</code>, không nguồn nào có key <code>shop.nam</code>. Chuyện gì xảy ra?",
+  "options":["App dừng lúc khởi động vì thiếu key","App chạy, tiêm vào giá trị null","App chạy, tiêm vào chuỗi rỗng","App chạy, lỗi khi gọi placeOrder"],
+  "answer":0,"why":"<code>Could not resolve placeholder 'shop.nam'</code>. Spring báo lỗi sớm. Muốn cho phép thiếu thì viết <code>${shop.nam:mặc_định}</code>."},
+ {"q":"<em>(Ôn bài 5)</em> <code>OrderService</code> giữ <code>shopName</code> trong field. Có vi phạm quy tắc \"singleton nên stateless\" không?",
+  "options":["Có, vì mọi field đều nguy hiểm","Có, vì String không thread-safe","Không, vì nó final và không đổi","Không, vì @Value tự đồng bộ"],
+  "answer":2,"why":"Field được gán một lần lúc tạo bean rồi không đổi, giống một dependency. Thứ nguy hiểm là field <em>thay đổi theo từng người dùng</em>."}
+]</script>
+
+<h2>10 · Thử thách</h2>
+<div class="lab">
+<p>Thêm key <code>shop.max-items-per-order=5</code> vào <code>application.properties</code>. Cho <code>OrderService</code> nhận thêm <code>@Value("${shop.max-items-per-order}") int maxItems</code> (để ý: kiểu <code>int</code>, không phải <code>String</code>) và in ra "Tối đa N món mỗi đơn".</p>
+<p>Sau đó chạy với biến môi trường để đổi giá trị thành 10. <strong>Đoán trước:</strong> tên biến môi trường là gì? (Gợi ý: dấu gạch ngang <code>-</code> thì sao?)</p>
+<details><summary>Xem đáp án</summary>
+<p><code>SHOP_MAXITEMSPERORDER=10</code>. Theo quy tắc trong docs của Spring Boot, dấu chấm đổi thành <code>_</code>, còn dấu gạch ngang thì <strong>bỏ đi</strong>, rồi viết hoa tất cả.<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties.relaxed-binding.environment-variables">[docs]</a> (Chạy thử trên 3.5.16 thì <code>SHOP_MAX_ITEMS_PER_ORDER=10</code> cũng được, nhưng nên theo dạng trong docs.) Spring tự đổi chuỗi <code>"10"</code> thành số <code>int</code>. Đặt giá trị là <code>abc</code> thì app dừng lúc khởi động với <code>Caused by: java.lang.NumberFormatException: For input string: "abc"</code>.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Trên production, bạn sẽ đặt mật khẩu database ở đâu, vì sao?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/reference/features/external-config.html">Spring Boot Reference: Externalized Configuration</a>. Đọc phần mở đầu và danh sách thứ tự ưu tiên. Danh sách đó dài 15 mục, giờ bạn đã biết 4 mục quan trọng nhất.</p>
+<p>Tra nhanh: <a href="../reference/config.html">Cheat sheet cấu hình</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>application.yml</code> khác gì <code>.properties</code>?", "biến môi trường đặt ở đâu trên Windows?"</p>
+
+<div class="footer-nav"><a href="0006-vong-doi-bean.html">← Bài 6: Vòng đời bean</a><a href="0008-profile-va-configuration-properties.html">Bài 8: Profile và @ConfigurationProperties →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

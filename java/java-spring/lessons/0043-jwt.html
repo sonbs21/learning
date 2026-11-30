@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 43 · JWT</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Đăng nhập một lần, cầm token đi khắp nơi: JWT</h1>
+<p class="subtitle">Bài 43 · Thay việc gửi mật khẩu ở mọi request bằng một "vé" có chữ ký và hạn dùng</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0042-user-mat-khau-phan-quyen.html">bài 42</a> (chain, role, 401/403), <a href="0041-spring-security-mac-dinh.html">bài 41</a> (Base64)</span><span>Thư mục thực hành: <code>lab/l0043</code> (2 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 42:</strong> <code>khach</code> gọi <code>DELETE</code> nhận 403, còn người gửi sai mật khẩu nhận 401. Khác nhau ở đâu?
+<details><summary>Xem lại</summary><p>401: server không biết bạn là ai. 403: server biết bạn là <code>khach</code>, nhưng <code>khach</code> không có role ADMIN. <code>lab/l0043</code> là điểm cuối bài 42: chain với <code>permitAll</code>/<code>hasRole</code>, Basic, hai user <code>khach</code> và <code>quanly</code>.</p></details></div>
+
+<div class="analogy"><strong>Hình dung:</strong> Vào công viên giải trí, bạn trình CMND ở cổng <em>một lần</em>, nhận một vòng đeo tay ghi "người lớn, hết hạn 18h", có dấu chống giả. Từ đó mỗi trò chơi chỉ nhìn vòng tay, không ai hỏi CMND nữa. Nhân viên không cần gọi về cổng để hỏi "người này là ai": mọi thông tin đã in trên vòng, và con dấu chứng minh nó không bị sửa.</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Phát token JWT từ endpoint <code>POST /auth/token</code>, và gọi API bằng <code>Authorization: Bearer …</code>.</li>
+  <li>Tự giải mã một JWT và giải thích: nội dung <em>đọc được</em>, nhưng <em>không sửa được</em>.</li>
+  <li>Đọc các lỗi <code>invalid_token</code>, <code>insufficient_scope</code>, <code>Jwt expired</code>.</li>
+</ul>
+
+<h2>1 · Vấn đề của HTTP Basic</h2>
+<p>Ở bài 42, mọi request đều mang <code>tên:mật-khẩu</code>. Nghĩa là:</p>
+<ul>
+  <li>App di động hay trang web phải <strong>lưu mật khẩu thật</strong> của người dùng để gửi lại mỗi lần.</li>
+  <li>Mỗi request, server lại chạy BCrypt để kiểm tra mật khẩu. BCrypt được thiết kế để <em>chậm</em> (chống dò mật khẩu), nên việc này tốn CPU.</li>
+  <li>Lộ một request là lộ mật khẩu, cho tới khi người dùng tự đổi.</li>
+</ul>
+<p>Ý tưởng: chỉ gửi mật khẩu <strong>một lần</strong> để đổi lấy một token có hạn dùng. Các request sau gửi token.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>JWT</strong> (JSON Web Token): <em>"a compact, URL-safe means of representing claims to be transferred between two parties"</em>.<a class="cite" href="https://datatracker.ietf.org/doc/html/rfc7519#section-1">[RFC 7519]</a> Gồm 3 phần nối bằng dấu chấm: <code>header.payload.chữ-ký</code>. Payload là JSON chứa các <strong>claim</strong> (ai, quyền gì, hết hạn lúc nào); chữ ký do server tạo bằng khóa bí mật.</dd>
+  <dt>Sinh ra vì</dt><dd>Để server kiểm tra được "người này là ai, có quyền gì" chỉ bằng cách kiểm tra chữ ký, không cần tra mật khẩu, không cần lưu phiên đăng nhập. Nhiều server (hoặc nhiều service) cùng kiểm tra được một token.</dd>
+  <dt>Dùng khi</dt><dd>API cho app di động / SPA / service khác gọi, không dựa vào cookie phiên.</dd>
+  <dt>Không dùng khi</dt><dd>Web truyền thống render HTML trên server, đăng nhập bằng form: phiên (session) + cookie đơn giản hơn. Cũng không hợp khi cần thu hồi quyền <em>ngay lập tức</em>: token đã phát vẫn hợp lệ tới khi hết hạn.</dd>
+</dl>
+
+<h2>2 · Bước 1: dependency và khóa bí mật</h2>
+<p>Thêm vào <code>pom.xml</code>, cạnh <code>spring-boot-starter-security</code>:</p>
+<pre><code>&lt;dependency&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;<span class="hl">spring-boot-starter-oauth2-resource-server</span>&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+<p>"Resource server" là tên Spring Security đặt cho một API nhận token và kiểm tra nó.<a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html">[Spring Security: OAuth 2.0 Resource Server JWT]</a> Thêm vào <code>application.properties</code>:</p>
+<pre><code># Khóa bí mật để ký token (HS256 cần tối thiểu 32 byte). Thật: đặt qua biến môi trường.
+shop.jwt.secret=day-la-khoa-bi-mat-chi-de-hoc-tap-32-byte-tro-len
+shop.jwt.ttl-seconds=3600</code></pre>
+<div class="remember">Ai có khóa bí mật là ký được token cho <em>bất kỳ ai</em>, kể cả token ADMIN. Khóa thật không bao giờ nằm trong file commit lên git: dùng biến môi trường <code>SHOP_JWT_SECRET</code> (relaxed binding, bài 7).</div>
+
+<h2>3 · Bước 2: dạy Spring ký và đọc token</h2>
+<p>Trong <code>SecurityConfig</code>, sửa chain và thêm ba bean:</p>
+<pre><code>@Bean
+SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    http
+        .authorizeHttpRequests(auth -&gt; auth
+            .requestMatchers(HttpMethod.GET, "/products/**").permitAll()
+            .requestMatchers(HttpMethod.DELETE, "/products/**").<span class="hl">hasAuthority("SCOPE_ADMIN")</span>
+            .anyRequest().authenticated())
+        .httpBasic(Customizer.withDefaults())                        // chỉ để lấy token
+        <span class="hl">.oauth2ResourceServer(o -&gt; o.jwt(Customizer.withDefaults()))</span> // đọc "Authorization: Bearer …"
+        <span class="hl">.sessionManagement(s -&gt; s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))</span>
+        .csrf(csrf -&gt; csrf.disable());
+    return http.build();
+}
+
+@Bean
+SecretKey jwtKey(@Value("${shop.jwt.secret}") String secret) {
+    return new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+}
+
+@Bean
+JwtEncoder jwtEncoder(SecretKey key) {          // ký token
+    return new NimbusJwtEncoder(new ImmutableSecret&lt;&gt;(key));
+}
+
+@Bean
+JwtDecoder jwtDecoder(SecretKey key) {          // kiểm tra chữ ký + hạn dùng
+    return NimbusJwtDecoder.withSecretKey(key).build();
+}</code></pre>
+<p>Import mới: <code>javax.crypto.SecretKey</code>, <code>javax.crypto.spec.SecretKeySpec</code>, <code>java.nio.charset.StandardCharsets</code>, <code>com.nimbusds.jose.jwk.source.ImmutableSecret</code>, <code>…security.config.http.SessionCreationPolicy</code>, <code>org.springframework.beans.factory.annotation.Value</code>, và <code>JwtEncoder</code>, <code>JwtDecoder</code>, <code>NimbusJwtEncoder</code>, <code>NimbusJwtDecoder</code> từ <code>org.springframework.security.oauth2.jwt</code>. Ba điểm mới:</p>
+<ul>
+  <li><code>oauth2ResourceServer(...jwt...)</code>: thêm filter đọc header <code>Authorization: Bearer &lt;token&gt;</code> và dùng bean <code>JwtDecoder</code> để kiểm tra.</li>
+  <li><code>STATELESS</code>: server không lưu phiên. Mỗi request tự mang đủ thông tin (token).</li>
+  <li><code>hasAuthority("SCOPE_ADMIN")</code> thay cho <code>hasRole("ADMIN")</code>: quyền đọc từ claim <code>scope</code> của token sẽ có tiền tố <code>SCOPE_</code>.<a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html#oauth2resourceserver-jwt-authorization-extraction">[Spring Security: Extracting Authorities]</a></li>
+</ul>
+<p>Cuối cùng, endpoint phát token. Tạo <code>TokenController.java</code>:</p>
+<pre><code>@RestController
+public class TokenController {
+
+    private final JwtEncoder encoder;
+    private final long ttlSeconds;
+
+    public TokenController(JwtEncoder encoder, @Value("${shop.jwt.ttl-seconds}") long ttlSeconds) {
+        this.encoder = encoder;
+        this.ttlSeconds = ttlSeconds;
+    }
+
+    // Đăng nhập bằng Basic một lần, nhận về token
+    @PostMapping("/auth/token")
+    public Map&lt;String, String&gt; token(Authentication auth) {
+        String scope = auth.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .map(a -&gt; a.replace("ROLE_", ""))       // ROLE_ADMIN → ADMIN
+                .collect(Collectors.joining(" "));
+        Instant now = Instant.now();
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .issuer("shop")
+                .subject(auth.getName())
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(ttlSeconds))
+                .claim("scope", scope)
+                .build();
+        JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
+        String token = encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+        return Map.of("token", token);
+    }
+}</code></pre>
+<p>Import: <code>JwsHeader</code>, <code>JwtClaimsSet</code>, <code>JwtEncoder</code>, <code>JwtEncoderParameters</code> từ <code>org.springframework.security.oauth2.jwt</code>; <code>…oauth2.jose.jws.MacAlgorithm</code>; <code>…core.Authentication</code>, <code>…core.GrantedAuthority</code>. <code>Authentication auth</code>: Spring tiêm vào thông tin người vừa đăng nhập bằng Basic (tên, các role). Ta chép chúng vào token.</p>
+
+<h2>4 · Bước 3: lấy token và nhìn vào bên trong</h2>
+<pre><code>curl -s -u khach:khach123 -X POST localhost:8080/auth/token</code></pre>
+<div class="expect"><pre><code>{"token":"<span class="hl">eyJhbGciOiJIUzI1NiJ9</span>.<span class="hl">eyJpc3MiOiJzaG9wIiwic3ViIjoia2hhY2giLCJleHAiOjE3OTU3ODU3NzEsImlhdCI6MTc5NTc4MjE3MSwic2NvcGUiOiJVU0VSIn0</span>.<span class="hl">9v4_WCpK1D7YeFyYCDks1HwtSKSJ1KXe9neDSfyaGg0</span>"}</code></pre></div>
+<p>Ba phần, ngăn bởi dấu chấm. Token của bạn sẽ khác (thời gian khác). Lưu token vào biến, rồi giải mã. Các phần dùng Base64 dạng URL (<code>-</code>, <code>_</code> thay cho <code>+</code>, <code>/</code>, bỏ dấu <code>=</code> cuối), nên đổi ký tự lại trước khi <code>base64 -d</code>:</p>
+<pre><code>T=$(curl -s -u khach:khach123 -X POST localhost:8080/auth/token | jq -r .token)
+echo "$T" | cut -d. -f1 | tr '_-' '/+' | base64 -d 2&gt;/dev/null; echo
+echo "$T" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2&gt;/dev/null; echo</code></pre>
+<div class="expect"><pre><code>{"alg":"HS256"}
+{"iss":"shop","sub":"<span class="hl">khach</span>","exp":1795785771,"iat":1795782171,"scope":"<span class="hl">USER</span>"}</code></pre></div>
+<p><strong>Ai cũng đọc được payload</strong>, giống Base64 ở bài 41. Vậy đừng bao giờ đặt bí mật (mật khẩu, số thẻ) vào token. <code>exp</code> là thời điểm hết hạn (giây kể từ 1/1/1970): ở đây là 3600 giây sau <code>iat</code> (lúc phát).</p>
+
+<h2>5 · Bước 4: dùng token</h2>
+<pre><code>J='Content-Type: application/json'
+TQ=$(curl -s -u quanly:quanly123 -X POST localhost:8080/auth/token | jq -r .token)
+
+curl -s -w "  [%{http_code}]\n" -H "Authorization: Bearer $T" -H "$J" -d '{"name":"Mũ","price":90000}' localhost:8080/products
+curl -s -i -H "Authorization: Bearer $T" -X DELETE localhost:8080/products/1 | grep -i "^HTTP\|^www-auth"
+curl -s -o /dev/null -w "[%{http_code}]\n" -H "Authorization: Bearer $TQ" -X DELETE localhost:8080/products/1</code></pre>
+<div class="expect"><pre><code>{"id":3,"name":"Mũ","price":90000}  [<span class="hl">201</span>]
+HTTP/1.1 <span class="bad-hl">403</span>
+WWW-Authenticate: Bearer error="<span class="bad-hl">insufficient_scope</span>", error_description="The request requires higher privileges than provided by the access token.", ...
+[<span class="hl">204</span>]</code></pre></div>
+<p>Không còn mật khẩu trong các request này. Token của <code>khach</code> có <code>scope: USER</code>: tạo được, xóa thì 403 với lý do <code>insufficient_scope</code>. Token của <code>quanly</code> có <code>USER ADMIN</code>: xóa được.</p>
+
+<h2>6 · Bước 5: thử làm kẻ gian</h2>
+<p>Payload đọc được, vậy sao không sửa <code>"scope":"USER"</code> thành <code>"USER ADMIN"</code>? Đoạn Python này giữ nguyên header và chữ ký cũ, chỉ thay payload:</p>
+<pre><code>FAKE=$(python3 - "$T" &lt;&lt;'PY'
+import sys, base64, json
+h, p, s = sys.argv[1].split('.')
+d = json.loads(base64.urlsafe_b64decode(p + '=' * (-len(p) % 4)))
+d['scope'] = 'USER ADMIN'
+p2 = base64.urlsafe_b64encode(json.dumps(d, separators=(',', ':')).encode()).decode().rstrip('=')
+print(h + '.' + p2 + '.' + s)
+PY
+)
+curl -s -i -H "Authorization: Bearer $FAKE" -X DELETE localhost:8080/products/2 | grep -i "^HTTP\|^www-auth"</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 <span class="bad-hl">401</span>
+WWW-Authenticate: Bearer error="invalid_token", error_description="An error occurred while attempting to decode the Jwt: Signed JWT rejected: <span class="bad-hl">Invalid signature</span>", ...</code></pre></div>
+<p>Chữ ký được tính từ <em>header + payload + khóa bí mật</em>. Đổi một ký tự payload là chữ ký không còn khớp, và kẻ gian không có khóa để tính chữ ký mới. Đây là điểm cốt lõi: <strong>JWT không giấu nội dung; nó chống sửa nội dung.</strong></p>
+
+<h2>7 · Bước 6: token hết hạn (và 60 giây "du di")</h2>
+<p>Đổi <code>shop.jwt.ttl-seconds=2</code>, chạy lại, lấy token mới, rồi gửi POST ở giây 0, giây 5 và giây 65:</p>
+<div class="expect"><pre><code>t=0s   HTTP/1.1 201
+t=5s   HTTP/1.1 <span class="bad-hl">201</span>
+t=65s  HTTP/1.1 401
+       WWW-Authenticate: Bearer error="invalid_token", error_description="An error occurred while attempting to decode the Jwt: <span class="hl">Jwt expired at 2026-11-27T12:21:13Z</span>", ...</code></pre></div>
+<p>Token hạn 2 giây vẫn dùng được ở giây thứ 5! Không phải lỗi: <em>"By default, Resource Server configures a clock skew of 60 seconds."</em><a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html#oauth2resourceserver-jwt-validation-clockskew">[Spring Security: Clock Skew]</a> Đồng hồ các máy chủ không bao giờ khớp tuyệt đối, nên Spring du di 60 giây. Nhớ chỉnh lại <code>3600</code>.</p>
+
+<div class="remember"><strong>Cái giá của JWT:</strong> server không lưu gì, nên cũng không "thu hồi" được token theo cách đơn giản. Khóa tài khoản <code>khach</code> ngay lúc này thì token đã phát vẫn chạy tới khi hết hạn (cộng 60 giây). Vì thế token thường có hạn ngắn.</div>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>JWT = <code>header.payload.chữ-ký</code>; payload là Base64URL, ai cũng đọc được.</li>
+  <li>Chữ ký tính từ header + payload + khóa bí mật → sửa payload là 401 <code>Invalid signature</code>.</li>
+  <li><code>.oauth2ResourceServer(o -&gt; o.jwt(...))</code> + bean <code>JwtDecoder</code>: đọc <code>Authorization: Bearer</code>.</li>
+  <li>Claim <code>scope: "USER ADMIN"</code> → authority <code>SCOPE_USER</code>, <code>SCOPE_ADMIN</code>.</li>
+  <li>Thiếu quyền → 403 <code>insufficient_scope</code>; hết hạn → 401 <code>Jwt expired</code> (du di 60 giây).</li>
+</ol>
+</div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q43"></div>
+<script type="application/json" id="q43">[
+ {"q":"Ai đọc được payload <code>{\"sub\":\"khach\",\"scope\":\"USER\"}</code> của một JWT?",
+  "options":["Chỉ server có khóa bí mật","Bất kỳ ai cầm được token","Chỉ chính người dùng khach","Không ai, vì đã được mã hóa"],
+  "answer":1,"why":"Payload chỉ là Base64URL; <code>base64 -d</code> là đọc được. Khóa bí mật chỉ dùng để ký và kiểm tra chữ ký."},
+ {"q":"Sửa <code>scope</code> trong payload thành <code>USER ADMIN</code> rồi gửi DELETE. Kết quả?",
+  "options":["204, vì token ghi có ADMIN","403, vì khach không phải ADMIN","200, vì chỉ đọc payload thôi","401, vì chữ ký không còn khớp"],
+  "answer":3,"why":"Kết quả thật: <code>401 … Signed JWT rejected: Invalid signature</code>."},
+ {"q":"Token của <code>khach</code> (scope USER) gọi <code>DELETE</code> cần <code>SCOPE_ADMIN</code>. Mã nào?",
+  "options":["403, thiếu quyền ADMIN","401, token không hợp lệ","401, token đã hết hạn","404, không tìm thấy URL"],
+  "answer":0,"why":"Token hợp lệ (biết là khach) nhưng thiếu quyền → 403 <code>insufficient_scope</code>, như bài 42."},
+ {"q":"Token hạn 2 giây vẫn được chấp nhận ở giây thứ 5. Vì sao?",
+  "options":["Server cache token trong 10 giây","Token tự gia hạn mỗi lần dùng","Spring du di lệch đồng hồ 60 giây","curl gửi lại token phiên bản cũ"],
+  "answer":2,"why":"Resource Server mặc định cho phép clock skew 60 giây. Thực tế: giây 65 mới bị <code>Jwt expired</code>."},
+ {"q":"<em>(Ôn bài 42)</em> Vì sao tắt được CSRF cho API dùng Basic hoặc JWT?",
+  "options":["Vì JWT đã mã hóa toàn bộ request","Client tự gửi header, không dựa vào cookie","Vì POST không bao giờ bị tấn công","Vì CSRF chỉ áp dụng cho method GET"],
+  "answer":1,"why":"CSRF lợi dụng việc trình duyệt <em>tự</em> gửi cookie. Header <code>Authorization</code> thì trang lạ không khiến trình duyệt tự gửi được."}
+]</script>
+
+<h2>10 · Thử thách</h2>
+<div class="lab">
+<p>Thêm endpoint <code>GET /me</code> trả về <code>{"user": "...", "scope": "..."}</code> lấy từ token. Gợi ý: tham số <code>@AuthenticationPrincipal Jwt jwt</code>, rồi <code>jwt.getSubject()</code> và <code>jwt.getClaimAsString("scope")</code>. Gọi bằng token của <code>khach</code> và của <code>quanly</code>. Gọi thêm một lần bằng <code>-u khach:khach123</code> (Basic, không token): chuyện gì xảy ra, vì sao?</p>
+<p>Gửi output vào chat; tôi chưa chạy phần này. Câu hỏi phỏng vấn kèm theo: <em>"JWT được ký chứ không được mã hóa. Vậy cái gì bảo vệ token khỏi bị đánh cắp trên đường truyền?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html">Spring Security Reference: OAuth 2.0 Resource Server JWT</a>. Đọc phần đầu (luồng xử lý một Bearer token), mục "Trusting a Single Symmetric Key" (<code>withSecretKey</code>) và "Extracting Authorities". Muốn biết định nghĩa gốc: <a href="https://datatracker.ietf.org/doc/html/rfc7519">RFC 7519</a> mục 1 và 4.1 (các claim chuẩn).</p>
+<p>Tra nhanh: <a href="../reference/security.html">Cheat sheet Security</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "refresh token là gì?", "HS256 khác RS256 thế nào, khi nào cần cặp khóa công khai/bí mật?", "lưu token ở đâu trên trình duyệt thì an toàn?"</p>
+
+<div class="footer-nav"><a href="0042-user-mat-khau-phan-quyen.html">← Bài 42: User và phân quyền</a><a href="0044-test-voi-security.html">Bài 44: Test với Security →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

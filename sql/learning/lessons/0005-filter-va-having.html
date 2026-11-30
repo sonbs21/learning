@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 5 — Đếm có điều kiện: FILTER và HAVING</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 5 — Đếm có điều kiện: FILTER và HAVING</h1>
+<p class="subtitle">Một câu truy vấn cho cả báo cáo tỷ lệ huỷ đơn theo tháng — và vì sao tỷ lệ ra 0.</p>
+<div class="meta"><span>~20 phút</span><span>Phần 2 · SQL qua bài tập</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: vì sao không viết được <code>WHERE row_number() OVER (…) &lt;= 3</code>?
+<details><summary>Xem lại</summary><p>Window function chạy sau WHERE/GROUP BY/HAVING; phải bọc trong CTE rồi lọc ở ngoài. (<a href="0004-top-n-moi-nhom-window-function.html">Bài 4</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Đếm nhiều điều kiện khác nhau trong cùng một <code>GROUP BY</code> bằng <code>FILTER</code>.</li>
+<li>Lọc <em>nhóm</em> bằng <code>HAVING</code> (không phải WHERE).</li>
+<li>Tránh bẫy chia số nguyên làm tỷ lệ thành 0.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Cuối tháng, kế toán đếm phiếu bán hàng. Thay vì đếm chồng phiếu ba lần (tất cả, phiếu huỷ, phiếu đã giao), họ lật từng phiếu <em>một lần</em> và gạch vào ba cột cùng lúc. <code>FILTER</code> chính là "cột gạch riêng": mỗi hàm đếm chỉ gạch những phiếu thoả điều kiện của nó.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">FILTER</span>: mệnh đề gắn sau một hàm aggregate — <code>count(*) FILTER (WHERE …)</code> — để hàm đó chỉ nhận các dòng thoả điều kiện.<a class="cite" href="https://www.postgresql.org/docs/current/sql-expressions.html#SYNTAX-AGGREGATES">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>WHERE lọc dòng cho <em>mọi</em> cột cùng lúc. Muốn "tổng đơn" và "đơn huỷ" trên cùng một dòng kết quả, trước đây phải viết <code>sum(CASE WHEN … THEN 1 ELSE 0 END)</code> — dài và khó đọc ý định.</dd>
+<dt>Dùng khi</dt><dd>Báo cáo dạng bảng chéo: nhiều chỉ số với điều kiện khác nhau trên cùng một nhóm.</dd>
+<dt>Không dùng khi</dt><dd>Mọi chỉ số chung một điều kiện → đặt điều kiện ở WHERE (lọc sớm, ít dòng hơn).</dd>
+</dl>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">HAVING</span>: lọc các <em>nhóm</em> sau khi GROUP BY đã tính xong aggregate.<a class="cite" href="https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-GROUP">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>WHERE chạy trước GROUP BY, lúc đó chưa có <code>count(*)</code> nào để so sánh.</dd>
+<dt>Dùng khi</dt><dd>Điều kiện dựa trên aggregate: "tháng có tỷ lệ huỷ &gt; 15%", "khách có trên 20 đơn".</dd>
+<dt>Không dùng khi</dt><dd>Điều kiện trên từng dòng (<code>status</code>, <code>created_at</code>) → để ở WHERE.</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<p>Yêu cầu từ giám đốc vận hành: <em>"Mỗi tháng nửa đầu 2025: tổng đơn, số đơn huỷ, tỷ lệ huỷ (%). Và cho tôi danh sách các tháng có tỷ lệ huỷ trên 14,8%."</em></p>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql</code></pre>
+
+<h3>Bước 1 — Cách cũ: <code>CASE</code> bên trong aggregate</h3>
+<pre><code>SELECT date_trunc('month', created_at)::date AS thang,
+       sum(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS huy_case,
+       count(CASE WHEN status = 'cancelled' THEN 1 END)      AS huy_count_case
+FROM orders
+WHERE created_at &gt;= '2025-01-01' AND created_at &lt; '2025-03-01'
+GROUP BY 1 ORDER BY 1;</code></pre>
+<div class="expect">
+<pre class="out">   thang    | huy_case | huy_count_case
+------------+----------+----------------
+ 2025-01-01 |      841 |            841
+ 2025-02-01 |      758 |            758</pre>
+</div>
+<p><code>date_trunc('month', …)</code> cắt thời điểm về đầu tháng; <code>GROUP BY 1</code> nghĩa là nhóm theo cột thứ nhất của SELECT. Cách đếm thứ hai dựa vào <a href="0002-null-va-logic-ba-gia-tri.html">bài 2</a>: <code>CASE</code> không có <code>ELSE</code> trả về NULL, và <code>count(cột)</code> bỏ qua NULL. Chạy đúng, nhưng người đọc phải tự suy ra ý định. Bạn sẽ gặp kiểu này nhiều trong code cũ (và trong MySQL, vốn không có FILTER).</p>
+
+<h3>Bước 2 — Viết bằng <code>FILTER</code>, kèm tỷ lệ</h3>
+<p><strong>Đoán trước:</strong> tháng 1/2025 có 841/5743 đơn huỷ. Cột <code>ty_le_sai</code> ra bao nhiêu?</p>
+<pre><code>SELECT date_trunc('month', created_at)::date AS thang,
+       count(*)                                        AS tong,
+       count(*) FILTER (WHERE status = 'cancelled')    AS huy,
+       count(*) FILTER (WHERE status = 'cancelled') / count(*) AS ty_le_sai,
+       round(100.0 * count(*) FILTER (WHERE status = 'cancelled') / count(*), 2) AS ty_le
+FROM orders
+WHERE created_at &gt;= '2025-01-01' AND created_at &lt; '2025-07-01'
+GROUP BY 1 ORDER BY 1;</code></pre>
+<div class="expect">
+<pre class="out">   thang    | tong | huy | ty_le_sai | ty_le
+------------+------+-----+-----------+-------
+ 2025-01-01 | 5743 | 841 |         0 | 14.64
+ 2025-02-01 | 5127 | 758 |         0 | 14.78
+ 2025-03-01 | 5716 | 807 |         0 | 14.12
+ 2025-04-01 | 5552 | 770 |         0 | 13.87
+ 2025-05-01 | 5731 | 815 |         0 | 14.22
+ 2025-06-01 | 5511 | 833 |         0 | 15.12
+(6 rows)</pre>
+</div>
+<ul>
+<li><code>FILTER (WHERE status = 'cancelled')</code> — chỉ hàm <code>count</code> này nhìn thấy đơn huỷ; <code>count(*)</code> bên cạnh vẫn đếm tất cả.</li>
+<li><code>ty_le_sai</code> = <strong>0</strong> ở mọi tháng: <code>count(*)</code> trả về <code>bigint</code>, và phép chia hai số nguyên bỏ phần thập phân: 841 / 5743 = 0.<a class="cite" href="https://www.postgresql.org/docs/current/functions-math.html">[docs]</a></li>
+<li><code>100.0 * …</code> — hằng số <code>100.0</code> có kiểu <code>numeric</code>, kéo cả phép tính sang numeric, nên ra 14.64. <code>round(…, 2)</code> làm tròn 2 chữ số.</li>
+</ul>
+<p>Thu nhỏ để tự kiểm chứng:</p>
+<pre><code>SELECT 14439/100000 AS a, 14439/100000.0 AS b, 14439::numeric/100000 AS c;</code></pre>
+<div class="expect">
+<pre class="out"> a |           b            |           c
+---+------------------------+------------------------
+ 0 | 0.14439000000000000000 | 0.14439000000000000000</pre>
+</div>
+
+<h3>Bước 3 — Lọc tháng theo tỷ lệ: thử WHERE trước</h3>
+<p><strong>Đoán trước:</strong> đặt điều kiện aggregate vào WHERE thì sao?</p>
+<pre><code>SELECT date_trunc('month', created_at)::date AS thang, count(*) FROM orders
+WHERE created_at &gt;= '2025-01-01' AND count(*) &gt; 5000 GROUP BY 1;</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  aggregate functions are not allowed in WHERE
+LINE 2: WHERE created_at &gt;= '2025-01-01' AND count(*) &gt; 5000 GROUP B...
+                                             ^</pre>
+</div>
+<p>"Hàm aggregate không được phép trong WHERE." Cùng lý do với bài 4: thứ tự logic là FROM → <strong>WHERE</strong> → GROUP BY → <strong>HAVING</strong> → window → ORDER BY. Lúc WHERE chạy, chưa có nhóm nào để đếm.</p>
+
+<h3>Bước 4 — Dùng HAVING</h3>
+<pre><code>SELECT date_trunc('month', created_at)::date AS thang,
+       round(100.0 * count(*) FILTER (WHERE status = 'cancelled') / count(*), 2) AS ty_le
+FROM orders
+GROUP BY 1
+HAVING 100.0 * count(*) FILTER (WHERE status = 'cancelled') / count(*) &gt; 14.8
+ORDER BY 1;</code></pre>
+<div class="expect">
+<pre class="out">   thang    | ty_le
+------------+-------
+ 2024-09-01 | 14.90
+ 2024-10-01 | 15.41
+ 2025-06-01 | 15.12
+ 2025-11-01 | 14.81
+(4 rows)</pre>
+</div>
+<p>HAVING được xét sau khi mỗi tháng đã có <code>count</code>. Để ý: trong HAVING phải viết lại cả biểu thức — PostgreSQL không cho dùng alias của SELECT ở đây:</p>
+<pre><code>SELECT status, count(*) AS n FROM orders GROUP BY status HAVING n &gt; 20000;</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  column "n" does not exist</pre>
+</div>
+<p>Muốn khỏi lặp biểu thức, bọc trong CTE như bài 4 rồi <code>WHERE ty_le &gt; 14.8</code> ở ngoài.</p>
+<p>Tháng 11/2025 chỉ có dữ liệu đến ngày 22 (4084 đơn, so với khoảng 5700 ở các tháng khác). Một tháng chưa trọn dễ làm tỷ lệ dao động — khi làm báo cáo thật, hãy để ý điều này.</p>
+</div>
+
+<div class="remember">
+Nhiều chỉ số với điều kiện khác nhau trên cùng nhóm → <code>agg(…) FILTER (WHERE …)</code>. Lọc dòng → WHERE; lọc nhóm theo aggregate → HAVING. Tỷ lệ từ <code>count</code> → nhân với <code>100.0</code> hoặc ép <code>::numeric</code> trước khi chia, nếu không sẽ ra 0.
+</div>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l5"></div>
+<script type="application/json" id="q-l5">[
+{"q":"<code>SELECT count(*) FILTER (WHERE status='paid') / count(*) FROM orders;</code> ra bao nhiêu?","options":["0.28 vì 28473 chia 100000","28 vì kết quả tự nhân 100","0 vì chia hai số nguyên","Lỗi vì FILTER không chia được"],"answer":2,"why":"Hai <code>count</code> đều là bigint; chia nguyên bỏ phần thập phân → 0."},
+{"q":"Muốn danh sách khách có trên 20 đơn, điều kiện <code>count(*) &gt; 20</code> đặt ở đâu?","options":["Trong mệnh đề WHERE","Trong mệnh đề HAVING","Trong mệnh đề ON","Trong mệnh đề FILTER"],"answer":1,"why":"Điều kiện dựa trên aggregate lọc nhóm → HAVING. WHERE báo lỗi <code>aggregate functions are not allowed in WHERE</code>."},
+{"q":"<code>count(CASE WHEN status='cancelled' THEN 1 END)</code> đếm đúng số đơn huỷ vì sao?","options":["Vì CASE luôn trả về số 1 hoặc 0","Vì count tự hiểu điều kiện CASE","Vì PostgreSQL đổi nó thành FILTER","Vì CASE không ELSE trả về NULL"],"answer":3,"why":"Đơn không huỷ → CASE ra NULL → <code>count(cột)</code> bỏ qua. Kiến thức từ bài 2."},
+{"q":"(Ôn bài 4) Hai sản phẩm cùng bán 507 chiếc đứng đầu. <code>rank()</code> của sản phẩm kế tiếp là mấy?","options":["2","3","1","4"],"answer":1,"why":"<code>rank</code> cho 1, 1 rồi nhảy sang 3. <code>dense_rank</code> mới cho 2."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<p>Viết <strong>một</strong> câu truy vấn: mỗi thành phố, số khách, số khách được giới thiệu (<code>referred_by IS NOT NULL</code> — cần đã chạy <code>\i l0002.sql</code> ở bài 2), và tỷ lệ % được giới thiệu làm tròn 1 chữ số. Chỉ giữ thành phố có tỷ lệ trên 25%. Gửi câu SQL trong chat.</p>
+<details>
+<summary>Số liệu để đối chiếu (đã chạy thật)</summary>
+<pre class="out">    city     | so_khach | duoc_gt
+-------------+----------+---------
+ Cần Thơ     |     2058 |     517
+ Đà Nẵng     |     1950 |     481
+ Hải Phòng   |     2030 |     487
+ Hà Nội      |     1923 |     468
+ Hồ Chí Minh |     2039 |     547</pre>
+<p>Tự tính tỷ lệ từ bảng trên để biết thành phố nào phải còn lại.</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/sql-expressions.html#SYNTAX-AGGREGATES">PostgreSQL docs — Aggregate Expressions</a> (cú pháp <code>FILTER</code>) và <a href="https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-GROUP">GROUP BY và HAVING</a>.</p>
+<p class="ask">Còn thắc mắc gì về thứ tự WHERE → GROUP BY → HAVING, cứ hỏi mình trong chat.</p>
+
+<div class="footer-nav">
+<span><a href="0004-top-n-moi-nhom-window-function.html">← Bài 4</a></span>
+<span><a href="0006-tien-numeric-hay-float.html">Bài 6 →</a></span>
+</div>
+</body>
+</html>

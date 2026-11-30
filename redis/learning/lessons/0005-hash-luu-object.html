@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 5 · Hash: lưu một object</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Lưu một object: chuỗi JSON hay hash?</h1>
+<p class="subtitle">Bài 5 · Phần 2: kiểu dữ liệu · <code>HSET</code>, <code>HGET</code>, <code>HINCRBY</code> và lỗi <code>WRONGTYPE</code></p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: bài 1–3 (string, TTL, lost update)</span><span>Redis 8.12</span></div>
+
+<div class="callout"><strong>Ôn bài trước:</strong> Redis thực thi lệnh thế nào, và điều đó giúp gì cho <code>INCR</code>? Một lệnh chậm gây ra chuyện gì?
+<details><summary>Xem lại</summary><p>Từng lệnh một trên một luồng chính, nên mỗi lệnh là nguyên tử: <code>INCR</code> không bị chen ngang. Mặt trái: lệnh chậm chặn mọi client. Hôm nay bạn sẽ gặp lại cả hai ý này.</p></details></div>
+
+<p>Bốn bài trước, value luôn là một <strong>string</strong>. Nhưng dữ liệu thật thường là object: một user có tên, thành phố, điểm thưởng. Bài này trả lời câu hỏi bạn sẽ gặp ngay ngày đầu đi làm: <em>cất một object vào Redis thế nào?</em></p>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Thấy hai vấn đề của cách "nhét JSON vào string", trong đó có một vụ lost update.</li>
+  <li>Dùng hash: <code>HSET</code>, <code>HGET</code>, <code>HMGET</code>, <code>HGETALL</code>, <code>HINCRBY</code>, <code>HDEL</code>.</li>
+  <li>Đọc được lỗi <code>WRONGTYPE</code> và biết khi nào JSON string vẫn là lựa chọn đúng.</li>
+</ul>
+
+<h2>1 · Câu chuyện</h2>
+<div class="analogy">
+<p>Quầy lễ tân cần lưu hồ sơ khách: tên, thành phố, điểm thưởng. Có hai cách:</p>
+<ul>
+  <li><strong>Cách A:</strong> viết cả hồ sơ thành <em>một đoạn văn</em> trên một tờ giấy. Muốn sửa thành phố, phải chép lại cả đoạn văn.</li>
+  <li><strong>Cách B:</strong> dùng một <em>phiếu có nhiều ô</em>: ô Tên, ô Thành phố, ô Điểm. Muốn sửa ô nào thì tẩy đúng ô đó.</li>
+</ul>
+</div>
+<table>
+  <tr><th>Câu chuyện</th><th>Redis</th></tr>
+  <tr><td>Một đoạn văn trên giấy</td><td>String chứa JSON: <code>SET user:1 '{"name":"An",...}'</code></td></tr>
+  <tr><td>Phiếu nhiều ô</td><td><strong>Hash</strong>: một key, bên trong nhiều cặp <em>field → value</em></td></tr>
+  <tr><td>Tên ô (Tên, Thành phố)</td><td><strong>Field</strong></td></tr>
+</table>
+
+<h2>2 · Cách A: nhét JSON vào string</h2>
+<pre><code>SET user:1 '{"name":"An","city":"HN","points":10}'
+GET user:1</code></pre>
+<div class="expect"><pre><code>OK
+"{\"name\":\"An\",\"city\":\"HN\",\"points\":10}"</code></pre></div>
+<p>Bọc JSON trong dấu nháy đơn để <code>redis-cli</code> coi cả chuỗi là một value (dấu cách và nháy kép bên trong không bị tách). Các <code>\"</code> chỉ là cách <code>redis-cli</code> in dấu nháy kép bên trong chuỗi.</p>
+<p>Với Redis, đây chỉ là <em>một chuỗi byte</em>. Nó không biết bên trong có <code>city</code> hay <code>points</code>. Hệ quả:</p>
+<ol>
+  <li><strong>Muốn đọc một field, phải lấy cả object</strong> về app rồi parse JSON.</li>
+  <li><strong>Muốn sửa một field, phải đọc cả object, sửa trong app, ghi lại cả object.</strong> Đó chính là mẫu "đọc → sửa → ghi" của bài 3.</li>
+</ol>
+
+<h3>Lost update, phiên bản object</h3>
+<p>Hai request đến cùng lúc: request A đổi thành phố của An sang HCM, request B cộng 5 điểm. Cả hai cùng <code>GET</code> bản gốc trước, rồi mỗi bên <code>SET</code> lại <em>cả</em> object theo bản mình đọc. Mình chạy đúng thứ tự xen kẽ đó:</p>
+<pre><code># A và B cùng GET: {"name":"An","city":"HN","points":10}
+SET user:1 '{"name":"An","city":"HCM","points":10}'   # A ghi
+SET user:1 '{"name":"An","city":"HN","points":15}'    # B ghi (trên bản cũ)
+GET user:1</code></pre>
+<div class="expect"><pre><code>OK
+OK
+"{\"name\":\"An\",\"city\":\"HN\",\"points\":15}"</code></pre></div>
+<p><strong>Thành phố quay về HN.</strong> Thay đổi của A bị B ghi đè, dù hai người sửa hai field <em>khác nhau</em>. Không lỗi, không log. Lặng lẽ sai, đúng kiểu bài 3.</p>
+
+<h2>3 · Cách B: hash</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Hash</strong> là kiểu value chứa nhiều cặp field → value: <em>"record types structured as collections of field-value pairs"</em>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/hashes/">[Redis hashes]</a> Giống một <code>Map&lt;String,String&gt;</code> nằm sau một key.</dd>
+  <dt>Sinh ra vì</dt><dd>Để đọc và sửa <em>từng field</em> ngay trong Redis, không phải kéo cả object về app. Mỗi lệnh trên field là một lệnh, nên nguyên tử (bài 4).</dd>
+  <dt>Dùng khi</dt><dd>Object phẳng, ít field, hay sửa lẻ từng field: hồ sơ user, giỏ hàng (<code>sku → số lượng</code>), nhóm bộ đếm. Docs: <em>"to represent basic objects and to store groupings of counters"</em>; <em>"mainly useful for storing objects with a small number of fields"</em>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/compare-data-types/">[Compare data types]</a></dd>
+  <dt>Không dùng khi</dt><dd>Object lồng nhiều tầng (mảng, object con), hoặc lúc nào cũng đọc/ghi cả khối một lần (ví dụ cache nguyên một response API). Hash chỉ có một tầng; value của field luôn là string.</dd>
+</dl>
+
+<h3>Cất và đọc</h3>
+<pre><code>HSET user:2 name An city HN points 10</code></pre>
+<div class="expect"><pre><code>(integer) 3</code></pre></div>
+<p><code>HSET key field value [field value …]</code>. Kết quả là <em>số field được thêm mới</em>: 3.<a class="cite" href="https://redis.io/docs/latest/commands/hset/">[HSET]</a></p>
+<pre><code>HGET user:2 city
+HGET user:2 email
+HMGET user:2 name points nope</code></pre>
+<div class="expect"><pre><code>"HN"
+(nil)
+1) "An"
+2) "10"
+3) (nil)</code></pre></div>
+<p><code>HGET</code> lấy một field; field không có thì <code>(nil)</code>, như <code>GET</code>. <code>HMGET</code> lấy nhiều field một lần, đúng thứ tự bạn hỏi.</p>
+
+<h3>Sửa một field</h3>
+<p><strong>Đoán trước:</strong> <code>HSET</code> một field <em>đã có</em> (<code>city</code>) và một field <em>mới</em> (<code>email</code>) cùng lúc. Kết quả là số mấy?</p>
+<pre><code>HSET user:2 city HCM email an@x.vn
+HGETALL user:2</code></pre>
+<div class="expect"><pre><code>(integer) 1
+1) "name"
+2) "An"
+3) "city"
+4) "HCM"
+5) "points"
+6) "10"
+7) "email"
+8) "an@x.vn"</code></pre></div>
+<p><code>1</code>: chỉ đếm field <em>mới</em> (<code>email</code>); <code>city</code> được ghi đè nhưng không tính. <code>HGETALL</code> trả về xen kẽ field, value, field, value…<a class="cite" href="https://redis.io/docs/latest/commands/hgetall/">[HGETALL]</a></p>
+
+<h3>Bộ đếm trong hash: <code>HINCRBY</code></h3>
+<pre><code>HINCRBY user:2 points 5</code></pre>
+<div class="expect"><pre><code>(integer) 15</code></pre></div>
+<p>Giống <code>INCRBY</code> của bài 3 nhưng cho một field: nguyên tử, field chưa có thì coi là 0.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/hashes/">[Redis hashes]</a> Chạy lại tình huống của mục 2 bằng hash:</p>
+<pre><code>HSET user:2 city HCM          # A
+HINCRBY user:2 points 5       # B</code></pre>
+<p>Hai lệnh sửa hai field khác nhau, không ai đọc-rồi-ghi-đè cả object, nên không gì bị mất, dù hai request đến theo thứ tự nào.</p>
+
+<h3>Dọn dẹp field</h3>
+<pre><code>HEXISTS user:2 email
+HDEL user:2 email
+HLEN user:2</code></pre>
+<div class="expect"><pre><code>(integer) 1
+(integer) 1
+(integer) 3</code></pre></div>
+<p><strong>Đoán trước:</strong> xoá field cuối cùng của một hash thì key còn không?</p>
+<pre><code>HSET tmp a 1
+HDEL tmp a
+EXISTS tmp</code></pre>
+<div class="expect"><pre><code>(integer) 1
+(integer) 1
+(integer) 0</code></pre></div>
+<p>Hash rỗng tự biến mất: <code>HDEL</code> <em>"deletes the hash if no fields remain"</em>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/hashes/">[Redis hashes]</a> Ngược lại, <code>HSET</code> vào key chưa có thì tự tạo hash. Bạn không bao giờ phải "tạo hash rỗng" trước.</p>
+
+<h2>4 · Mỗi key có một kiểu: <code>TYPE</code> và <code>WRONGTYPE</code></h2>
+<pre><code>TYPE user:1
+TYPE user:2
+TYPE nokey</code></pre>
+<div class="expect"><pre><code>string
+hash
+none</code></pre></div>
+<p><code>TYPE</code> cho biết value của key là kiểu gì; key không có thì <code>none</code>.<a class="cite" href="https://redis.io/docs/latest/commands/type/">[TYPE]</a></p>
+<p><strong>Đoán trước:</strong> <code>GET</code> một hash, hoặc <code>HGET</code> một string, thì sao?</p>
+<pre><code>GET user:2
+HGET user:1 name
+INCR user:2</code></pre>
+<div class="expect"><pre><code>(error) WRONGTYPE Operation against a key holding the wrong kind of value
+(error) WRONGTYPE Operation against a key holding the wrong kind of value
+(error) WRONGTYPE Operation against a key holding the wrong kind of value</code></pre></div>
+<p>Dịch: "thao tác trên một key đang giữ value sai kiểu". Lệnh <code>H…</code> chỉ dùng cho hash; <code>GET</code>/<code>INCR</code> chỉ dùng cho string. Đi làm, lỗi này thường có nghĩa là <strong>hai phần code dùng chung một tên key cho hai mục đích</strong>, ví dụ một service lưu <code>user:1</code> bằng JSON string, service khác coi nó là hash. Gặp lỗi này, việc đầu tiên là <code>TYPE &lt;key&gt;</code>.</p>
+
+<h2>5 · Hash và TTL</h2>
+<p>TTL của bài 2 đặt trên <em>cả key</em>. Sửa field bằng <code>HSET</code> không xoá thời hạn đó (khác với <code>SET</code> trên string):</p>
+<pre><code>HSET cart:7 sku1 2 sku2 1
+EXPIRE cart:7 600
+HSET cart:7 sku3 4
+TTL cart:7</code></pre>
+<div class="expect"><pre><code>(integer) 2
+(integer) 1
+(integer) 1
+(integer) 600</code></pre></div>
+<p>Từ Redis 7.4, bạn còn đặt được thời hạn cho <em>từng field</em> bằng <code>HEXPIRE</code> và xem bằng <code>HTTL</code>:<a class="cite" href="https://redis.io/docs/latest/commands/hexpire/">[HEXPIRE]</a></p>
+<pre><code>HEXPIRE cart:7 60 FIELDS 1 sku1
+HTTL cart:7 FIELDS 2 sku1 sku2</code></pre>
+<div class="expect"><pre><code>1) (integer) 1
+1) (integer) 60
+2) (integer) -1</code></pre></div>
+<p><code>FIELDS 1 sku1</code> nghĩa là "1 field, tên là sku1". <code>sku1</code> còn 60 giây, <code>sku2</code> không có hạn riêng (<code>-1</code>, cùng ý nghĩa như <code>TTL</code>). Ví dụ dùng: món hàng "giữ chỗ 15 phút" trong giỏ. Docs nhấn mạnh trong các kiểu lưu document, <em>"only hashes support efficient field-level access and expiration"</em>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/compare-data-types/">[Compare data types]</a></p>
+
+<h2>6 · Chọn cách nào?</h2>
+<table>
+  <tr><th>Tình huống</th><th>Chọn</th><th>Vì sao</th></tr>
+  <tr><td>Hồ sơ user, hay sửa lẻ điểm, thành phố</td><td>Hash</td><td>Sửa từng field, nguyên tử, không lost update</td></tr>
+  <tr><td>Giỏ hàng: <code>sku → số lượng</code></td><td>Hash</td><td><code>HINCRBY</code> từng món, <code>HDEL</code> bỏ món, <code>HEXPIRE</code> giữ chỗ</td></tr>
+  <tr><td>Cache nguyên response API (JSON lồng nhau), luôn đọc/ghi cả khối</td><td>String JSON</td><td>Không bao giờ sửa lẻ; hash không lồng được</td></tr>
+  <tr><td>Object lồng sâu nhưng cần sửa lẻ field con</td><td>Kiểu JSON của Redis</td><td>Docs gợi ý cho <em>"complex, nested objects"</em>; sẽ học sau<a class="cite" href="https://redis.io/docs/latest/develop/data-types/compare-data-types/">[Compare]</a></td></tr>
+</table>
+<div class="callout"><strong>Nhớ bài 4:</strong> <code>HGETALL</code> là O(N) theo số field.<a class="cite" href="https://redis.io/docs/latest/commands/hgetall/">[HGETALL]</a> Với hash vài chục field thì vô hại; một hash bị nhồi hàng trăm nghìn field rồi <code>HGETALL</code> liên tục thì đó là một "lệnh chậm" chặn mọi client. Hash nên nhỏ.</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Lưu object vào Redis thì dùng string JSON hay hash?"</strong>
+<p><em>"Tuỳ cách truy cập. Nếu luôn đọc ghi cả object, hoặc object lồng nhau, thì string JSON đơn giản. Nếu object phẳng và hay sửa từng field, hash tốt hơn: đọc sửa từng field ngay trên Redis, HINCRBY nguyên tử, không phải đọc-sửa-ghi cả object nên tránh được lost update khi hai request sửa hai field khác nhau, và từ 7.4 còn đặt TTL được cho từng field. Hash nên giữ nhỏ vì HGETALL là O(N)."</em></p></div>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>JSON trong string = Redis không thấy bên trong → đọc/sửa một field phải kéo cả object → dễ lost update.</li>
+  <li><strong>Hash</strong> = một key, nhiều field → value. <code>HSET</code> trả số field <em>mới</em>; <code>HGET</code>/<code>HMGET</code>; <code>HGETALL</code> (O(N)); <code>HINCRBY</code> nguyên tử; <code>HDEL</code> field cuối thì key biến mất.</li>
+  <li>Mỗi key một kiểu: <code>TYPE</code>. Sai kiểu → <code>WRONGTYPE</code> (thường do trùng tên key).</li>
+  <li><code>HSET</code> giữ TTL của key. <code>HEXPIRE</code>/<code>HTTL</code> cho thời hạn từng field (Redis 7.4+).</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q5"></div>
+<script type="application/json" id="q5">[
+ {"q":"Hash <code>p:1</code> có field <code>name</code>. <code>HSET p:1 name X price 5</code> trả về gì?",
+  "options":["(integer) 2, đếm mọi field đã ghi","(integer) 1, chỉ đếm field mới thêm","(integer) 0, vì name đã có từ trước","OK, giống như lệnh SET của string"],
+  "answer":1,"why":"HSET trả về số field được <em>thêm mới</em>. <code>name</code> bị ghi đè, không tính."},
+ {"q":"Vì sao lưu user bằng JSON string dễ bị lost update khi hai request sửa hai field khác nhau?",
+  "options":["Vì JSON string không đặt được TTL","Vì Redis khoá string khi đang đọc","Mỗi bên đọc và ghi lại cả object","Vì string tối đa chỉ được 512 byte"],
+  "answer":2,"why":"Sửa một field = đọc cả object, sửa trong app, ghi lại cả object. Bên ghi sau đè luôn field mà bên kia vừa sửa."},
+ {"q":"<code>GET cart:7</code> báo <code>WRONGTYPE</code>. Việc đầu tiên nên làm?",
+  "options":["Chạy TYPE cart:7 để xem kiểu","Khởi động lại server Redis","Xoá key rồi tạo lại bằng SET","Tăng giới hạn bộ nhớ của Redis"],
+  "answer":0,"why":"WRONGTYPE = lệnh không hợp với kiểu value. <code>TYPE</code> cho biết key đang là gì (ở đây là hash), rồi dùng đúng lệnh hoặc tìm chỗ code dùng trùng tên key."},
+ {"q":"(Ôn bài 2) String <code>s</code> có TTL 300. <code>SET s new</code>. Hash <code>h</code> có TTL 300. <code>HSET h f new</code>. TTL sau đó?",
+  "options":["s còn 300, h thành -1","Cả hai đều thành -1 hết","Cả hai vẫn giữ khoảng 300","s thành -1, h còn khoảng 300"],
+  "answer":3,"why":"SET ghi đè toàn bộ value nên xoá thời hạn. HSET chỉ sửa field nên giữ thời hạn của key."}
+]</script>
+
+<h2>9 · Thử thách: giỏ hàng</h2>
+<div class="lab">
+<p>Thiết kế giỏ hàng của user 42 bằng hash <code>cart:42</code> (field = mã sản phẩm, value = số lượng). Viết lệnh cho từng việc, đoán kết quả, rồi chạy để chấm:</p>
+<ol>
+  <li>Thêm 2 cái <code>sku:ao</code> và 1 cái <code>sku:quan</code>.</li>
+  <li>Khách bấm "+" thêm 1 cái <code>sku:ao</code>.</li>
+  <li>Khách bỏ hẳn <code>sku:quan</code>.</li>
+  <li>Đếm có mấy <em>loại</em> sản phẩm trong giỏ.</li>
+  <li>Giỏ bỏ quên 7 ngày thì tự xoá.</li>
+</ol>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>HSET cart:42 sku:ao 2 sku:quan 1     → (integer) 2
+HINCRBY cart:42 sku:ao 1             → (integer) 3
+HDEL cart:42 sku:quan                → (integer) 1
+HLEN cart:42                         → (integer) 1
+EXPIRE cart:42 604800                → (integer) 1</code></pre>
+<p>Bước 2 dùng <code>HINCRBY</code>, không dùng <code>HGET</code> rồi <code>HSET</code>: khách bấm "+" hai lần thật nhanh (hai request song song) vẫn đúng. Bước 5: 7 × 24 × 3600 = 604800 giây. Muốn "7 ngày kể từ lần sửa cuối" thì gọi lại <code>EXPIRE</code> mỗi lần giỏ thay đổi.</p>
+</details>
+<p>Rồi trả lời trong chat với teacher (Claude): <em>"Khi nào bạn vẫn chọn JSON string thay vì hash? Cho một ví dụ từ dự án bạn từng làm hoặc tưởng tượng."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://redis.io/docs/latest/develop/data-types/compare-data-types/">Redis docs: Compare data types</a>, mục so sánh strings, hashes và JSON và cây quyết định chọn kiểu. Đọc kèm phần đầu của <a href="https://redis.io/docs/latest/develop/data-types/hashes/">Redis hashes</a> (bản dịch: <code>../docs/5 - Data types/5 - Redis hashes.md</code>).</p>
+<p>Tra nhanh: <a href="../reference/lenh-co-ban.html">Cheat sheet lệnh</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Có gì chưa rõ cứ hỏi teacher (Claude). Ví dụ: "Spring lưu object vào Redis mặc định theo kiểu nào?", "Hash có giới hạn số field không?".</p>
+
+<div class="footer-nav"><a href="0004-mot-luong-xu-ly-lenh.html">← Bài 4: Một luồng</a><a href="0006-list-hang-doi.html">Bài 6: List và hàng đợi →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

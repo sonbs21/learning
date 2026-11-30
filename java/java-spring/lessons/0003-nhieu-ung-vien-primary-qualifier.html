@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 3 · Nhiều ứng viên: @Primary, @Qualifier, List</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Có hai bean cùng kiểu, Spring chọn cái nào?</h1>
+<p class="subtitle">Bài 3 · <code>@Primary</code>, <code>@Qualifier</code> và nhận tất cả bằng <code>List</code></p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0002-container-va-component.html">bài 2</a></span><span>Thư mục thực hành: <code>lab/l0003</code></span></div>
+
+<div class="callout"><strong>Ôn bài 2:</strong> Bean là gì? Gặp lỗi <code>required a bean of type X that could not be found</code> thì kiểm tra 2 điều gì?
+<details><summary>Xem lại</summary><p>Bean là object do container tạo, lắp và giữ. Kiểm tra: (1) class cài đặt X có <code>@Component</code> chưa, (2) class đó có nằm trong package của <code>@SpringBootApplication</code> hoặc package con không.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Hiểu vì sao Spring báo lỗi khi có hai bean cùng khớp.</li>
+  <li>Dùng được 3 cách giải quyết: <code>@Primary</code>, <code>@Qualifier</code>, <code>List</code>.</li>
+  <li>Biết cách nào "thắng" khi dùng cùng lúc.</li>
+</ul>
+<p>Chuyện này rất hay gặp khi đi làm: một interface thường có nhiều cách cài đặt. Gửi tin qua email hoặc SMS, thanh toán qua Momo hoặc VNPay, lưu file lên S3 hoặc ổ đĩa…</p>
+
+<h2>1 · Câu chuyện: gọi taxi</h2>
+<div class="analogy">
+<p>Bạn gọi tổng đài: <em>"Cho tôi một chiếc taxi."</em> Bãi xe đang có <strong>hai</strong> chiếc. Tổng đài viên có thể:</p>
+<ul>
+  <li><strong>Đoán bừa</strong> một chiếc. Nhanh, nhưng bạn có thể nhận chiếc 7 chỗ trong khi chỉ đi một mình. Spring <strong>không bao giờ</strong> làm vậy.</li>
+  <li><strong>Hỏi lại</strong>: "Anh muốn chiếc nào?" Đó chính là lỗi bạn sắp thấy.</li>
+</ul>
+<p>Để khỏi bị hỏi lại, có 3 cách:</p>
+<ol>
+  <li>Hãng quy định trước: <em>"Không ai nói gì thì cứ điều xe 4 chỗ"</em>. Đây là <strong><code>@Primary</code></strong>.</li>
+  <li>Khách nói rõ: <em>"Tôi cần đúng chiếc số 29A-123"</em>. Đây là <strong><code>@Qualifier</code></strong>.</li>
+  <li>Khách là ban tổ chức sự kiện: <em>"Điều hết xe tới đây"</em>. Đây là <strong><code>List</code></strong>.</li>
+</ol>
+</div>
+
+<h2>2 · Xem code trong lab</h2>
+<p><code>lab/l0003</code> có <strong>hai</strong> bean cùng là <code>MessageSender</code>:</p>
+<pre><code>@Component
+public class EmailSender implements MessageSender { ... }   // in "[EMAIL] tới ..."
+
+@Component
+public class SmsSender implements MessageSender { ... }     // in "[SMS] tới ..."</code></pre>
+<p><code>OrderService</code> vẫn như bài 2, cần <em>một</em> <code>MessageSender</code>. Ngoài ra còn có <code>NotificationService</code> (để dành cho mục 6). <code>main</code> gọi <code>placeOrder</code> rồi gọi <code>broadcast</code>.</p>
+
+<h2>3 · Bước 1: thấy lỗi</h2>
+<pre><code>cd lab/l0003
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>APPLICATION FAILED TO START
+
+Description:
+
+<span class="bad-hl">Parameter 0 of constructor in dev.lab.OrderService required a single bean, but 2 were found:</span>
+	- emailSender: defined in file [.../EmailSender.class]
+	- smsSender: defined in file [.../SmsSender.class]
+
+This may be due to missing parameter name information
+
+Action:
+
+Consider marking one of the beans as @Primary, updating the consumer to accept multiple beans, or using @Qualifier to identify the bean that should be consumed</code></pre></div>
+<p>Dịch:</p>
+<ul>
+  <li><code>required a single bean, but 2 were found</code>: "cần <strong>một</strong> bean, nhưng tìm thấy <strong>hai</strong>". Đây là tổng đài viên hỏi lại.</li>
+  <li>Hai dòng có dấu <code>-</code> liệt kê hai ứng viên kèm <strong>tên bean</strong>: <code>emailSender</code>, <code>smsSender</code>.</li>
+  <li>Phần <code>Action</code> gợi ý đúng 3 cách của câu chuyện taxi: <code>@Primary</code>, "nhận nhiều bean" (<code>List</code>), <code>@Qualifier</code>.</li>
+  <li>Dòng <code>missing parameter name information</code> và mấy dòng nói về cờ <code>-parameters</code> là lời nhắc chung chung của Spring, không phải nguyên nhân ở đây. Bỏ qua.</li>
+</ul>
+
+<div class="remember"><strong>Tên bean</strong> mặc định = tên class, đổi chữ cái đầu thành chữ thường: <code>EmailSender</code> → <code>emailSender</code>, <code>SmsSender</code> → <code>smsSender</code>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/classpath-scanning.html#beans-scanning-name-generator">[Spring docs: Naming Autodetected Components]</a> Lát nữa <code>@Qualifier</code> sẽ dùng chính tên này.</div>
+
+<h2>4 · Bước 2: <code>@Primary</code>, lựa chọn mặc định</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Annotation đặt trên <strong>một</strong> bean, nghĩa là: "khi có nhiều ứng viên và không ai nói gì thêm, hãy chọn tôi".<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired-primary.html">[Spring docs: @Primary]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Thường có một cài đặt "chính" mà hầu hết mọi nơi dùng. Bắt từng chỗ ghi rõ tên bean thì dài và dễ quên.</dd>
+  <dt>Dùng khi</dt><dd>Có một lựa chọn mặc định rõ ràng cho cả app (ví dụ: email là kênh chính).</dd>
+  <dt>Không dùng khi</dt><dd>Gắn <code>@Primary</code> cho hai bean cùng kiểu: Spring lại không biết chọn cái nào (thử ở mục 10). Hoặc khi mỗi chỗ cần một bean khác nhau: dùng <code>@Qualifier</code>.</dd>
+</dl>
+<p>Mở <code>EmailSender.java</code>, thêm <code>@Primary</code> phía trên <code>@Component</code>, và thêm dòng import:</p>
+<pre><code>import org.springframework.context.annotation.Primary;
+import org.springframework.stereotype.Component;
+
+<span class="hl">@Primary</span>
+@Component
+public class EmailSender implements MessageSender {</code></pre>
+<p><strong>Đoán trước:</strong> đơn hàng sẽ gửi qua email hay SMS? Rồi chạy:</p>
+<div class="expect"><pre><code>Đã tạo đơn hàng cho an@example.com
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!
+Gửi khuyến mãi qua 2 kênh:
+  [EMAIL] tới an@example.com: Giảm 50% hôm nay!
+  [SMS] tới an@example.com: Giảm 50% hôm nay!</code></pre></div>
+<p>Hai dòng đầu: <code>OrderService</code> nhận <code>EmailSender</code>, vì đó là lựa chọn mặc định. Ba dòng sau là của <code>NotificationService</code>, sẽ giải thích ở mục 6.</p>
+
+<h2>5 · Bước 3: <code>@Qualifier</code>, chỉ định đích danh</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Annotation đặt ở <strong>chỗ nhận</strong> (tham số constructor), nghĩa là: "chỗ này tôi cần đúng bean có tên này".<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired-qualifiers.html">[Spring docs: @Qualifier]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Có lúc một chỗ cụ thể cần bean khác với mặc định. Ví dụ: cả app gửi email, riêng xác nhận đơn hàng phải gửi SMS.</dd>
+  <dt>Dùng khi</dt><dd>Một chỗ nhận cần một bean cụ thể, khác với lựa chọn mặc định.</dd>
+  <dt>Không dùng khi</dt><dd>Mọi chỗ đều cần cùng một bean: đặt <code>@Primary</code> một lần thì gọn hơn là rải <code>@Qualifier</code> khắp nơi. Ngoài ra tên bean chỉ là một chuỗi, gõ sai thì chỉ biết lúc chạy (xem bước 4).</dd>
+</dl>
+<p>Giữ nguyên <code>@Primary</code> trên <code>EmailSender</code>. Mở <code>OrderService.java</code>, sửa constructor và thêm import:</p>
+<pre><code>import org.springframework.beans.factory.annotation.Qualifier;
+...
+public OrderService(<span class="hl">@Qualifier("smsSender")</span> MessageSender sender) {</code></pre>
+<p><strong>Đoán trước:</strong> giờ có cả <code>@Primary</code> (email) lẫn <code>@Qualifier</code> (SMS). Bên nào thắng?</p>
+<div class="expect"><pre><code>Đã tạo đơn hàng cho an@example.com
+  <span class="hl">[SMS]</span> tới an@example.com: Cảm ơn bạn đã đặt hàng!
+Gửi khuyến mãi qua 2 kênh:
+  [EMAIL] tới an@example.com: Giảm 50% hôm nay!
+  [SMS] tới an@example.com: Giảm 50% hôm nay!</code></pre></div>
+<div class="remember"><code>@Primary</code> là <strong>quy định chung</strong> của hãng taxi. <code>@Qualifier</code> là <strong>yêu cầu cụ thể</strong> của khách. Yêu cầu cụ thể luôn thắng quy định chung.</div>
+
+<h3>Bước 4: gõ sai tên</h3>
+<p>Đổi thành <code>@Qualifier("smsSendr")</code> (thiếu chữ <code>e</code>). <strong>Đoán trước:</strong> Spring có lặng lẽ quay về dùng bean <code>@Primary</code> không?</p>
+<div class="expect"><pre><code>Description:
+
+Parameter 0 of constructor in dev.lab.OrderService required a bean of type 'dev.lab.MessageSender' <span class="bad-hl">that could not be found.</span>
+
+The injection point has the following annotations:
+	- @org.springframework.beans.factory.annotation.Qualifier("smsSendr")
+
+The following candidates were found but could not be injected:
+	- User-defined bean
+	- User-defined bean</code></pre></div>
+<p><strong>Không.</strong> Bạn đã nói đích danh một tên, nên tên đó phải tồn tại. Spring còn chỉ rõ chỗ nhận có annotation <code>@Qualifier("smsSendr")</code>, và có 2 ứng viên nhưng không cái nào khớp tên. Sửa lại thành <code>"smsSender"</code>.</p>
+
+<h2>6 · Cách 3: nhận tất cả bằng <code>List</code></h2>
+<p>Mở <code>NotificationService.java</code>:</p>
+<pre><code>@Component
+public class NotificationService {
+    private final <span class="hl">List&lt;MessageSender&gt;</span> senders;   // xin TẤT CẢ bean kiểu MessageSender
+
+    public NotificationService(List&lt;MessageSender&gt; senders) {
+        this.senders = senders;
+    }
+
+    public void broadcast(String to, String message) {
+        System.out.println("Gửi khuyến mãi qua " + senders.size() + " kênh:");
+        for (MessageSender sender : senders) {
+            sender.send(to, message);
+        }
+    }
+}</code></pre>
+<p>Khi constructor cần một <code>List&lt;MessageSender&gt;</code>, Spring hiểu là "đưa tôi <em>tất cả</em> bean kiểu này". Không có gì phải chọn, nên cũng không có lỗi. Từ đầu bài, dòng <code>Gửi khuyến mãi qua 2 kênh</code> đã chạy được nhờ cách này.</p>
+<p>Ứng dụng thật: thêm kênh Zalo chỉ cần viết thêm một class <code>ZaloSender</code> có <code>@Component</code>. <code>NotificationService</code> tự nhận được 3 kênh mà không phải sửa dòng nào.</p>
+
+<h2>7 · Chọn cách nào?</h2>
+<table>
+  <tr><th>Tình huống</th><th>Dùng</th><th>Đặt ở đâu</th></tr>
+  <tr><td>Có một lựa chọn chính cho cả app</td><td><code>@Primary</code></td><td>Trên class của bean được chọn</td></tr>
+  <tr><td>Một chỗ cụ thể cần bean khác mặc định</td><td><code>@Qualifier("tên")</code></td><td>Trên tham số của chỗ nhận</td></tr>
+  <tr><td>Cần dùng tất cả cài đặt</td><td><code>List&lt;Kiểu&gt;</code></td><td>Kiểu của tham số</td></tr>
+</table>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Có hai bean cùng khớp mà chỗ nhận cần một → Spring không đoán, nó báo <code>required a single bean, but 2 were found</code>.</li>
+  <li>Tên bean mặc định = tên class, chữ đầu viết thường.</li>
+  <li><code>@Primary</code> = mặc định chung. <code>@Qualifier</code> = chỉ định cụ thể và <strong>thắng</strong> <code>@Primary</code>. Gõ sai tên → lỗi, không quay về mặc định.</li>
+  <li><code>List&lt;Kiểu&gt;</code> = nhận tất cả.</li>
+</ol>
+</div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q3"></div>
+<script type="application/json" id="q3">[
+ {"q":"Có <code>EmailSender</code> và <code>SmsSender</code>, cả hai đều có <code>@Component</code>, không có <code>@Primary</code>. Chạy app thì sao?",
+  "options":["Spring chọn bean được quét thấy trước","Spring tiêm cả hai vào cùng một chỗ","Spring dừng lại, báo cần một nhưng có hai","Spring chọn bean có tên ngắn hơn trong hai"],
+  "answer":2,"why":"Spring không đoán bừa. Nó dừng lúc khởi động với lỗi <code>required a single bean, but 2 were found</code>."},
+ {"q":"Có <code>@Primary</code> trên <code>EmailSender</code>, và <code>@Qualifier(\"smsSender\")</code> ở constructor. Bean nào được tiêm?",
+  "options":["EmailSender, vì Primary luôn thắng","SmsSender, vì Qualifier cụ thể hơn","Cả hai, theo thứ tự quét thấy","Không bean nào, app báo lỗi"],
+  "answer":1,"why":"<code>@Qualifier</code> là yêu cầu cụ thể tại một chỗ, nên nó thắng quy định chung <code>@Primary</code>."},
+ {"q":"Tên bean mặc định của class <code>SmsSender</code> là gì?",
+  "options":["SmsSender","sms_sender","SMSSENDER","smsSender"],
+  "answer":3,"why":"Tên class, đổi chữ cái đầu thành chữ thường: <code>smsSender</code>."},
+ {"q":"Muốn thêm kênh Zalo mà <code>NotificationService</code> (nhận <code>List</code>) tự gửi qua cả Zalo. Cần làm gì?",
+  "options":["Sửa NotificationService để thêm ZaloSender","Thêm @Primary cho class ZaloSender","Thêm class ZaloSender có @Component","Gắn @Qualifier(\"zaloSender\") vào List"],
+  "answer":2,"why":"<code>List&lt;MessageSender&gt;</code> nhận <em>mọi</em> bean kiểu đó. Thêm một bean mới là nó tự có mặt trong danh sách."},
+ {"q":"<em>(Ôn bài 2)</em> Spring tạo các bean vào lúc nào?",
+  "options":["Lúc khởi động, trong SpringApplication.run","Lúc gọi getBean lần đầu tiên","Lúc Maven biên dịch project","Lúc gọi method của bean đó"],
+  "answer":0,"why":"Bean (singleton, loại mặc định) được tạo ngay lúc khởi động container. Bài 5 sẽ học ngoại lệ."}
+]</script>
+
+<h2>10 · Thử thách</h2>
+<div class="lab">
+<p>Hãy gây lỗi bằng cách gắn <code>@Primary</code> cho <strong>cả</strong> <code>EmailSender</code> lẫn <code>SmsSender</code>, và bỏ <code>@Qualifier</code> trong <code>OrderService</code>. <strong>Đoán trước</strong> lỗi, rồi chạy và tìm dòng có chữ <code>Exception</code>.</p>
+<details><summary>Xem đáp án</summary>
+<pre><code>NoUniqueBeanDefinitionException: No qualifying bean of type 'dev.lab.MessageSender' available:
+more than one 'primary' bean found among candidates: [emailSender, smsSender]</code></pre>
+<p>"Có nhiều hơn một bean primary trong các ứng viên." Hai bean cùng đòi làm mặc định thì cũng như không có mặc định. <code>NoUnique...</code> nghĩa là "không duy nhất".</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Khi nào dùng <code>@Primary</code>, khi nào dùng <code>@Qualifier</code>?"</em> (2–3 câu, không nhìn lại bài).</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired-qualifiers.html">Spring Framework Reference: Fine-tuning Annotation-based Autowiring with Qualifiers</a>. Đọc tới hết ví dụ đầu tiên.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC, DI &amp; Bean</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "tự đặt tên bean được không?", "có cách nào bắt lỗi gõ sai tên sớm hơn không?"</p>
+
+<div class="footer-nav"><a href="0002-container-va-component.html">← Bài 2: Container và @Component</a><a href="0004-configuration-va-bean.html">Bài 4: @Configuration và @Bean →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

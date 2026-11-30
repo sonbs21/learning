@@ -9,12 +9,12 @@
 <body>
 
 <h1>Lộ trình Java Core</h1>
-<p class="subtitle">Thứ tự học 26 bài đã có, và những gì còn phải học để hoàn thành mục tiêu</p>
+<p class="subtitle">Thứ tự học 43 bài đã có, và những gì còn phải học để hoàn thành mục tiêu</p>
 <div class="meta"><span>Cập nhật: 2026-11-20</span><span><a href="glossary.html">Glossary</a></span></div>
 
-<div class="callout"><p><strong>Cách dùng:</strong> học theo đúng số thứ tự bài (1 → 23); thứ tự đã được sắp sao cho mọi bài "Cần biết"/"Ôn" đều nằm trước. Mỗi bài mở đầu bằng phần "Ôn" về bài cũ, nên đừng nhảy cóc. Sau mỗi <em>phần</em>, hãy làm lại quiz của các bài trong phần đó mà không xem lại bài (đây là cách nhớ lâu nhất), rồi gửi kết quả cho agent.</p></div>
+<div class="callout"><p><strong>Cách dùng:</strong> học theo đúng số thứ tự bài (1 → 37); thứ tự đã được sắp sao cho mọi bài "Cần biết"/"Ôn" đều nằm trước. Mỗi bài mở đầu bằng phần "Ôn" về bài cũ, nên đừng nhảy cóc. Sau mỗi <em>phần</em>, hãy làm lại quiz của các bài trong phần đó mà không xem lại bài (đây là cách nhớ lâu nhất), rồi gửi kết quả cho agent.</p></div>
 
-<h2>Phần A · Đã có (26 bài)</h2>
+<h2>Phần A · Đã có (43 bài)</h2>
 <table>
 <tr><th>Phần</th><th>Bài</th><th>Học được kỹ năng gì</th></tr>
 <tr><td rowspan="2"><strong>1. Java chạy thế nào</strong></td><td><a href="../lessons/0001-tu-source-den-bytecode.html">1 · Từ source đến bytecode</a></td><td>Đọc bytecode bằng <code>javap</code></td></tr>
@@ -43,7 +43,25 @@
 <tr><td><a href="../lessons/0024-inner-vs-static-nested.html">24 · Inner class vs static nested</a></td><td>Thấy <code>this$0</code> bằng javap; sửa rò rỉ bộ nhớ do inner class/listener</td></tr>
 <tr><td><a href="../lessons/0025-comparator-treemap-cme.html">25 · Comparator, TreeMap, LinkedHashMap, CME</a></td><td>Comparator nhiều tiêu chí; chọn đúng Map theo thứ tự; xoá phần tử khi duyệt đúng cách</td></tr>
 <tr><td><a href="../lessons/0026-java-hien-dai.html">26 · Java hiện đại: record, enum, sealed, switch</a></td><td>Viết record (có defensive copy); EnumMap, enum singleton; sealed + switch không default để compiler bắt thiếu case</td></tr>
+<tr><td rowspan="2"><strong>9. OOP tổng hợp</strong></td><td><a href="../lessons/0027-oop-va-dong-goi.html">27 · OOP là gì, và Đóng gói</a></td><td>Kể được 4 trụ cột OOP và bài học từng cái; viết class giữ được luật (method nghiệp vụ thay setter, không lộ tham chiếu)</td></tr>
+<tr><td><a href="../lessons/0028-ke-thua-vs-composition.html">28 · Kế thừa vs composition</a></td><td>Giải thích fragile base class (HashSet đếm 6, ArrayList đếm 1); chuyển extends sang composition + chuyển tiếp; biết khi nào kế thừa đúng (LSP, AbstractList)</td></tr>
+<tr><td rowspan="8"><strong>10. Debug production</strong></td><td><a href="../lessons/0029-classloader.html">29 · ClassLoader và parent delegation</a></td><td>Kể 3 loader, đoán ai nạp class; đọc ClassNotFoundException / 2 kiểu NoClassDefFoundError; giải thích "X cannot be cast to X"</td></tr>
+<tr><td><a href="../lessons/0030-threadlocal.html">30 · ThreadLocal và rò rỉ trong thread pool</a></td><td>Giải thích ThreadLocal cất trong Thread.threadLocals; tái hiện lọt dữ liệu giữa request và giữ bộ nhớ (85 MB vs 1 MB); viết set → try → finally remove()</td></tr>
+<tr><td><a href="../lessons/0031-completablefuture.html">31 · CompletableFuture</a></td><td>Gọi song song 900 → 300 ms (supplyAsync, thenCombine); exceptionally, completeOnTimeout; luôn truyền executor (common pool 1204 ms vs virtual 308 ms)</td></tr>
+<tr><td><a href="../lessons/0032-semaphore-latch-lock.html">32 · Semaphore, CountDownLatch, ReentrantLock</a></td><td>Giới hạn 3 lời gọi cùng lúc (17 lỗi 429 → 0); chờ N việc khởi động bằng latch; thoát deadlock bằng tryLock; chọn đúng công cụ</td></tr>
+<tr><td><a href="../lessons/0033-outofmemoryerror.html">33 · OutOfMemoryError: đọc lỗi và tìm thủ phạm</a></td><td>Đọc chữ sau dấu hai chấm (heap / Metaspace / direct / native thread); chụp class histogram hai lần để chỉ ra cache rò rỉ; bật HeapDumpOnOutOfMemoryError + ExitOnOutOfMemoryError</td></tr>
+<tr><td><a href="../lessons/0034-weak-soft-reference.html">34 · Weak và Soft reference</a></td><td>Phân biệt strong/soft/weak; WeakHashMap gắn thông tin không rò (và bẫy value trỏ key); vì sao cache nên giới hạn kích thước thay vì SoftReference</td></tr>
+<tr><td><a href="../lessons/0035-java-flight-recorder.html">35 · Java Flight Recorder</a></td><td>Ghi JFR lúc khởi động hoặc bằng jcmd JFR.start; jfr view hot-methods (moTaDon 73%, không phải regex) và contention-by-site; sửa theo số đo 1111 → 335 ms</td></tr>
+<tr><td><a href="../lessons/0036-g1-vs-zgc.html">36 · Chọn GC: G1 hay ZGC?</a></td><td>Đánh đổi throughput vs latency; đo request chậm nhất (Parallel 369, G1 ~120, ZGC 3 ms); nhận ra heap chật (Pause Full, Allocation Stall); bẫy container 1 CPU → Serial, heap 25% RAM</td></tr>
+<tr><td rowspan="4"><strong>11. Nên biết</strong></td><td><a href="../lessons/0037-java-time.html">37 · java.time: Instant, LocalDateTime và múi giờ</a></td><td>Chọn đúng kiểu thời gian; sửa lỗi "đơn 00:30 bị tính vào hôm qua" trên server UTC; Period vs Duration qua ngày đổi giờ</td></tr>
+<tr><td><a href="../lessons/0038-io-utf8-file-lon.html">38 · I/O: UTF-8 và đọc file lớn</a></td><td>Byte vs ký tự, mojibake "Nguyá»…n"; API dùng charset mặc định của máy vs <code>Files.*</code> luôn UTF-8; đọc file 103 MB với heap 16 MB; buffer nhanh ~19 lần</td></tr>
+<tr><td><a href="../lessons/0039-serialization.html">39 · Serialization và rủi ro bảo mật</a></td><td>Deserialize không gọi constructor (số dư -100); readObject chạy code trước khi ép kiểu (gadget chain); ObjectInputFilter allowlist + kiểm tra sau khi đọc; record; ưu tiên JSON</td></tr>
+<tr><td><a href="../lessons/0040-jpms-module.html">40 · JPMS: module trong Java</a></td><td>Đọc module-info (requires, exports, opens); public chưa đủ nếu không exports; lỗi "does not opens java.lang to unnamed module" khi nâng JDK 17 và --add-opens; opens ... to cho framework</td></tr>
+<tr><td><strong>12. Tổng kết</strong></td><td><a href="../lessons/0041-on-tap-tong-hop.html">41 · Ôn tập tổng hợp</a></td><td>14 câu xen kẽ, 8 tình huống trực production, 4 lỗi trong một file (CaTruc), 3 câu giải thích bằng lời; gửi kết quả cho agent</td></tr>
+<tr><td rowspan="2"><strong>13. Mở rộng</strong></td><td><a href="../lessons/0042-virtual-thread-pinning.html">42 · Virtual thread: carrier và pinning</a></td><td>Mount/unmount trên carrier; synchronized + chờ I/O ghim carrier trên JDK 21 (3814 vs 104 ms); jdk.tracePinnedThreads; CPU-bound không nhanh hơn; Semaphore thay vì pool</td></tr>
+<tr><td><a href="../lessons/0043-annotation-nang-cao.html">43 · Annotation nâng cao</a></td><td>Retention mặc định CLASS (RuntimeInvisibleAnnotations); meta-annotation như @Service → @Component; @Inherited không áp dụng cho interface; tự viết component scan, bẫy @Documented đệ quy</td></tr>
 </table>
+<p><em>Vì sao OOP nằm cuối?</em> Ba trụ cột đã được học rải rác (kế thừa: bài 6, đa hình: bài 7, trừu tượng: bài 20). Bài 27 gom lại và dạy trụ cột còn thiếu là đóng gói; có thể học ngay sau bài 20 nếu muốn. Bài 28 nối tiếp với kế thừa vs composition.</p>
 <p><em>Vì sao bài <code>final</code> nằm trong phần Đa luồng?</em> Nửa sau của bài đó nói về <code>final</code> trong đa luồng (JLS §17.5), nên cần học xong bài 14–17 trước. <em>Vì sao interface nằm sau proxy?</em> Bài 20 dùng JDK dynamic proxy (bài 19) để giải thích vì sao Spring bean hay có interface.</p>
 
 <h2>Phần B · Còn phải học</h2>
@@ -55,25 +73,26 @@
 <h3>Ưu tiên 2 · Debug production và hiểu Spring sâu hơn</h3>
 <table>
 <tr><th>Chủ đề</th><th>Vì sao cần</th></tr>
-<tr><td><strong>ClassLoader hierarchy</strong>, parent delegation</td><td>Spring Boot fat jar, lỗi <code>ClassNotFoundException</code> / <code>NoClassDefFoundError</code>, leak Metaspace (bài 2).</td></tr>
-<tr><td><strong>ThreadLocal</strong> và leak trong thread pool</td><td>Spring lưu transaction, security context trong ThreadLocal. Quên dọn thì dữ liệu "lọt" sang request khác.</td></tr>
-<tr><td><strong>CompletableFuture</strong>, ReentrantLock, CountDownLatch, Semaphore</td><td>Gọi nhiều service song song, giới hạn số kết nối. Hoàn thiện phần đa luồng.</td></tr>
-<tr><td><strong>Phân tích heap dump</strong> (Eclipse MAT) và <strong>Java Flight Recorder</strong> (<code>jcmd JFR.start</code>)</td><td>Bài 9 mới chụp heap dump, chưa đọc. JFR là công cụ profiling có sẵn trong JDK, dùng được trên production.</td></tr>
-<tr><td><strong>Weak/Soft reference</strong>, các loại <code>OutOfMemoryError</code></td><td>Hiểu cache tự giải phóng, phân biệt OOM heap / Metaspace / "unable to create native thread".</td></tr>
-<tr><td><strong>GC collector</strong>: G1 vs ZGC, tinh chỉnh cơ bản</td><td>Chọn collector khi gặp pause dài. Nối tiếp bài 9.</td></tr>
+<tr><td><s>ClassLoader hierarchy, parent delegation</s> ✔ <a href="../lessons/0029-classloader.html">Bài 29</a></td><td>Spring Boot fat jar, lỗi <code>ClassNotFoundException</code> / <code>NoClassDefFoundError</code>, leak Metaspace (bài 2).</td></tr>
+<tr><td><s>ThreadLocal và leak trong thread pool</s> ✔ <a href="../lessons/0030-threadlocal.html">Bài 30</a></td><td>Spring lưu transaction, security context trong ThreadLocal. Quên dọn thì dữ liệu "lọt" sang request khác.</td></tr>
+<tr><td><s>CompletableFuture, ReentrantLock, CountDownLatch, Semaphore</s> ✔ <a href="../lessons/0031-completablefuture.html">Bài 31</a>, <a href="../lessons/0032-semaphore-latch-lock.html">32</a></td><td>Gọi nhiều service song song, giới hạn số kết nối. Hoàn thiện phần đa luồng.</td></tr>
+<tr><td>Phân tích heap dump: <s>class histogram, HeapDumpOnOutOfMemoryError</s> ✔ <a href="../lessons/0033-outofmemoryerror.html">Bài 33</a>; <s>Java Flight Recorder</s> ✔ <a href="../lessons/0035-java-flight-recorder.html">Bài 35</a>; còn đọc sâu bằng Eclipse MAT</td><td>Bài 33 mới tìm nghi phạm bằng histogram; MAT cho thấy đường giữ object. JFR là công cụ profiling có sẵn trong JDK, dùng được trên production.</td></tr>
+<tr><td><s>Weak/Soft reference</s> ✔ <a href="../lessons/0034-weak-soft-reference.html">Bài 34</a>; <s>các loại <code>OutOfMemoryError</code></s> ✔ <a href="../lessons/0033-outofmemoryerror.html">Bài 33</a></td><td>Hiểu cache tự giải phóng, phân biệt OOM heap / Metaspace / "unable to create native thread".</td></tr>
+<tr><td><s>GC collector: G1 vs ZGC, tinh chỉnh cơ bản</s> ✔ <a href="../lessons/0036-g1-vs-zgc.html">Bài 36</a></td><td>Chọn collector khi gặp pause dài. Nối tiếp bài 9.</td></tr>
 </table>
 
 <h3>Ưu tiên 3 · Nên biết, học khi cần</h3>
 <ul>
-  <li><strong>java.time</strong>: <code>Instant</code>, <code>LocalDateTime</code>, múi giờ. Lỗi giờ giấc rất hay gặp trong backend.</li>
-  <li><strong>I/O</strong>: <code>java.io</code> vs NIO, charset/encoding (UTF-8), đọc file lớn.</li>
-  <li><strong>Serialization</strong> và rủi ro bảo mật của nó; <strong>JPMS</strong> (module), chỉ cần biết ở mức đọc hiểu.</li>
+  <li><s>java.time</s> ✔ <a href="../lessons/0037-java-time.html">Bài 37</a>: <code>Instant</code>, <code>LocalDateTime</code>, múi giờ. Lỗi giờ giấc rất hay gặp trong backend.</li>
+  <li><s>I/O</s> ✔ <a href="../lessons/0038-io-utf8-file-lon.html">Bài 38</a>: charset UTF-8, đọc file lớn, java.io vs NIO.</li>
+  <li><s>Serialization</s> ✔ <a href="../lessons/0039-serialization.html">Bài 39</a>: rủi ro bảo mật và cách phòng.</li>
+  <li><s>JPMS</s> ✔ <a href="../lessons/0040-jpms-module.html">Bài 40</a>: module ở mức đọc hiểu, lỗi khi nâng JDK.</li>
 </ul>
 
-<h3>Rất nên làm: ôn tập tổng hợp</h3>
-<p>Bạn đã học 26 bài nhưng chưa gửi kết quả quiz hay lời giải thử thách nào. Agent vì vậy chưa biết phần nào bạn đã vững, phần nào chưa. Một bài <strong>ôn tập trộn</strong> (câu hỏi từ nhiều bài xen kẽ, kèm vài tình huống production giả lập như "app treo", "OOM", "<code>@Transactional</code> không rollback") sẽ giúp nhớ lâu hơn nhiều so với học thêm bài mới, và cho agent biết nên dạy gì tiếp.</p>
+<h3>Việc tiếp theo: làm bài ôn tập và gửi kết quả</h3>
+<p><strong>Cả ba mức ưu tiên đã xong.</strong> <a href="../lessons/0041-on-tap-tong-hop.html">Bài 41</a> là bài ôn tập trộn. Bạn đã học 40 bài nhưng chưa gửi kết quả quiz hay lời giải thử thách nào. Agent vì vậy chưa biết phần nào bạn đã vững, phần nào chưa. Một bài <strong>ôn tập trộn</strong> (câu hỏi từ nhiều bài xen kẽ, kèm vài tình huống production giả lập như "app treo", "OOM", "<code>@Transactional</code> không rollback") sẽ giúp nhớ lâu hơn nhiều so với học thêm bài mới, và cho agent biết nên dạy gì tiếp.</p>
 
-<div class="remember">Gợi ý thứ tự tiếp theo: <strong>ôn tập tổng hợp</strong>, rồi chuyển sang Ưu tiên 2. Đối chiếu với lộ trình chính thức của Oracle: <a href="https://dev.java/learn/">dev.java/learn</a>.</div>
+<div class="remember">Gợi ý thứ tự tiếp theo: làm <a href="../lessons/0041-on-tap-tong-hop.html">bài 41</a> và gửi kết quả → agent soạn bài ôn lại đúng chỗ còn yếu → chuyển sang Spring (<code>java-spring</code>). Đối chiếu với lộ trình chính thức của Oracle: <a href="https://dev.java/learn/">dev.java/learn</a>.</div>
 
 <p class="ask">Muốn đổi thứ tự, bỏ bớt, hay thêm chủ đề? Cứ nói với agent. Ví dụ: "tôi sắp phỏng vấn, ưu tiên câu hay hỏi", hoặc "tôi đang gặp lỗi OOM trên production".</p>
 

@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 28 · Test cả ứng dụng</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Test cả ứng dụng với <code>@SpringBootTest</code></h1>
+<p class="subtitle">Bài 28 · Chạy controller, service và repository thật cùng nhau trong test, và hai cái bẫy: dữ liệu mẫu biến mất, test giẫm chân nhau</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0027-test-controller-voi-webmvctest.html">bài 27</a></span><span>Thư mục thực hành: <code>lab/l0028</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 27:</strong> Test <code>@WebMvcTest</code> với service bị mock có kiểm tra được rằng sản phẩm thật sự được lưu không?
+<details><summary>Xem lại</summary><p>Không. Mock thay hẳn service, nên không có gì được lưu. <code>@WebMvcTest</code> chỉ kiểm tra tầng web. Bài này dựng <em>tất cả</em> các tầng thật.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Dùng <code>@SpringBootTest</code> + <code>@AutoConfigureMockMvc</code> để test từ HTTP xuống tới repository.</li>
+  <li>Biết rằng test <em>không</em> chạy method <code>main</code>, nên dữ liệu nạp trong <code>main</code> không có mặt.</li>
+  <li>Nhận ra test "chạy riêng thì xanh, chạy chung thì đỏ", và sửa để mỗi test độc lập.</li>
+</ul>
+
+<h2>1 · Ba loại test, ba câu hỏi</h2>
+<div class="analogy"><p>Kiểm tra một chiếc xe: <strong>bài 26</strong> tháo động cơ ra đặt lên bàn, chạy thử riêng. <strong>Bài 27</strong> kiểm tra bảng điều khiển, dây nối với động cơ thì thay bằng một hộp giả lập. <strong>Bài này</strong> lắp đủ cả xe, ngồi vào và lái một vòng. Lái thử phát hiện được lỗi lắp ráp mà hai cách kia bỏ sót, nhưng tốn công hơn, và khi hỏng thì khó biết hỏng ở bộ phận nào.</p></div>
+<table>
+  <tr><th></th><th>Unit (bài 26)</th><th><code>@WebMvcTest</code> (bài 27)</th><th><code>@SpringBootTest</code> (bài 28)</th></tr>
+  <tr><td>Spring context</td><td>Không</td><td>Chỉ tầng web</td><td>Toàn bộ</td></tr>
+  <tr><td>Service</td><td>Thật (tự <code>new</code>)</td><td>Mock</td><td>Thật (bean)</td></tr>
+  <tr><td>Trả lời câu hỏi</td><td>Luật đúng chưa?</td><td>HTTP đúng chưa?</td><td>Ráp lại có chạy không?</td></tr>
+  <tr><td>Tốc độ</td><td>Nhanh nhất</td><td>Nhanh</td><td>Chậm nhất</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@SpringBootTest</code> khởi động <em>toàn bộ</em> Spring context giống khi chạy app (mọi <code>@Service</code>, <code>@Repository</code>, cấu hình…), nhưng mặc định không mở cổng mạng. Thêm <code>@AutoConfigureMockMvc</code> để có <code>MockMvc</code> gửi request vào.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.with-mock-environment">[Spring Boot: Testing With a Mock Environment]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Mỗi tầng đúng riêng lẻ chưa chắc ráp lại đúng: sai tên bean, sai cấu hình, controller gọi nhầm method service…</dd>
+  <dt>Dùng khi</dt><dd>Một vài luồng quan trọng nhất, chạy từ đầu tới cuối: tạo rồi đọc lại, đặt đơn hàng…</dd>
+  <dt>Không dùng khi</dt><dd>Kiểm tra từng nhánh nhỏ của một luật (mọi giá trị biên): unit test nhanh hơn và báo lỗi rõ chỗ hơn.</dd>
+</dl>
+
+<h2>2 · Bước 1: dữ liệu mẫu đâu rồi?</h2>
+<p><code>lab/l0028</code> giống l0027 (code của bài 22), nhưng test là:</p>
+<pre><code><span class="hl">@SpringBootTest
+@AutoConfigureMockMvc</span>
+class ProductApiTest {
+
+    @Autowired
+    MockMvc mockMvc;
+
+    @Test
+    void listContainsSampleProducts() throws Exception {
+        // main() nạp 2 sản phẩm mẫu... phải không?
+        mockMvc.perform(get("/products"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));     // số phần tử của mảng JSON
+    }
+}</code></pre>
+<p>Không có <code>@MockitoBean</code>: service và repository là thật. Nhớ lại <code>App.main</code> (từ bài 13): sau <code>SpringApplication.run</code>, nó tạo "Áo thun" và "Quần jean". Chạy:</p>
+<pre><code>cd lab/l0028
+mvn -o test</code></pre>
+<p><strong>Đoán trước:</strong> <code>$.length()</code> là bao nhiêu?</p>
+<div class="expect"><pre><code>INFO ... dev.lab.ProductApiTest : Started ProductApiTest in 0.822 seconds (process running for 1.301)
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0 ... &lt;&lt;&lt; FAILURE! -- in dev.lab.ProductApiTest
+java.lang.AssertionError: <span class="bad-hl">JSON path "$.length()" expected:&lt;2&gt; but was:&lt;0&gt;</span></code></pre></div>
+<p><strong>0.</strong> Và trong output cũng không có dòng <code>&gt;&gt;&gt; Đã nạp 2 sản phẩm mẫu</code>. <code>@SpringBootTest</code> tìm class có <code>@SpringBootApplication</code> (<code>App</code>) để biết <em>cấu hình</em> app, rồi tự dựng context. Nó <strong>không gọi method <code>main</code></strong>. Mọi thứ bạn viết trong <code>main</code> sau <code>SpringApplication.run</code> sẽ không chạy trong test.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.using-main">[Spring Boot: Using the Test Configuration Main Method]</a></p>
+<div class="remember">Test phải <strong>tự chuẩn bị dữ liệu nó cần</strong> (phần Arrange), đừng dựa vào dữ liệu mẫu của app. Một test đọc được từ đầu tới cuối mà hiểu ngay vì sao kết quả là vậy.</div>
+
+<h2>3 · Bước 2: tự tạo dữ liệu, và test giẫm chân nhau</h2>
+<p>Thay test cũ bằng hai test tự tạo dữ liệu qua <code>POST</code>:</p>
+<pre><code>@Test
+void createdProductCanBeReadBack() throws Exception {
+    mockMvc.perform(post("/products")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"name":"Áo thun","price":150000}
+                            """))
+            .andExpect(status().isCreated())
+            .andExpect(<span class="hl">jsonPath("$.id").value(1)</span>);
+
+    mockMvc.perform(get("/products/1"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.name").value("Áo thun"));
+}
+
+@Test
+void listShowsCreatedProducts() throws Exception {
+    mockMvc.perform(post("/products")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                    {"name":"Quần jean","price":450000}
+                    """));
+    mockMvc.perform(post("/products")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                    {"name":"Mũ","price":90000}
+                    """));
+
+    mockMvc.perform(get("/products"))
+            .andExpect(status().isOk())
+            .andExpect(<span class="hl">jsonPath("$.length()").value(2)</span>);
+}</code></pre>
+<p>(Import thêm <code>MockMvcRequestBuilders.post</code> và <code>org.springframework.http.MediaType</code>.) Mỗi test, đọc riêng, đều có vẻ đúng. <strong>Đoán trước</strong> khi chạy cả hai:</p>
+<div class="expect"><pre><code>INFO ... dev.lab.ProductApiTest : <span class="hl">Started ProductApiTest</span> in 0.742 seconds
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0
+[ERROR] dev.lab.ProductApiTest.listShowsCreatedProducts ... &lt;&lt;&lt; FAILURE!
+java.lang.AssertionError: <span class="bad-hl">JSON path "$.length()" expected:&lt;2&gt; but was:&lt;3&gt;</span></code></pre></div>
+<p>Giờ chạy <em>riêng</em> test bị trượt (cú pháp <code>-Dtest=TênClass#tênMethod</code>):</p>
+<pre><code>mvn -o test -Dtest='ProductApiTest#listShowsCreatedProducts'</code></pre>
+<div class="expect"><pre><code>[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p><strong>Riêng thì xanh, chung thì đỏ.</strong> Chuyện gì xảy ra:</p>
+<ol>
+  <li>Chỉ có <em>một</em> dòng <code>Started ProductApiTest</code>: Spring dựng context một lần rồi <strong>dùng lại</strong> cho mọi test (để đỡ chậm).<a class="cite" href="https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/ctx-management/caching.html">[Spring Framework: Context Caching]</a> Vậy là cùng một <code>ProductRepository</code> (một <code>Map</code> trong bộ nhớ) cho cả hai test.</li>
+  <li>Lần chạy này, <code>createdProductCanBeReadBack</code> chạy trước và để lại "Áo thun". <code>listShowsCreatedProducts</code> thêm 2 nữa và thấy 3.</li>
+  <li>Thứ tự chạy do JUnit chọn: <em>"cố định nhưng cố ý không hiển nhiên"</em>, tức không phải thứ tự bạn viết trong file.<a class="cite" href="https://junit.org/junit5/docs/5.12.2/user-guide/index.html#writing-tests-test-execution-order-methods">[JUnit 5: Method Order]</a> Nếu thứ tự đảo lại, test kia sẽ trượt vì id là 3 chứ không phải 1.</li>
+</ol>
+<p>Ở bài 26 vấn đề này không xảy ra vì mỗi test tự <code>new</code> repository. Ở đây Spring giữ bean, nên dữ liệu sống qua các test.</p>
+
+<h2>4 · Bước 3: viết test không phụ thuộc nhau</h2>
+<p>Cách sửa: <strong>đừng khẳng định những thứ phụ thuộc vào test khác</strong>. Cụ thể:</p>
+<ul>
+  <li>Đừng đoán id sẽ là 1. Đọc id từ chính response của <code>POST</code>, rồi dùng nó để <code>GET</code>.</li>
+  <li>Đừng đếm tổng số sản phẩm. Khẳng định rằng danh sách <em>có chứa</em> những tên mình vừa tạo.</li>
+</ul>
+<pre><code>@Test
+void createdProductCanBeReadBack() throws Exception {
+    String body = mockMvc.perform(post("/products")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"name":"Áo thun","price":150000}
+                            """))
+            .andExpect(status().isCreated())
+            <span class="hl">.andReturn().getResponse().getContentAsString();</span>   // lấy body JSON dạng chuỗi
+    <span class="hl">Integer id = JsonPath.read(body, "$.id");</span>               // đọc field id
+
+    mockMvc.perform(get(<span class="hl">"/products/{id}", id</span>))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.name").value("Áo thun"));
+}
+
+@Test
+void listShowsCreatedProducts() throws Exception {
+    // ... hai lệnh POST như cũ ...
+
+    mockMvc.perform(get("/products"))
+            .andExpect(status().isOk())
+            .andExpect(<span class="hl">jsonPath("$[*].name", hasItems("Quần jean", "Mũ"))</span>);
+}</code></pre>
+<p>Import thêm:</p>
+<pre><code>import static org.hamcrest.Matchers.hasItems;
+import com.jayway.jsonpath.JsonPath;</code></pre>
+<ul>
+  <li><code>JsonPath.read(body, "$.id")</code>: đọc một field từ chuỗi JSON. Đây chính là thư viện mà <code>jsonPath(...)</code> của MockMvc dùng bên trong.</li>
+  <li><code>$[*].name</code>: "field <code>name</code> của mọi phần tử trong mảng". <code>hasItems(...)</code>: danh sách đó chứa các giá trị này (có thêm phần tử khác cũng được).</li>
+</ul>
+<div class="expect"><pre><code>INFO ... dev.lab.ProductApiTest : Started ProductApiTest in 0.93 seconds
+[INFO] <span class="hl">Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</span></code></pre></div>
+<p>Xanh, dù thứ tự chạy là gì.</p>
+
+<details class="deep"><summary>Cách khác: <code>@DirtiesContext</code> (búa tạ)</summary>
+<p>Có thể bắt Spring vứt context đi và dựng lại sau mỗi test:</p>
+<pre><code>@SpringBootTest
+@AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class ProductApiTest { ... }   // giữ nguyên bản test ở bước 2</code></pre>
+<p>Kết quả thật với bản test ở bước 2 (đếm 2, đoán id 1):</p>
+<div class="expect"><pre><code>INFO ... : Started ProductApiTest in 1.076 seconds
+INFO ... : Started ProductApiTest in 0.179 seconds        ← dựng lại lần 2
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>Xanh, nhưng mỗi test phải dựng lại cả app. Với vài trăm test, thời gian cộng dồn rất đáng kể. Hãy ưu tiên viết test không phụ thuộc nhau. Chỉ dùng <code>@DirtiesContext</code> khi thật sự không còn cách nào khác.</p>
+</details>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@SpringBootTest</code> + <code>@AutoConfigureMockMvc</code>: dựng cả app, gửi request bằng MockMvc, không mock gì.</li>
+  <li>Test <strong>không chạy <code>main</code></strong>: dữ liệu nạp trong <code>main</code> không có. Test tự tạo dữ liệu nó cần.</li>
+  <li>Context được dùng lại giữa các test (cùng cấu hình) → bean, và dữ liệu trong bean, sống qua nhiều test.</li>
+  <li>Thứ tự test không phải thứ tự trong file. Test chỉ đúng khi chạy theo thứ tự nào đó là test hỏng.</li>
+  <li>Sửa: đọc id từ response, khẳng định "có chứa" thay vì đếm tổng.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q28"></div>
+<script type="application/json" id="q28">[
+ {"q":"Vì sao <code>GET /products</code> trong <code>@SpringBootTest</code> trả mảng rỗng dù <code>main</code> có nạp 2 sản phẩm?",
+  "options":["Vì test dùng một database khác","Vì MockMvc không đọc được danh sách","Vì test dựng context mà không gọi main","Vì repository bị thay bằng một mock"],
+  "answer":2,"why":"<code>@SpringBootTest</code> dùng <code>App</code> làm cấu hình rồi tự dựng context. Code trong <code>main</code> không chạy."},
+ {"q":"Test A và B đều đạt khi chạy riêng, nhưng chạy chung thì B trượt. Nghi ngờ đầu tiên là gì?",
+  "options":["Hai test dùng chung dữ liệu với nhau","Máy tính bị chậm khi chạy nhiều test","JUnit có lỗi khi chạy từ hai test","Maven chạy thiếu một số class test"],
+  "answer":0,"why":"Context (và repository trong nó) được dùng lại; A để lại dữ liệu làm B thấy sai."},
+ {"q":"Cách sửa nào tốt nhất cho test đang khẳng định <code>$.id</code> phải là 1?",
+  "options":["Đặt tên test để chạy theo thứ tự","Đọc id từ response rồi dùng id đó","Thêm Thread.sleep giữa các request","Đổi sang khẳng định id phải là 3"],
+  "answer":1,"why":"Id do hệ thống cấp, phụ thuộc vào những gì đã tạo trước đó. Đọc từ response thì luôn đúng."},
+ {"q":"Khi nào nên chọn <code>@SpringBootTest</code> thay vì unit test?",
+  "options":["Khi muốn test mọi giá trị biên","Khi muốn test chạy nhanh nhất","Khi service có nhiều câu lệnh if","Khi muốn biết các tầng ráp đúng"],
+  "answer":3,"why":"<code>@SpringBootTest</code> trả lời \"ráp lại có chạy không\". Từng nhánh nhỏ của luật thì unit test nhanh và rõ hơn."},
+ {"q":"<em>(Ôn bài 27)</em> Trong <code>@WebMvcTest</code>, ai cung cấp <code>ProductService</code> cho controller?",
+  "options":["Spring tạo bean service thật","Một mock khai báo bằng @MockitoBean","Test tự gọi new ProductService","MockMvc tự sinh ra một service"],
+  "answer":1,"why":"<code>@WebMvcTest</code> không tạo service. Ta phải khai báo <code>@MockitoBean ProductService</code>."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Thêm test <code>invalidProductIsRejectedAndNotSaved</code>: <code>POST</code> sản phẩm "Áo lỗi" giá -5, khẳng định 400 với <code>$.fields.price</code>; rồi <code>GET /products</code> và khẳng định danh sách <strong>không</strong> chứa "Áo lỗi". (Gợi ý: <code>not(hasItem("Áo lỗi"))</code>, import từ <code>org.hamcrest.Matchers</code>.)</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>@Test
+void invalidProductIsRejectedAndNotSaved() throws Exception {
+    mockMvc.perform(post("/products")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"name":"Áo lỗi","price":-5}
+                            """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.fields.price").value("Giá phải lớn hơn 0"));
+
+    mockMvc.perform(get("/products"))
+            .andExpect(jsonPath("$[*].name", not(hasItem("Áo lỗi"))));
+}</code></pre>
+<div class="expect"><pre><code>[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>Test này dùng tên riêng ("Áo lỗi") mà không test nào khác tạo, nên không phụ thuộc thứ tự chạy.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Test thử thách có ý nghĩa giống test <code>rejectedProductIsNotSaved</code> ở bài 26. Hai test đó khác nhau ở đâu, và mỗi test bắt được loại bug nào mà test kia không bắt được?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html">Spring Boot Reference: Testing Spring Boot Applications</a>. Đọc phần đầu tới hết "Testing With a Mock Environment". Muốn biết nên có bao nhiêu test mỗi loại: <a href="https://martinfowler.com/articles/practical-test-pyramid.html">Martin Fowler: The Practical Test Pyramid</a>.</p>
+<p>Tra nhanh: <a href="../reference/testing.html">Cheat sheet test</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "test với database H2 thì dữ liệu có bị giữ lại giữa các test không?", "<code>@Transactional</code> trong test làm gì?", "bật server thật trong test bằng cách nào?"</p>
+
+<div class="footer-nav"><a href="0027-test-controller-voi-webmvctest.html">← Bài 27: Test controller</a><a href="0029-moc-4-quan-he-va-test.html">Bài 29: Mốc 4 →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

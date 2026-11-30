@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bảng thuật ngữ Kafka</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<h1>Bảng thuật ngữ Kafka</h1>
+<p class="subtitle">Mọi bài học dùng đúng các từ này, đúng nghĩa này. Cột "Bài" là nơi thuật ngữ xuất hiện lần đầu.</p>
+
+<table>
+  <tr><th>Thuật ngữ</th><th>Nghĩa trong khoá này</th><th>Bài</th></tr>
+  <tr><td><strong>Event</strong> (record, message)</td><td>Ghi lại sự thật "có chuyện đã xảy ra", ví dụ "đơn #1 đã đặt". Ba tên gọi là một thứ; khoá này dùng <em>event</em>.</td><td><a href="../lessons/0001-kafka-la-cuon-so-ghi-chep.html">1</a></td></tr>
+  <tr><td><strong>Log</strong></td><td>Danh sách event chỉ được <em>ghi thêm vào cuối</em> (append-only), không sửa, không chèn giữa. Đọc không làm mất.</td><td>1</td></tr>
+  <tr><td><strong>Topic</strong></td><td>Một tập event cùng loại có tên, ví dụ <code>don-hang</code>. Gồm một hay nhiều partition.</td><td>1</td></tr>
+  <tr><td><strong>Offset</strong></td><td>Số thứ tự của event <em>trong một partition</em>, bắt đầu từ 0, tăng dần, không dùng lại. Một event được xác định bằng (topic, partition, offset).</td><td>1</td></tr>
+  <tr><td><strong>Producer</strong></td><td>Chương trình <em>ghi</em> event vào topic.</td><td>1</td></tr>
+  <tr><td><strong>Consumer</strong></td><td>Chương trình <em>đọc</em> event từ topic.</td><td>1</td></tr>
+  <tr><td><strong>Broker</strong></td><td>Một server Kafka: nhận, lưu và trả event. Lab của ta có đúng một broker.</td><td>1</td></tr>
+  <tr><td><strong>Retention</strong></td><td>Thời gian Kafka giữ event. Mặc định 7 ngày (<code>retention.ms=604800000</code>); hết hạn thì event cũ bị xoá, dù đã có ai đọc hay chưa.</td><td>1</td></tr>
+  <tr><td><strong>Replay</strong></td><td>Đọc lại event cũ từ một offset trước đó. Làm được vì đọc không xoá.</td><td>1</td></tr>
+  <tr><td><strong>Partition</strong></td><td>Một phần của topic; mỗi partition là một log riêng với offset riêng từ 0. Thứ tự chỉ được đảm bảo <em>trong</em> một partition. Số partition chỉ tăng, không giảm.</td><td><a href="../lessons/0002-partition-va-key.html">2</a></td></tr>
+  <tr><td><strong>Key</strong></td><td>Giá trị đi kèm event (ví dụ mã đơn), dùng để chọn partition bằng cách băm. Cùng key → cùng partition (khi số partition không đổi). Không key → partition "dính" theo lô.</td><td>2</td></tr>
+  <tr><td><strong>Consumer group</strong></td><td>Các consumer cùng tên group. Trong group, mỗi partition giao cho đúng một consumer (chia việc); các group khác nhau đọc độc lập. Mỗi service một tên group.</td><td><a href="../lessons/0003-consumer-group.html">3</a></td></tr>
+  <tr><td><strong>Rebalance</strong></td><td>Kafka chia lại partition khi consumer vào hoặc rời group.</td><td>3</td></tr>
+  <tr><td><strong>Commit</strong> / <strong>committed offset</strong></td><td>Group lưu vào Kafka (topic <code>__consumer_offsets</code>) offset <em>tiếp theo</em> sẽ đọc, cho từng partition. Còn nguyên khi consumer tắt. Cột <code>CURRENT-OFFSET</code>.</td><td><a href="../lessons/0004-committed-offset-va-lag.html">4</a></td></tr>
+  <tr><td><strong>auto.offset.reset</strong></td><td>Chỉ dùng khi group <em>chưa có</em> committed offset: <code>earliest</code> (= <code>--from-beginning</code>) đọc từ đầu, <code>latest</code> (mặc định) đọc từ cuối.</td><td>4</td></tr>
+  <tr><td><strong>Lag</strong></td><td><code>LOG-END-OFFSET − CURRENT-OFFSET</code>: số event group chưa đọc. Không phải số event bị mất.</td><td>4</td></tr>
+  <tr><td><strong>KafkaProducer</strong> / <strong>send()</strong></td><td>Object ghi event từ code. <code>send()</code> bất đồng bộ: vào bộ đệm, trả <code>Future&lt;RecordMetadata&gt;</code> ngay. Phải <code>close()</code> để không mất event. An toàn đa luồng.</td><td><a href="../lessons/0005-producer-java.html">5</a></td></tr>
+  <tr><td><strong>Serializer</strong> / <strong>deserializer</strong></td><td>Đổi key/value giữa object Java và byte. Producer dùng serializer, consumer dùng deserializer (ví dụ <code>StringSerializer</code>).</td><td>5</td></tr>
+  <tr><td><strong>Vòng poll</strong></td><td><code>subscribe</code> rồi lặp <code>poll(timeout)</code>; mỗi lần trả một lô (≤ <code>max.poll.records</code> = 500). Gọi poll đều = còn trong group. <code>KafkaConsumer</code> không an toàn đa luồng.</td><td><a href="../lessons/0006-consumer-java-vong-poll.html">6</a></td></tr>
+  <tr><td><strong>Auto commit</strong></td><td><code>enable.auto.commit=true</code> (mặc định): commit định kỳ mỗi <code>auto.commit.interval.ms</code> (5s). Tắt ngang trước lần commit → xử lý lại.</td><td><a href="../lessons/0007-tat-consumer-em.html">7</a></td></tr>
+  <tr><td><strong>session.timeout.ms</strong></td><td>Thời gian (mặc định 45s) Kafka chờ consumer im lặng trước khi coi là chết và rebalance.</td><td>7</td></tr>
+  <tr><td><strong>Tắt êm</strong> (graceful shutdown)</td><td>Shutdown hook → <code>wakeup()</code> → <code>poll()</code> ném <code>WakeupException</code> → <code>close()</code>: commit lần cuối và rời group ngay.</td><td>7</td></tr>
+  <tr><td><strong>Commit tay</strong></td><td><code>enable.auto.commit=false</code> + <code>commitSync(Map.of(tp, new OffsetAndMetadata(offset + 1)))</code>. Commit offset của event <em>tiếp theo</em>.</td><td><a href="../lessons/0008-commit-bang-tay.html">8</a></td></tr>
+  <tr><td><strong>At-least-once</strong></td><td>Xử lý rồi mới commit: crash ở giữa → xử lý trùng, không bao giờ mất. Mặc định nên chọn cho nghiệp vụ.</td><td>8</td></tr>
+  <tr><td><strong>At-most-once</strong></td><td>Commit rồi mới xử lý: crash ở giữa → mất event trong im lặng, không bao giờ trùng.</td><td>8</td></tr>
+  <tr><td><strong>Idempotent</strong></td><td>Làm một lần hay nhiều lần, kết quả như nhau. At-least-once + idempotent = không mất, không làm trùng.</td><td><a href="../lessons/0009-xu-ly-idempotent.html">9</a></td></tr>
+  <tr><td><strong>Event id</strong></td><td>Định danh duy nhất của mỗi event (thường là UUID trong nội dung), để consumer nhận ra event đã xử lý. Ghi id cùng lần ghi kết quả.</td><td>9</td></tr>
+  <tr><td><strong>Replica</strong> / <strong>replication factor</strong></td><td>Mỗi partition có N bản (replica) trên N broker khác nhau. N là replication factor; thường là 3.</td><td><a href="../lessons/0010-replication.html">10</a></td></tr>
+  <tr><td><strong>Leader</strong> / <strong>follower</strong></td><td>Mỗi partition có một leader nhận mọi lệnh ghi; follower kéo dữ liệu từ leader về. Leader chết → leader mới chọn trong ISR.</td><td>10</td></tr>
+  <tr><td><strong>ISR</strong> (in-sync replicas)</td><td>Các replica đang theo kịp leader. Khác <code>Replicas</code> (danh sách được giao, không đổi). Broker tắt → bị gạch khỏi ISR; chép bù xong → quay lại.</td><td>10</td></tr>
+  <tr><td><strong>Controller</strong></td><td>Node điều phối cụm (KRaft): theo dõi broker, chọn leader cho partition.</td><td>10</td></tr>
+  <tr><td><strong>acks</strong></td><td>Cấu hình producer: <code>0</code> không chờ, <code>1</code> chờ leader ghi, <code>all</code> (mặc định) chờ toàn bộ ISR.</td><td><a href="../lessons/0011-acks-va-min-insync.html">11</a></td></tr>
+  <tr><td><strong>min.insync.replicas</strong></td><td>Cấu hình topic (mặc định 1): ISR tối thiểu để <code>acks=all</code> được nhận. Thiếu → <code>NOT_ENOUGH_REPLICAS</code>. Công thức: RF 3 + min ISR 2 + acks=all.</td><td>11</td></tr>
+  <tr><td><strong>delivery.timeout.ms</strong></td><td>Producer tự thử lại lỗi tạm thời trong khoảng này (mặc định 2 phút), hết hạn thì <code>send()</code> báo lỗi.</td><td>11</td></tr>
+  <tr><td><strong>Idempotent producer</strong></td><td><code>enable.idempotence=true</code> (mặc định, cần <code>acks=all</code>): producer thử lại không ghi trùng. Không thay được xử lý idempotent ở consumer.</td><td>11</td></tr>
+  <tr><td><strong>KafkaTemplate</strong></td><td>Bean Spring bọc <code>KafkaProducer</code>; Boot tự cấu hình. <code>send(topic, key, value)</code> trả <code>CompletableFuture&lt;SendResult&gt;</code>. Không cần <code>close()</code>.</td><td><a href="../lessons/0012-kafka-template.html">12</a></td></tr>
+  <tr><td><strong>spring.kafka.*</strong></td><td>Thuộc tính cấu hình Kafka trong Spring Boot; phần lớn ánh xạ thẳng sang cấu hình Kafka (<code>consumer.group-id</code> = <code>group.id</code>).</td><td>12</td></tr>
+  <tr><td><strong>@KafkaListener</strong></td><td>Annotation trên hàm của bean: Spring subscribe, chạy vòng poll và gọi hàm cho từng record.</td><td><a href="../lessons/0013-kafka-listener.html">13</a></td></tr>
+  <tr><td><strong>Listener container</strong></td><td>Thành phần Spring chạy vòng poll trên thread riêng, commit offset, dừng êm khi ứng dụng tắt.</td><td>13</td></tr>
+  <tr><td><strong>AckMode</strong></td><td>Lúc container commit. Mặc định <code>BATCH</code>: sau khi mọi record của một <code>poll()</code> được xử lý → at-least-once. Spring đặt <code>enable.auto.commit=false</code>.</td><td>13</td></tr>
+</table>
+
+<div class="footer-nav"><a href="lo-trinh.html">← Lộ trình</a><a href="cli.html">Cheat sheet lệnh CLI →</a></div>
+</body>
+</html>

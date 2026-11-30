@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 9 · Xử lý idempotent</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Xử lý idempotent: nhận trùng cũng không sao</h1>
+<p class="subtitle">Bài 9 · Phần 2 — Java client thuần. At-least-once cộng xử lý idempotent: không mất event, không làm trùng việc</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0008-commit-bang-tay.html">bài 8</a> (commit tay, at-least-once)</span><span>Thư mục thực hành: <code>lab/java</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Xử lý rồi mới commit thì crash ở khe giữa gây ra gì? Commit rồi mới xử lý thì sao? Hệ thống đơn hàng chọn cách nào?</p>
+<details><summary>Xem lại</summary><p>Xử lý rồi commit (at-least-once): event bị xử lý lại, trùng nhưng không mất. Commit rồi xử lý (at-most-once): event bị bỏ qua, mất trong im lặng. Đơn hàng chọn at-least-once. Xem <a href="0008-commit-bang-tay.html">bài 8</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <em>idempotent</em> nghĩa là gì, và vì sao nó là nửa còn lại của at-least-once.</li>
+  <li>Viết được consumer bỏ qua event đã xử lý, dựa trên một <em>event id</em>.</li>
+  <li>Chứng minh bằng lab: crash, bật lại, rồi replay toàn bộ, mà database vẫn không có dòng trùng nào.</li>
+</ul>
+
+<h2>1 · Vấn đề: trùng là chuyện chắc chắn sẽ xảy ra</h2>
+<p>Bài 8 cho thấy với at-least-once, chỉ cần crash đúng khe giữa "xử lý" và "commit" là có event bị xử lý lại. Còn nhiều đường khác dẫn tới trùng: rebalance giữa chừng, replay bằng <code>--reset-offsets</code> (bài 4), consumer chết không báo (bài 7). Không thể làm trùng biến mất. Cách đúng là làm cho việc xử lý <strong>chịu được</strong> event trùng.</p>
+
+<h2>2 · Câu chuyện: nút gọi thang máy</h2>
+<div class="analogy">
+<p>Bạn bấm nút gọi thang máy. Sốt ruột, bạn bấm thêm ba lần nữa. Thang vẫn chỉ đến <strong>một lần</strong>. Bấm một lần hay bốn lần thì kết quả như nhau, vì thang <em>nhớ</em> là đã có người gọi ở tầng này và không gọi thêm.</p>
+<p>Ngược lại, máy bán nước: bấm "mua" hai lần thì bị trừ tiền hai lần. Máy không có cách nào biết lần bấm thứ hai là bấm nhầm.</p>
+<p>Service kho phải giống thang máy: nhận "đơn #1 đã giao" hai lần thì chỉ xử lý một lần.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong service kho</th></tr>
+  <tr><td>Bấm nút nhiều lần</td><td>nhận cùng một event nhiều lần (at-least-once)</td></tr>
+  <tr><td>Thang nhớ "tầng này đã gọi"</td><td>database lưu các <span class="term">event id</span> đã xử lý</td></tr>
+  <tr><td>Thang chỉ đến một lần</td><td>xử lý <span class="term">idempotent</span></td></tr>
+</table>
+
+<h2>3 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Idempotent</strong>: làm một lần hay nhiều lần thì kết quả cuối như nhau. Tài liệu Kafka nêu đúng trường hợp này: khi message có khoá chính (primary key), việc cập nhật là idempotent, nên nhận cùng một message hai lần chỉ ghi đè một bản ghi bằng chính bản sao của nó.<a class="cite" href="https://kafka.apache.org/44/design/design/#message-delivery-semantics">[Message Delivery Semantics]</a></dd>
+  <dt>Sinh ra vì</dt><dd>At-least-once chắc chắn có lúc giao trùng. Xử lý idempotent biến "trùng" thành vô hại. Kết quả: không mất (nhờ at-least-once) và không làm trùng việc (nhờ idempotent).</dd>
+  <dt>Dùng khi</dt><dd>Mọi consumer có tác dụng phụ quan trọng: giữ hàng, trừ tiền, cộng điểm, gửi email.</dd>
+  <dt>Không dùng khi</dt><dd>Việc tự nhiên đã idempotent thì không cần thêm gì, ví dụ "đặt trạng thái đơn #1 = ĐÃ GIAO" (ghi đè, làm mấy lần cũng vậy). Cần thêm cơ chế là cho các việc kiểu "cộng thêm", "gửi thêm", "trừ thêm".</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Event id</strong>: một giá trị định danh <em>duy nhất</em> cho mỗi event, để consumer nhận ra "event này mình xử lý rồi".</dd>
+  <dt>Sinh ra vì</dt><dd>Muốn bỏ qua event trùng thì phải biết hai lần nhận là <em>cùng một</em> event.</dd>
+  <dt>Dùng khi</dt><dd>Hệ thống thật thường gắn một id riêng (ví dụ UUID) vào nội dung event lúc producer tạo ra. Lab dùng luôn nội dung event (<code>don #1 da giao</code>), vì mỗi trạng thái của một đơn chỉ xảy ra một lần.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng dùng thứ không duy nhất, như mã đơn trơn (<code>don-1</code>): đơn #1 có ba event khác nhau, dùng mã đơn sẽ bỏ qua nhầm event "thanh toán" và "giao".</dd>
+</dl>
+
+<h2>4 · Đọc code <code>XuLyDonIdem.java</code></h2>
+<p>Mở <code>lab/java/src/main/java/dev/lab/l09/XuLyDonIdem.java</code>. Nó là chế độ <code>sau</code> của bài 8 (xử lý rồi mới commit), crash cũng đặt ở khe giữa xử lý và commit. Chỗ khác là phần xử lý:</p>
+<pre><code>static final Path DATABASE = Path.of("kho-da-xu-ly.txt");           <span class="hl">// ① "database" giả</span>
+...
+Set&lt;String&gt; daXuLy = ... đọc toàn bộ dòng của DATABASE lúc khởi động ...
+
+static void xuLyIdempotent(ConsumerRecord&lt;String, String&gt; r, Set&lt;String&gt; daXuLy) {
+    String eventId = r.value();                                        <span class="hl">// ② event id</span>
+    if (daXuLy.contains(eventId)) {                                    <span class="hl">// ③ đã xử lý rồi → bỏ qua</span>
+        System.out.printf("  bỏ qua p%d/offset %d: %s (đã xử lý rồi)%n", ...);
+        return;
+    }
+    Files.writeString(DATABASE, eventId + "\n", CREATE, APPEND);       <span class="hl">// ④ xử lý = ghi vào database</span>
+    daXuLy.add(eventId);
+    System.out.printf("  xử lý p%d/offset %d: %s%n", ...);
+}</code></pre>
+<ol>
+  <li>File <code>kho-da-xu-ly.txt</code> đóng vai database của service kho. Nó nằm ngoài JVM, nên còn nguyên sau crash.</li>
+  <li>Event id là nội dung event (xem khái niệm ở trên).</li>
+  <li>Trước khi làm, kiểm tra xem đã làm chưa.</li>
+  <li>Quan trọng nhất: <strong>"làm việc" và "ghi nhớ đã làm" là một lần ghi duy nhất</strong>. Không có khe nào để crash chen vào giữa: hoặc có cả hai, hoặc không có gì.</li>
+</ol>
+
+<h2>5 · Chuẩn bị</h2>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3
+cd java
+rm -f kho-da-xu-ly.txt           # database trống
+./chay.sh dev.lab.l05.GuiDon</code></pre>
+
+<h2>6 · Bước 1: crash ở event thứ 3</h2>
+<pre><code>./chay.sh dev.lab.l09.XuLyDonIdem 3
+cat kho-da-xu-ly.txt</code></pre>
+<div class="expect"><pre><code>Service kho (group kho-idem) đã bật, database đang có 0 event đã xử lý, sẽ crash ở event thứ 3
+  xử lý p2/offset 0: don #1 da dat
+  xử lý p2/offset 1: don #1 da thanh toan
+  xử lý p2/offset 2: don #1 da giao
+  💥 CRASH (mất điện): JVM tắt ngay, chưa commit
+don #1 da dat
+don #1 da thanh toan
+don #1 da giao</code></pre></div>
+<p>Giống hệt bài 8: event thứ 3 đã được xử lý (đã nằm trong database) nhưng offset chưa được commit.</p>
+
+<h2>7 · Bước 2: bật lại</h2>
+<p><strong>Đoán trước:</strong> Kafka sẽ giao lại <code>don #1 da giao</code> (at-least-once, bài 8). Lần này service làm gì với nó? Database sẽ có mấy dòng?</p>
+<pre><code>./chay.sh dev.lab.l09.XuLyDonIdem
+cat kho-da-xu-ly.txt</code></pre>
+<p>Có thể phải đứng chờ tới khoảng 45 giây (consumer vừa crash chưa rời group). Đợi đọc xong thì Ctrl+C:</p>
+<div class="expect"><pre><code>Service kho (group kho-idem) đã bật, database đang có 3 event đã xử lý
+  bỏ qua p2/offset 2: don #1 da giao (đã xử lý rồi)
+  xử lý p1/offset 0: don #2 da dat
+  xử lý p1/offset 1: don #3 da dat
+  xử lý p1/offset 2: don #2 da thanh toan
+Đã close().
+don #1 da dat
+don #1 da thanh toan
+don #1 da giao
+don #2 da dat
+don #3 da dat
+don #2 da thanh toan</code></pre></div>
+<ul>
+  <li>Kafka <strong>vẫn giao lại</strong> <code>p2/offset 2</code>: at-least-once không đổi.</li>
+  <li>Service nhận ra và <strong>bỏ qua</strong>, nên không giữ hàng hai lần.</li>
+  <li>Database có đúng <strong>6 dòng, không trùng</strong>: mỗi event được xử lý đúng một lần, dù Kafka giao tới 7 lần.</li>
+</ul>
+<div class="remember"><strong>At-least-once + xử lý idempotent</strong> = không mất event, không làm trùng việc. Đây là cách các hệ thống thực tế đạt được kết quả "như thể đúng một lần" cho các tác dụng phụ nằm ngoài Kafka.</div>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Trùng event là chắc chắn có (crash, rebalance, replay). Đừng cố tránh, hãy chịu được nó.</li>
+  <li><strong>Idempotent</strong>: làm nhiều lần cũng như một lần.</li>
+  <li>Cách làm phổ biến: mỗi event có một <strong>event id</strong> duy nhất; database lưu các id đã xử lý; gặp lại thì bỏ qua.</li>
+  <li>"Làm việc" và "ghi nhớ đã làm" phải nằm trong <strong>một</strong> lần ghi hoặc một transaction database, nếu không crash lại chen vào giữa.</li>
+  <li>Việc tự nhiên đã idempotent (ghi đè theo khoá chính) thì không cần thêm gì.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Consumer xử lý message trùng thế nào?"</strong>
+<p><em>"Dùng at-least-once (xử lý xong mới commit) để không mất message, rồi làm cho việc xử lý idempotent. Hoặc thao tác vốn idempotent, như upsert theo khoá chính. Hoặc mỗi message mang một event id duy nhất, và consumer lưu các id đã xử lý trong cùng transaction với kết quả xử lý; gặp id đã có thì bỏ qua. Nhờ vậy message bị giao lại cũng không gây tác dụng phụ lần hai."</em></p></div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q9"></div>
+<script type="application/json" id="q9">[
+ {"q":"Thao tác nào sau đây <strong>tự nhiên</strong> đã idempotent?",
+  "options":["Cộng thêm mười điểm thưởng cho khách","Gửi một email xác nhận đơn hàng","Đặt trạng thái đơn là đã giao","Trừ một sản phẩm khỏi tồn kho"],
+  "answer":2,"why":"Ghi đè trạng thái làm mấy lần cũng ra cùng kết quả. Ba việc còn lại làm hai lần là hai lần tác dụng."},
+ {"q":"Vì sao lab không dùng key (<code>don-1</code>) làm event id?",
+  "options":["Vì key không được gửi kèm event","Vì một đơn có nhiều event khác","Vì key chỉ dùng được ở producer","Vì key làm hỏng thứ tự partition"],
+  "answer":1,"why":"Đơn #1 có ba event (đặt, thanh toán, giao). Dùng <code>don-1</code> làm id thì sau event đầu, hai event sau bị bỏ qua nhầm."},
+ {"q":"Code <em>giữ hàng trước</em>, rồi mới ghi event id vào database ở một lệnh riêng. Crash giữa hai lệnh. Hậu quả?",
+  "options":["Không sao, vì đã xử lý idempotent","Event bị mất, không ai xử lý","Kafka tự hoàn tác việc giữ hàng","Hàng bị giữ hai lần sau restart"],
+  "answer":3,"why":"Id chưa được ghi, nên lần sau service tưởng chưa làm và giữ hàng lần nữa. Việc làm và ghi id phải nằm trong một lần ghi hoặc một transaction."},
+ {"q":"At-least-once kết hợp xử lý idempotent cho kết quả gì?",
+  "options":["Không mất event và không làm trùng","Có thể mất event, không làm trùng","Không mất event, có thể làm trùng","Có thể mất, có thể làm trùng"],
+  "answer":0,"why":"At-least-once lo phần không mất; idempotent lo phần không làm trùng. Bước 2: Kafka giao lại nhưng service bỏ qua."},
+ {"q":"(Ôn bài 8) Vừa xử lý xong event ở partition 1, offset 4. Commit offset bao nhiêu?",
+  "options":["Offset 3 của partition một","Offset 4 của partition một","Offset 5 của partition một","Offset 0 của partition một"],
+  "answer":2,"why":"Committed offset là offset event tiếp theo: 4 + 1 = 5. Thiếu +1 thì event cuối bị đọc lại mãi."}
+]</script>
+
+<h2>10 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Cố ý replay toàn bộ (như khi sửa bug và muốn xử lý lại, bài 4). Đảm bảo <code>XuLyDonIdem</code> đã tắt, rồi:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+  --group kho-idem --topic don-hang --reset-offsets --to-earliest --execute
+./chay.sh dev.lab.l09.XuLyDonIdem</code></pre>
+<p><strong>Trước khi chạy, hãy đoán:</strong> 6 event được giao lại. Service in gì, và database có thêm mấy dòng?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật:</p>
+<div class="expect"><pre><code>Service kho (group kho-idem) đã bật, database đang có 6 event đã xử lý
+  bỏ qua p2/offset 0: don #1 da dat (đã xử lý rồi)
+  bỏ qua p2/offset 1: don #1 da thanh toan (đã xử lý rồi)
+  bỏ qua p2/offset 2: don #1 da giao (đã xử lý rồi)
+  bỏ qua p1/offset 0: don #2 da dat (đã xử lý rồi)
+  bỏ qua p1/offset 1: don #3 da dat (đã xử lý rồi)
+  bỏ qua p1/offset 2: don #2 da thanh toan (đã xử lý rồi)</code></pre></div>
+<p>Cả 6 bị bỏ qua, database <strong>không thêm dòng nào</strong>. Replay giờ an toàn. Nếu thật sự muốn xử lý lại (ví dụ bug nằm ở chính phần xử lý), bạn phải xoá các id liên quan khỏi database, chứ không chỉ reset offset.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Service gửi email xác nhận đơn hàng nhận event 'đơn #5 đã đặt' hai lần. Thiết kế cách để khách chỉ nhận một email. Chỗ nào trong thiết kế của bạn vẫn còn khe hở cho crash?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: lưu offset cùng chỗ với kết quả</summary>
+<p>Một cách khác tài liệu Kafka gợi ý: cho consumer <em>lưu offset cùng chỗ với kết quả xử lý</em>, ví dụ trong cùng bảng database, cùng một transaction. Cách này đơn giản hơn two-phase commit, vì phần lớn hệ thống đích không hỗ trợ two-phase commit.<a class="cite" href="https://kafka.apache.org/44/design/design/#message-delivery-semantics">[Message Delivery Semantics]</a> Khi khởi động, consumer đọc offset từ database rồi <code>seek()</code> tới đó, thay vì dùng committed offset của Kafka. Kết quả và vị trí luôn khớp nhau, vì chúng được lưu cùng lúc. Javadoc <code>KafkaConsumer</code> mô tả cách này trong mục <em>Storing Offsets Outside Kafka</em>.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html">[KafkaConsumer javadoc]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/design/design/#message-delivery-semantics">Apache Kafka Design — Message Delivery Semantics</a>, đọc tiếp phần sau đoạn bạn đã đọc ở bài 8: đoạn nói về message có khoá chính và về việc lưu offset cùng chỗ với output.</p>
+<p>Tra nhanh: <a href="../reference/java-client.html">Cheat sheet Java client</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "database thật thì làm phần 'kiểm tra rồi ghi' thế nào cho an toàn?", "tập id đã xử lý lớn mãi thì sao?", hay "producer có gửi trùng không?"</p>
+
+<div class="footer-nav"><a href="0008-commit-bang-tay.html">← Bài 8: Commit bằng tay</a><a href="0010-replication.html">Bài 10: Replication →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

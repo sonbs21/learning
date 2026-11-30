@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../assets/style.css"><title>Tham khảo — Index và EXPLAIN</title></head><body>
+<h1>Index và EXPLAIN — tra nhanh</h1>
+<p class="subtitle">Học ở <a href="../lessons/0011-index-dau-tien.html">bài 11</a>, <a href="../lessons/0012-doc-explain-uoc-luong-va-thuc-te.html">12</a>, <a href="../lessons/0013-index-nhieu-cot-thu-tu-cot.html">13</a>. Số liệu: bảng <code>orders</code> 100.000 dòng, 752 trang.</p>
+<h2>Lệnh</h2>
+<pre><code>EXPLAIN SELECT …;                    -- kế hoạch dự kiến, không chạy
+EXPLAIN ANALYZE SELECT …;            -- chạy thật; PG18+ in luôn Buffers
+BEGIN; EXPLAIN ANALYZE DELETE …; ROLLBACK;   -- an toàn với lệnh ghi
+CREATE INDEX bang_cot_idx ON bang (cot);
+CREATE INDEX bang_a_b_idx ON bang (a, b);   -- nhiều cột: thứ tự quan trọng
+DROP INDEX bang_cot_idx;
+\di                                  -- liệt kê index
+SELECT pg_size_pretty(pg_relation_size('ten_index'));</code></pre>
+<h2>Đọc một node</h2>
+<pre><code>Seq Scan on orders  (cost=0.00..2252.00 rows=500 width=31) (actual time=0.052..9.484 rows=166.00 loops=1)
+                     └ dự toán: khởi động..tổng, đơn vị planner   └ thực tế: ms, số dòng, số lần chạy node</code></pre>
+<table>
+<tr><th>Thấy</th><th>Nghĩa</th></tr>
+<tr><td><code>Seq Scan</code></td><td>đọc cả bảng</td></tr>
+<tr><td><code>Index Scan</code> / <code>Index Scan Backward</code></td><td>đi theo index (xuôi/ngược), lấy dòng theo thứ tự index</td></tr>
+<tr><td><code>Bitmap Index Scan</code> → <code>Bitmap Heap Scan</code></td><td>gom vị trí từ index rồi đọc trang bảng theo thứ tự vật lý</td></tr>
+<tr><td><code>Rows Removed by Filter</code> lớn</td><td>đọc nhiều dòng vô ích → ứng viên index</td></tr>
+<tr><td><code>Buffers: shared hit=a read=b</code></td><td>số trang 8 kB đụng tới (hit = trong bộ đệm PostgreSQL)</td></tr>
+<tr><td><code>Sort</code> dưới <code>Limit</code></td><td>phải lấy hết rồi sắp → index đúng thứ tự có thể bỏ bước này</td></tr>
+<tr><td><code>rows</code> ước lượng lệch xa thực tế</td><td>planner đoán sai → dễ chọn sai kế hoạch</td></tr>
+<tr><td><code>Gather</code> + <code>Parallel Seq Scan</code></td><td>quét song song nhiều tiến trình</td></tr>
+</table>
+<h2>Quy tắc</h2>
+<ul>
+<li>PostgreSQL chỉ tự tạo index cho PRIMARY KEY / UNIQUE — <strong>không</strong> cho cột khoá ngoại.</li>
+<li>Index giúp khi lọc ra phần nhỏ của bảng; lấy ~99% bảng thì Seq Scan rẻ hơn (đúng, không phải lỗi).</li>
+<li>Để cột trần: <code>created_at &gt;= X AND created_at &lt; Y</code>, không <code>created_at::date = …</code>, <code>lower(email) = …</code>, <code>EXTRACT(YEAR FROM …)</code> (trừ khi có index biểu thức).</li>
+<li>Nhiều cột: cột so sánh <code>=</code> trước, cột khoảng / <code>ORDER BY</code> sau. <code>WHERE a = ? ORDER BY b LIMIT n</code> → <code>(a, b)</code>.</li>
+<li>Tên index trong plan chưa đủ: nhìn <code>Buffers</code> và thời gian. Ví dụ lab: <code>(customer_id, created_at)</code> 8 trang / 0,04 ms; <code>(created_at, customer_id)</code> 326 trang / 4,0 ms.</li>
+<li>Mỗi index tốn đĩa (lab: 920 kB cho bảng 6 MB) và làm chậm ghi.</li>
+</ul>
+<p>Nguồn: <a href="https://www.postgresql.org/docs/current/using-explain.html">Using EXPLAIN</a> · <a href="https://www.postgresql.org/docs/current/indexes-multicolumn.html">Multicolumn Indexes</a> · <a href="https://use-the-index-luke.com/">Use The Index, Luke!</a></p>
+</body></html>

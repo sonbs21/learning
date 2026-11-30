@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>java.time: Instant, LocalDateTime và múi giờ</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>java.time: Instant, LocalDateTime và múi giờ</h1>
+<p class="subtitle">Bài 37 · Ưu tiên 3 · Đơn đặt lúc 00:30 sáng bị tính vào hôm qua, lịch nhắc lệch một tiếng: chọn đúng kiểu thời gian để không bao giờ gặp lại những lỗi đó</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0014-race-condition.html">Bài 14</a> (race), <a href="0018-final.html">Bài 18</a> (bất biến), <a href="0027-oop-va-dong-goi.html">Bài 27</a> (lộ tham chiếu)</span><span>Thư mục thực hành: <code>lab/l0037</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Phân biệt <strong>Instant</strong>, <strong>LocalDateTime</strong>, <strong>ZonedDateTime</strong> và chọn đúng kiểu cho từng việc.</li>
+  <li>Giải thích vì sao code đúng trên máy bạn lại sai trên server đặt múi giờ UTC, và sửa được.</li>
+  <li>Biết khác nhau giữa <code>Period</code> (ngày theo lịch) và <code>Duration</code> (số giây thật).</li>
+</ul>
+
+<h2>1 · Ôn bài 18 và bài 27 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Class bất biến (immutable) có lợi gì khi nhiều thread cùng dùng một object?</p>
+<p>(b) Getter trả về chính object <em>sửa được</em> ở bên trong (một List, một mảng) thì có vấn đề gì?</p>
+<details><summary>Kiểm tra</summary>(a) Không ai sửa được nên không có race (bài 14): dùng chung thoải mái, không cần khoá. (b) Người gọi sửa thẳng vào dữ liệu bên trong, phá đóng gói. Cả hai lỗi này đều là "bệnh" của API thời gian cũ ở mục 2.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Bệnh: java.util.Date và SimpleDateFormat</h2>
+<p>Trước Java 8, thời gian được biểu diễn bằng <code>java.util.Date</code> và định dạng bằng <code>SimpleDateFormat</code>. <code>truoc/DateCu.java</code> cho thấy ba lỗi kinh điển:</p>
+<pre><code>new Date(2026, 11, 27)                        // tưởng là 27/11/2026
+
+Date banSao = han;                            // "lấy ra" hạn thanh toán
+banSao.setTime(banSao.getTime() + 7 ngày);    // ai đó sửa bản "của mình"
+
+static final SimpleDateFormat DINH_DANG = ...;   // dùng chung cho 4 thread</code></pre>
+<pre><code>cd lab/l0037
+javac -d . *.java truoc/*.java
+java DateCu</code></pre>
+<div class="expect"><pre><code>1) new Date(2026, 11, 27) = <span class="hl">27/12/3926</span>
+2) hạn gốc giờ là          = <span class="hl">07/12/2026</span>
+3) 4000 lần parse trên 4 thread: sai <span class="hl">1684</span>, ném lỗi <span class="hl">659</span></code></pre></div>
+<ol>
+  <li><strong>Năm 3926, tháng 12</strong>: constructor cũ cộng thêm 1900 vào năm, và tháng đếm từ 0 (11 là tháng Mười Hai).</li>
+  <li><strong>Date sửa được</strong> (mutable): "bản sao" thật ra là cùng một object, nên hạn gốc bị dời 7 ngày. Đúng lỗi lộ tham chiếu của bài 27.</li>
+  <li><strong>SimpleDateFormat không an toàn khi dùng chung giữa các thread</strong>: nó giữ trạng thái tạm bên trong, hai thread parse cùng lúc thì đè lên nhau (bài 14). Gần 60% kết quả sai hoặc ném lỗi. Javadoc của nó ghi rõ điều này.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/text/SimpleDateFormat.html">[Javadoc SimpleDateFormat: "Synchronization"]</a> (Con số sai mỗi lần chạy mỗi khác.)</li>
+</ol>
+<p>Thêm một bệnh khó thấy hơn: <code>Date</code> thật ra chỉ là một con số mili giây, nhưng <code>toString()</code> lại in theo múi giờ của máy, nên người ta cứ tưởng nó "chứa" múi giờ.</p>
+
+<!-- ============================================================ -->
+<h2>3 · Thuốc: java.time, mỗi ý nghĩa một kiểu</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Package <code>java.time</code> (Java 8, JSR 310): bộ class thời gian mới, <strong>bất biến</strong> và an toàn cho nhiều thread, tháng đếm từ 1, mỗi khái niệm thời gian có một kiểu riêng.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/package-summary.html">[Javadoc java.time]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Các lỗi ở mục 2, và vì "thời gian" thật ra là nhiều khái niệm khác nhau (một thời điểm, một ngày trên lịch, một giờ trên đồng hồ treo tường) bị nhồi chung vào một class <code>Date</code>.</dd>
+  <dt>Dùng khi</dt><dd>Mọi code mới. <code>Date</code> chỉ còn xuất hiện khi làm việc với thư viện cũ (đổi qua lại bằng <code>date.toInstant()</code> và <code>Date.from(instant)</code>).</dd>
+  <dt>Không dùng khi</dt><dd>Không có lý do gì để tiếp tục dùng <code>Date</code>, <code>Calendar</code>, <code>SimpleDateFormat</code> trong code mới.</dd>
+</dl>
+<p><code>MotThoiDiem.java</code> lấy <strong>một</strong> thời điểm thật (khách bấm "đặt hàng") và in theo bốn kiểu:</p>
+<pre><code>java MotThoiDiem</code></pre>
+<div class="expect"><pre><code>Instant        2026-11-27T17:30:00Z
+ZonedDateTime  2026-11-28T00:30+07:00[Asia/Ho_Chi_Minh]
+OffsetDateTime 2026-11-28T00:30+07:00
+LocalDateTime  2026-11-28T00:30   ← mất thông tin múi giờ
+Ở Paris        2026-11-27T18:30+01:00[Europe/Paris]</code></pre></div>
+<table>
+<tr><th>Kiểu</th><th>Là gì</th><th>Dùng cho</th></tr>
+<tr><td><code>Instant</code></td><td>Một <strong>điểm trên dòng thời gian</strong>, tính theo UTC (chữ <code>Z</code>). Giống nhau ở mọi nơi trên thế giới.</td><td>Lúc một việc xảy ra: tạo đơn, thanh toán, ghi log. <strong>Lưu vào DB.</strong></td></tr>
+<tr><td><code>ZonedDateTime</code></td><td>Instant + múi giờ có tên (<code>Asia/Ho_Chi_Minh</code>), biết cả luật đổi giờ mùa hè.</td><td>Hiển thị cho người dùng; tính lịch theo giờ địa phương (mục 5).</td></tr>
+<tr><td><code>OffsetDateTime</code></td><td>Instant + độ lệch cố định (<code>+07:00</code>), không có luật đổi giờ.</td><td>Trao đổi qua API/JSON, cột <code>timestamp with time zone</code>.</td></tr>
+<tr><td><code>LocalDateTime</code></td><td>Ngày + giờ trên "đồng hồ treo tường", <strong>không có múi giờ</strong>, nên không phải một thời điểm cụ thể.</td><td>Giờ mở cửa "07:00" (quán nào thì 07:00 của quán đó), ngày sinh (<code>LocalDate</code>).</td></tr>
+</table>
+
+<div class="remember">Thời điểm xảy ra một việc → <code>Instant</code> (lưu UTC). Hiển thị cho người xem → đổi sang <code>ZonedDateTime</code> theo múi giờ của <em>người đó</em>. <code>LocalDateTime</code> chỉ dành cho giờ "trên đồng hồ" không gắn với nơi nào.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Bẫy: "hôm nay" là hôm nay của ai?</h2>
+<p>Đơn ở mục 3 được đặt lúc <strong>00:30 sáng 28/11 giờ Việt Nam</strong>. Báo cáo doanh thu hỏi: đơn này thuộc ngày nào? <code>NgayCuaAi.java</code> trả lời theo múi giờ của máy chủ và theo giờ Việt Nam, chạy trên hai "máy chủ" đặt múi giờ khác nhau (giả lập bằng <code>-Duser.timezone</code>):</p>
+<pre><code>LocalDate.ofInstant(luc, ZoneId.systemDefault())          // theo máy chủ
+LocalDate.ofInstant(luc, ZoneId.of("Asia/Ho_Chi_Minh"))   // theo quán</code></pre>
+<pre><code>java -Duser.timezone=Asia/Ho_Chi_Minh NgayCuaAi
+java -Duser.timezone=UTC NgayCuaAi</code></pre>
+<div class="expect"><pre><code>múi giờ của máy chủ : Asia/Ho_Chi_Minh
+theo múi giờ máy chủ: 2026-11-28
+theo giờ Việt Nam   : 2026-11-28
+
+múi giờ của máy chủ : UTC
+theo múi giờ máy chủ: <span class="hl">2026-11-27</span>
+theo giờ Việt Nam   : 2026-11-28</code></pre></div>
+<p>Trên laptop của bạn (giờ Việt Nam) mọi thứ đúng. Deploy lên server hay container (gần như luôn đặt <strong>UTC</strong>), mọi đơn từ 00:00 đến 06:59 sáng giờ Việt Nam bị tính vào <strong>hôm qua</strong>. Không có exception nào, chỉ có báo cáo sai.</p>
+<p>Nguyên nhân là những lời gọi <em>ngầm</em> dùng múi giờ của máy: <code>ZoneId.systemDefault()</code>, <code>LocalDate.now()</code>, <code>LocalDateTime.now()</code>. Cách chữa: múi giờ là một <strong>quy tắc nghiệp vụ</strong> ("quán ở Việt Nam"), nên ghi rõ nó trong code (<code>ZoneId.of("Asia/Ho_Chi_Minh")</code>) hoặc trong cấu hình, đừng để phụ thuộc vào máy đang chạy. Đó là thử thách ở mục 7.</p>
+
+<!-- ============================================================ -->
+<h2>5 · Period và Duration: một ngày không phải lúc nào cũng 24 giờ</h2>
+<dl class="concept">
+  <dt>Period</dt><dd>Khoảng thời gian tính theo <strong>lịch</strong>: năm, tháng, ngày. "Cộng 1 ngày" = cùng giờ đó, ngày hôm sau.</dd>
+  <dt>Duration</dt><dd>Khoảng thời gian tính bằng <strong>giây thật</strong> (giờ, phút, giây, nano). "Cộng 24 giờ" = đúng 86 400 giây sau.</dd>
+</dl>
+<p>Hai thứ này khác nhau ở những nơi có <strong>giờ mùa hè</strong> (DST). Paris chuyển sang giờ mùa hè đêm 28 rạng sáng 29/3/2026: đồng hồ nhảy từ 02:00 lên 03:00, nên ngày đó chỉ có 23 giờ. <code>DoiGio.java</code>: lịch nhắc "mỗi ngày lúc 10:00":</p>
+<pre><code>java DoiGio</code></pre>
+<div class="expect"><pre><code>bắt đầu        : 2026-03-28T10:00+01:00[Europe/Paris]
++ Period 1 ngày: 2026-03-29T10:00+02:00[Europe/Paris]
++ Duration 24h : 2026-03-29T<span class="hl">11:00</span>+02:00[Europe/Paris]
+thực tế cách   : <span class="hl">23 giờ</span></code></pre></div>
+<p>Cộng <code>Duration</code> 24 giờ thì nhắc lúc 11:00, lệch một tiếng. Việt Nam không có giờ mùa hè, nhưng nếu app có người dùng ở châu Âu, Mỹ, Úc thì lỗi này xảy ra hai lần mỗi năm. Quy tắc: lịch "mỗi ngày/tháng" theo giờ địa phương → <code>Period</code> + <code>ZonedDateTime</code>; thời hạn kỹ thuật ("token hết hạn sau 24 giờ", "timeout 30 giây") → <code>Duration</code> + <code>Instant</code>.</p>
+
+<h3>5.1 · Định dạng và đọc chuỗi</h3>
+<pre><code>static final DateTimeFormatter VN = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");   // bất biến: dùng chung thoải mái
+String s = luc.atZone(ZoneId.of("Asia/Ho_Chi_Minh")).format(VN);   // "28/11/2026 00:30"</code></pre>
+<p><code>DateTimeFormatter</code> bất biến và an toàn cho nhiều thread, nên để <code>static final</code> là đúng: lỗi số 3 của mục 2 biến mất.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/format/DateTimeFormatter.html">[Javadoc DateTimeFormatter]</a> Trong Spring Boot, Jackson đã có sẵn module cho java.time: <code>Instant</code> được ghi ra JSON theo chuẩn ISO-8601 (<code>"2026-11-27T17:30:00Z"</code>), phía client tự đổi sang giờ của người dùng.</p>
+
+<!-- ============================================================ -->
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q37"></div>
+<script type="application/json" id="q37">[
+ {"q":"Lưu thời điểm khách thanh toán vào database. Dùng kiểu nào?",
+  "options":["LocalDateTime theo giờ máy","Instant, tức là giờ UTC","String dạng dd/MM/yyyy","LocalDate của ngày đó"],
+  "answer":1,
+  "why":"Thanh toán là một thời điểm thật. <code>Instant</code> giống nhau ở mọi nơi; đổi sang múi giờ của người xem khi hiển thị."},
+ {"q":"Vì sao <code>static final SimpleDateFormat</code> dùng chung cho nhiều thread lại cho kết quả sai?",
+  "options":["Nó giữ trạng thái tạm bên trong","Nó luôn đọc múi giờ là UTC","Vì từ khoá final chặn việc parse","Nó chỉ chạy được với LocalDate"],
+  "answer":0,
+  "why":"SimpleDateFormat sửa các field bên trong trong lúc parse/format, nên hai thread đè lên nhau (race, bài 14). <code>DateTimeFormatter</code> thì bất biến."},
+ {"q":"Server chạy múi giờ UTC. Đơn đặt lúc 00:30 sáng giờ Việt Nam. <code>LocalDate.ofInstant(luc, ZoneId.systemDefault())</code> ra ngày nào?",
+  "options":["Đúng ngày theo giờ Việt Nam","Ngày hôm sau theo giờ Việt Nam","Ném lỗi vì thiếu múi giờ","Ngày hôm trước theo giờ Việt Nam"],
+  "answer":3,
+  "why":"00:30 giờ VN = 17:30 hôm trước theo UTC. Dùng múi giờ máy chủ thì đơn bị tính vào hôm qua. Ghi rõ <code>ZoneId.of(\"Asia/Ho_Chi_Minh\")</code>."},
+ {"q":"Lịch nhắc \"mỗi ngày lúc 10:00\" cho người dùng ở Paris. Cộng gì để ra lần nhắc tiếp theo?",
+  "options":["Duration.ofHours(24)","Duration.ofMinutes(1440)","Period.ofDays(1)","Instant.ofEpochSecond(86400)"],
+  "answer":2,
+  "why":"Period cộng theo lịch: giữ 10:00 kể cả qua ngày đổi giờ mùa hè (ngày chỉ có 23 giờ). Duration 24h sẽ ra 11:00."},
+ {"q":"Kiểu nào <strong>không</strong> biểu diễn một thời điểm cụ thể trên dòng thời gian?",
+  "options":["Instant","ZonedDateTime","OffsetDateTime","LocalDateTime"],
+  "answer":3,
+  "why":"LocalDateTime không có múi giờ: \"28/11 00:30\" ở Hà Nội và ở Paris là hai thời điểm khác nhau."},
+ {"q":"(Ôn bài 27) Vì sao <code>java.util.Date</code> trả ra từ getter là một \"cửa sau\"?",
+  "options":["Date luôn chiếm nhiều bộ nhớ","Date sửa được bằng setTime","Date không có hàm toString","Date không dùng được làm key"],
+  "answer":1,
+  "why":"Date là mutable: người gọi <code>setTime(...)</code> là sửa luôn dữ liệu bên trong object của bạn. Các kiểu java.time bất biến nên không có vấn đề này."}
+]</script>
+
+<h2>7 · Thử thách: "đơn hôm nay" trên server UTC</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có <code>laDonHomNay(taoLuc, bayGio)</code>: đơn có thuộc "hôm nay" theo lịch của quán (Việt Nam) không. Code hiện đang dùng múi giờ của máy chủ. Chạy như trên server thật:</p>
+<pre><code>java -Duser.timezone=UTC Challenge</code></pre>
+<div class="expect"><pre><code>CHƯA ĐẠT  đơn 00:30 sáng 28/11 (VN) là đơn hôm nay
+ĐẠT       đơn 23:30 tối 27/11 (VN) KHÔNG phải đơn hôm nay
+ĐẠT       đơn 09:00 sáng 28/11 (VN) là đơn hôm nay</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>laDonHomNay</code></strong> (được thêm một hằng số) cho tới khi cả 3 dòng là <code>ĐẠT</code> với <em>mọi</em> múi giờ máy chủ: thử thêm <code>-Duser.timezone=America/New_York</code>. Câu hỏi thêm: vì sao chạy <code>java Challenge</code> trên laptop của bạn (giờ Việt Nam) lại đạt cả 3 dòng ngay từ đầu, và điều đó nguy hiểm thế nào?</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static final ZoneId QUAN = ZoneId.of("Asia/Ho_Chi_Minh");
+
+static boolean laDonHomNay(Instant taoLuc, Instant bayGio) {
+    LocalDate ngayDon = LocalDate.ofInstant(taoLuc, QUAN);
+    LocalDate homNay = LocalDate.ofInstant(bayGio, QUAN);
+    return ngayDon.equals(homNay);
+}</code></pre>
+<div class="expect"><pre><code>ĐẠT       đơn 00:30 sáng 28/11 (VN) là đơn hôm nay
+ĐẠT       đơn 23:30 tối 27/11 (VN) KHÔNG phải đơn hôm nay
+ĐẠT       đơn 09:00 sáng 28/11 (VN) là đơn hôm nay</code></pre></div>
+<p>Trên laptop đặt giờ Việt Nam, <code>systemDefault()</code> tình cờ trùng với múi giờ của quán, nên code sai vẫn chạy đúng, và test trên máy dev đều qua. Lỗi chỉ lộ ra trên server UTC, và chỉ với các đơn trong khoảng 00:00–06:59. Vì vậy hãy chạy test với <code>-Duser.timezone=UTC</code> (hoặc một múi giờ khác giờ của bạn), và đừng bao giờ dùng múi giờ ngầm định cho logic nghiệp vụ.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: test code có thời gian bằng Clock</summary>
+<p>Code gọi <code>Instant.now()</code> trực tiếp thì không test được kiểu "giả sử bây giờ là 00:30". Cách chuẩn: nhận một <code>java.time.Clock</code> qua constructor (composition, bài 28) rồi gọi <code>Instant.now(clock)</code>. Production truyền <code>Clock.systemUTC()</code>; test truyền <code>Clock.fixed(Instant.parse("2026-11-27T17:30:00Z"), ZoneOffset.UTC)</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/Clock.html">[Javadoc Clock]</a> Trong Spring, khai báo một bean <code>Clock</code> rồi inject vào service. Thử thách ở trên đã theo hướng này: <code>bayGio</code> là tham số, không phải <code>Instant.now()</code>.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://dev.java/learn/date-time/">dev.java: The Date Time API</a> (bài hướng dẫn chính thức của Oracle, có phần chọn kiểu nào cho việc gì). Tra cứu: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/package-summary.html">Javadoc package <code>java.time</code></a>, đoạn đầu trang giải thích từng kiểu.</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0038-io-utf8-file-lon.html">Bài 38: I/O, UTF-8 và đọc file lớn</a>.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Cột DB nên dùng timestamp hay timestamptz?", "Hibernate lưu Instant thế nào?", "Gửi thời gian giữa frontend và backend ra sao cho đúng?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0036-g1-vs-zgc.html">← Bài 36: G1 hay ZGC?</a><a href="0038-io-utf8-file-lon.html">Bài 38: I/O, UTF-8, file lớn →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

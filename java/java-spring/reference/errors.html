@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validation và lỗi</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Validation và xử lý lỗi</h1>
+<p class="subtitle">Cheat sheet · từ <a href="../lessons/0020-validation-voi-valid.html">Bài 20</a>, <a href="../lessons/0021-rest-controller-advice.html">21</a>, <a href="../lessons/0022-tra-loi-validation-tung-field.html">22</a></p>
+
+<h2>Validation trên DTO</h2>
+<pre><code>// pom: spring-boot-starter-validation
+public record NewProduct(
+        @NotBlank(message = "Tên sản phẩm không được trống")
+        @Size(max = 20, message = "Tên tối đa 20 ký tự") String name,
+        @Positive(message = "Giá phải lớn hơn 0")
+        @Max(value = 100_000_000, message = "Giá không được quá 100 triệu") long price) {}
+
+public Product create(<strong>@Valid</strong> @RequestBody NewProduct request)   // @Valid ở TỪNG endpoint</code></pre>
+<table>
+  <tr><th>Annotation</th><th>Đạt khi</th></tr>
+  <tr><td><code>@NotBlank</code></td><td>Chuỗi khác null, có ký tự khác dấu cách</td></tr>
+  <tr><td><code>@NotNull</code></td><td>Khác null (dùng cho <code>Long</code>, object)</td></tr>
+  <tr><td><code>@Positive</code> / <code>@PositiveOrZero</code></td><td>&gt; 0 / ≥ 0</td></tr>
+  <tr><td><code>@Min(a)</code> / <code>@Max(b)</code></td><td>≥ a / ≤ b (tính cả bằng)</td></tr>
+  <tr><td><code>@Size(min, max)</code></td><td>Độ dài chuỗi / số phần tử</td></tr>
+  <tr><td><code>@Email</code></td><td>Đúng dạng email</td></tr>
+</table>
+<p>Không đạt → <code>MethodArgumentNotValidException</code> → 400, method không chạy. Thiếu field <code>long</code> = 0 → <code>@Positive</code> bắt được.</p>
+
+<h2>Validation hay luật nghiệp vụ?</h2>
+<table>
+  <tr><th>Validation (annotation trên DTO)</th><th>Luật nghiệp vụ (service, exception riêng)</th></tr>
+  <tr><td>Chỉ nhìn chính field: trống, dương, độ dài, khoảng</td><td>Cần database/trạng thái: tồn tại không, còn hàng không</td></tr>
+</table>
+
+<h2><code>@RestControllerAdvice</code></h2>
+<pre><code>public record ErrorResponse(String error) {}
+public record ValidationErrorResponse(String error, Map&lt;String, String&gt; fields) {}
+
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    @ExceptionHandler(NotFoundException.class)            // exception riêng của bạn
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public ErrorResponse handleNotFound(NotFoundException e) {
+        return new ErrorResponse(e.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ValidationErrorResponse handleValidation(MethodArgumentNotValidException e) {
+        Map&lt;String, String&gt; fields = new LinkedHashMap&lt;&gt;();
+        for (FieldError f : e.getBindingResult().getFieldErrors()) {
+            fields.put(f.getField(), f.getDefaultMessage());
+        }
+        return new ValidationErrorResponse("Dữ liệu không hợp lệ", fields);
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)   // /products/abc
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ErrorResponse handleTypeMismatch(MethodArgumentTypeMismatchException e) {
+        return new ErrorResponse("Tham số '" + e.getName() + "' không đúng kiểu");
+    }
+}</code></pre>
+
+<h2>Ghi nhớ</h2>
+<ul>
+  <li>Annotation tự nó không chạy. Thiếu <code>@Valid</code> = không kiểm tra.</li>
+  <li>Exception không có handler → body mặc định của Spring (<code>timestamp</code>, <code>status</code>…). Exception lạ → 500.</li>
+  <li><code>@ExceptionHandler</code> khớp cả class con <em>và</em> nguyên nhân bên trong; khớp trực tiếp được ưu tiên. Bắt <code>IllegalArgumentException</code> chung dễ bắt nhầm → dùng exception riêng.</li>
+  <li>Chỉ đưa thông báo bạn tự viết cho người dùng vào body, không đưa chi tiết kỹ thuật.</li>
+  <li>Thứ tự key trong <code>fields</code> không cố định → client đọc theo tên.</li>
+</ul>
+<p>Nguồn: <a href="https://docs.spring.io/spring-boot/reference/io/validation.html">Spring Boot: Validation</a> · <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-exceptionhandler.html">Spring MVC: Exceptions</a> · <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-advice.html">Controller Advice</a></p>
+</body>
+</html>

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ôn tập tổng hợp Java core</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Ôn tập tổng hợp Java core</h1>
+<p class="subtitle">Bài 41 · Tổng kết · 40 bài trộn lẫn: 14 câu hỏi xen kẽ, 8 tình huống trực production, 4 lỗi trong một file, 3 câu giải thích bằng lời</p>
+<div class="meta"><span>~60 phút</span><span>Cần biết: bài 1–40</span><span>Thư mục thực hành: <code>lab/l0041</code></span></div>
+
+<h2>Vì sao có bài này</h2>
+<p>Đọc xong một bài và làm quiz ngay sau đó chỉ cho bạn cảm giác "nhớ rồi", vì kiến thức vừa mới đọc nên còn nóng. Thứ giúp nhớ lâu là <strong>tự lôi kiến thức ra sau một thời gian</strong>, khi các chủ đề <strong>trộn lẫn</strong> nhau và bạn phải tự nhận ra câu này thuộc bài nào.<a class="cite" href="https://www.retrievalpractice.org/">[retrievalpractice.org]</a> Vì vậy trong bài này các câu hỏi không xếp theo thứ tự bài học.</p>
+<div class="remember">Luật chơi: <strong>không mở lại bài cũ</strong> khi làm. Câu nào không nhớ thì đoán, rồi đọc giải thích và bấm link về bài đó. Cuối bài có mẫu để gửi kết quả cho agent. Đây là dữ liệu duy nhất giúp mình biết bạn vững phần nào.</div>
+
+<!-- ============================================================ -->
+<h2>Phần A · 14 câu xen kẽ</h2>
+<div class="quiz" data-quiz="qa"></div>
+<script type="application/json" id="qa">[
+ {"q":"Class <code>KhachHang</code> override <code>equals</code> nhưng quên <code>hashCode</code>. <code>map.put(new KhachHang(\"0901\"), 1)</code> rồi <code>map.get(new KhachHang(\"0901\"))</code> trả về gì?",
+  "options":["Gần như luôn trả về null","Luôn trả về đúng số 1","Ném ra NullPointerException","Không biên dịch được code"],
+  "answer":0,
+  "why":"Hai object có hashCode khác nhau (theo địa chỉ) nên rơi vào hai ngăn khác nhau, equals không bao giờ được gọi. <a href=\"0003-equals-hashcode.html\">Bài 3</a>."},
+ {"q":"<code>void doi(List&lt;String&gt; ds) { ds = new ArrayList&lt;&gt;(); ds.add(\"x\"); }</code>. Gọi <code>doi(cuaToi)</code> xong thì <code>cuaToi</code> thế nào?",
+  "options":["Có thêm phần tử \"x\" ở cuối","Bị thay bằng một list mới","Không đổi gì so với trước","Bị xoá rỗng rồi thêm \"x\""],
+  "answer":2,
+  "why":"Java truyền bản sao của tham chiếu. Gán <code>ds = new...</code> chỉ đổi bản sao trong method. <a href=\"0002-stack-heap-pass-by-value.html\">Bài 2</a>."},
+ {"q":"Khối <code>static { ... }</code> của một class chạy khi nào?",
+  "options":["Khi javac biên dịch class đó","Mỗi lần gọi new tạo object","Khi JVM vừa khởi động xong","Lần đầu class được dùng tới"],
+  "answer":3,
+  "why":"Chạy một lần, lúc class được khởi tạo, tức lần đầu dùng thật sự (new, gọi static method, đọc static field không phải hằng). <a href=\"0005-static-chay-khi-nao.html\">Bài 5</a>."},
+ {"q":"<code>Object o = \"hi\"; in(o);</code> với hai method <code>in(Object)</code> và <code>in(String)</code>. Method nào chạy?",
+  "options":["in(String), theo kiểu lúc chạy","in(Object), theo kiểu khai báo","Lỗi vì gọi mơ hồ (ambiguous)","Cả hai cùng chạy, lần lượt"],
+  "answer":1,
+  "why":"Overload được chọn lúc biên dịch theo kiểu khai báo (Object). Override mới chọn lúc chạy. <a href=\"0007-overriding-overloading.html\">Bài 7</a>."},
+ {"q":"<code>volatile int dem;</code> và 8 thread cùng gọi <code>dem++</code>. Kết quả?",
+  "options":["Vẫn có thể mất lượt cộng","Luôn đúng vì đã có volatile","Ném lỗi khi hai thread trùng","Chậm hơn nhưng luôn đúng"],
+  "answer":0,
+  "why":"volatile đảm bảo thấy giá trị mới (visibility), không làm <code>dem++</code> (đọc–cộng–ghi) thành nguyên tử. Dùng AtomicInteger. <a href=\"0016-volatile-jmm.html\">Bài 16</a>."},
+ {"q":"<code>final List&lt;String&gt; ds = new ArrayList&lt;&gt;();</code> Dòng nào biên dịch được?",
+  "options":["ds = new ArrayList&lt;&gt;();","ds = null;","ds.add(\"x\");","ds = List.of();"],
+  "answer":2,
+  "why":"final khoá biến (không gán lại), không khoá object. List vẫn sửa được. <a href=\"0018-final.html\">Bài 18</a>."},
+ {"q":"<code>new ArrayList&lt;String&gt;().getClass() == new ArrayList&lt;Integer&gt;().getClass()</code> là gì?",
+  "options":["false, khác tham số kiểu","Không biên dịch được","Ném ClassCastException","true, do type erasure"],
+  "answer":3,
+  "why":"Generic bị xoá khi biên dịch, lúc chạy chỉ còn một class ArrayList. <a href=\"0022-generics.html\">Bài 22</a>."},
+ {"q":"<code>list.stream().filter(x -&gt; { System.out.println(x); return true; });</code> (không có gì phía sau). In ra gì?",
+  "options":["Không in ra gì cả","In ra mọi phần tử","Chỉ in phần tử đầu","Ném IllegalStateException"],
+  "answer":0,
+  "why":"Stream lười: không có thao tác kết thúc (collect, forEach...) thì filter không chạy. <a href=\"0023-lambda-stream.html\">Bài 23</a>."},
+ {"q":"<code>TreeSet</code> với comparator chỉ so sánh theo giá. Thêm hai món khác tên nhưng cùng giá. Set có mấy phần tử?",
+  "options":["Hai, vì khác tên nhau","Một, món sau bị bỏ qua","Ném lỗi vì trùng khoá","Hai, nhưng sai thứ tự"],
+  "answer":1,
+  "why":"TreeSet coi compare == 0 là trùng, không dùng equals. <a href=\"0025-comparator-treemap-cme.html\">Bài 25</a>."},
+ {"q":"<code>CompletableFuture.supplyAsync(() -&gt; goiApi())</code>, không truyền executor. Chạy trên thread nào?",
+  "options":["Thread của request hiện tại","Một thread mới mỗi lần gọi","ForkJoinPool.commonPool dùng chung","Thread pool riêng của Spring"],
+  "answer":2,
+  "why":"commonPool có ít thread (số CPU − 1) và dùng chung cả JVM; đem gọi API chậm vào đó thì nghẽn. <a href=\"0031-completablefuture.html\">Bài 31</a>."},
+ {"q":"<code>WeakHashMap</code> mà value lại trỏ tới chính key của nó. Entry có bị dọn không?",
+  "options":["Có, ngay sau lần GC đầu","Có, khi map đầy một nửa","Có, nhưng phải gọi gc()","Không bao giờ bị dọn"],
+  "answer":3,
+  "why":"Map giữ value mạnh, value giữ key mạnh, nên key luôn còn được trỏ tới. <a href=\"0034-weak-soft-reference.html\">Bài 34</a>."},
+ {"q":"<code>class DemSet extends HashSet</code> override cả <code>add</code> và <code>addAll</code> để đếm. <code>addAll</code> 3 phần tử thì đếm được bao nhiêu?",
+  "options":["6, vì đếm hai lần","3, vì đếm đúng","0, vì không gọi add","1, vì chỉ một lần gọi"],
+  "answer":0,
+  "why":"addAll của lớp cha gọi lại add (đã bị override): chi tiết bên trong lộ ra. Dùng composition. <a href=\"0028-ke-thua-vs-composition.html\">Bài 28</a>."},
+ {"q":"Hai ClassLoader cùng nạp class <code>Plugin</code> từ cùng một file .class. Ép kiểu object qua lại thì sao?",
+  "options":["Ép được, cùng tên và cùng byte","ClassCastException: hai class khác","Chỉ lỗi nếu khác package","JVM tự gộp làm một class"],
+  "answer":1,
+  "why":"Danh tính class = tên + ClassLoader nạp nó. \"Cannot cast Plugin to Plugin\". <a href=\"0029-classloader.html\">Bài 29</a>."},
+ {"q":"Trong <code>try</code> ném exception, trong <code>finally</code> có <code>return 0;</code>. Người gọi nhận được gì?",
+  "options":["Exception từ khối try","Cả exception và số 0","Lỗi biên dịch vì return","Số 0, exception bị nuốt"],
+  "answer":3,
+  "why":"return trong finally ghi đè mọi thứ, kể cả exception đang bay ra. Không bao giờ return trong finally. <a href=\"0021-exception.html\">Bài 21</a>."}
+]</script>
+
+<!-- ============================================================ -->
+<h2>Phần B · Ca trực: việc đầu tiên bạn làm là gì?</h2>
+<p>Mỗi tình huống là một báo lỗi kiểu bạn sẽ nhận lúc 2 giờ sáng. Chọn <strong>bước đầu tiên</strong> đúng nhất.</p>
+<div class="quiz" data-quiz="qb"></div>
+<script type="application/json" id="qb">[
+ {"q":"App không trả lời request nào, CPU gần 0%, log im lặng.",
+  "options":["Tăng heap rồi khởi động lại","Lấy thread dump bằng jcmd Thread.print","Bật JFR rồi đợi một tiếng","Đọc GC log tìm Pause Full"],
+  "answer":1,
+  "why":"CPU thấp + treo = các thread đang chờ: deadlock, chờ lock, chờ pool. Thread dump cho thấy ngay ai chờ ai (lấy 2–3 lần cách vài giây). <a href=\"0015-deadlock-thread-dump.html\">Bài 15</a>."},
+ {"q":"Heap tăng dần suốt 3 ngày, rồi <code>OutOfMemoryError: Java heap space</code>.",
+  "options":["Đổi sang ZGC cho đỡ treo","Thêm System.gc() định kỳ","So class_histogram hai lần cách nhau","Lấy thread dump ba lần liên tiếp"],
+  "answer":2,
+  "why":"Tăng dần = rò rỉ. So hai histogram (hoặc heap dump) xem class nào chỉ tăng không giảm. <a href=\"0033-outofmemoryerror.html\">Bài 33</a>."},
+ {"q":"CPU 100%, request chậm gấp 3, không có lỗi nào.",
+  "options":["Ghi JFR, xem jfr view hot-methods","Thêm log ở mọi method nghi ngờ","Tăng số thread của Tomcat","Đổi GC sang Parallel cho nhanh"],
+  "answer":0,
+  "why":"Đo trước, đoán sau: JFR chỉ ra method nào ăn CPU (bài 35 thủ phạm không phải chỗ ai cũng nghi). <a href=\"0035-java-flight-recorder.html\">Bài 35</a>."},
+ {"q":"Method <code>@Transactional</code> ném <code>IOException</code> giữa chừng, nhưng dữ liệu ghi trước đó vẫn được commit.",
+  "options":["Database không hỗ trợ transaction","Do IOException bị nuốt ở đâu đó","Proxy chưa được Spring tạo ra","Mặc định chỉ rollback unchecked"],
+  "answer":3,
+  "why":"Spring mặc định chỉ rollback với RuntimeException và Error; checked exception thì commit. Dùng <code>rollbackFor</code>. <a href=\"0021-exception.html\">Bài 21</a>."},
+ {"q":"Method <code>@Transactional save()</code> được gọi bằng <code>this.save()</code> từ method khác cùng class: không có transaction nào.",
+  "options":["Thiếu @EnableTransactionManagement","Gọi nội bộ đi vòng qua proxy","Method save() phải là static","Do transaction đã bị timeout"],
+  "answer":1,
+  "why":"@Transactional chạy nhờ proxy bọc ngoài bean. <code>this.save()</code> gọi thẳng object thật, không đi qua proxy. <a href=\"0019-proxy-va-reflection.html\">Bài 19</a>."},
+ {"q":"Thỉnh thoảng một user thấy thông tin tài khoản của user khác.",
+  "options":["ThreadLocal không remove trong pool","Cache trình duyệt của user bị lỗi","HashMap bị treeify khi quá tải","Database trả sai dòng dữ liệu"],
+  "answer":0,
+  "why":"Thread trong pool được tái dùng; ThreadLocal set mà không remove trong finally thì request sau thấy dữ liệu request trước. <a href=\"0030-threadlocal.html\">Bài 30</a>."},
+ {"q":"p99 latency vọt lên 400 ms định kỳ; GC log đầy <code>Pause Full</code>.",
+  "options":["Giảm MaxGCPauseMillis xuống 10","Lấy thread dump tìm deadlock","Heap quá chật so với dữ liệu sống","Tăng số CPU cho container lên"],
+  "answer":2,
+  "why":"Pause Full của G1 = dọn kiểu \"chữa cháy\" vì heap không đủ chỗ. Kiểm tra rò rỉ, rồi tăng heap; đổi cờ pause không chữa được. <a href=\"0036-g1-vs-zgc.html\">Bài 36</a>."},
+ {"q":"Báo cáo doanh thu: đơn đặt từ 0h tới 7h sáng luôn bị tính vào ngày hôm trước.",
+  "options":["Database lưu sai kiểu cột ngày","Code dùng múi giờ ngầm định (UTC)","Client gửi lệch giờ máy của họ","Do Duration cộng sai qua DST"],
+  "answer":1,
+  "why":"Server chạy UTC, code dùng <code>systemDefault()</code>: 00:30 giờ VN = 17:30 hôm trước theo UTC. <a href=\"0037-java-time.html\">Bài 37</a>."}
+]</script>
+
+<!-- ============================================================ -->
+<h2>Phần C · Bốn lỗi trong một file</h2>
+<div class="lab">
+<p><code>CaTruc.java</code> có 4 báo lỗi production và 4 lỗi tương ứng, mỗi lỗi thuộc một bài khác nhau. Chạy như trên server:</p>
+<pre><code>cd lab/l0041
+javac -d . CaTruc.java
+java -Duser.timezone=UTC CaTruc</code></pre>
+<div class="expect"><pre><code>CHƯA ĐẠT  1 tra điểm khách
+CHƯA ĐẠT  2 đếm đơn 8 thread
+CHƯA ĐẠT (ConcurrentModificationException)  3 dọn đơn huỷ
+CHƯA ĐẠT  4 ngày doanh thu</code></pre></div>
+<p>Nhiệm vụ: sửa phần "CODE CỦA ỨNG DỤNG" cho tới khi cả 4 dòng là <code>ĐẠT</code>. Với mỗi lỗi, <strong>viết ra trước</strong> một câu: nguyên nhân là gì, thuộc bài nào. Lưu ý: chạy <code>java CaTruc</code> (không có <code>-Duser.timezone=UTC</code>) trên laptop giờ Việt Nam thì dòng 4 đạt luôn. Đó là cái bẫy, không phải code đúng.</p>
+<details><summary>Xem lời giải</summary>
+<table>
+<tr><th>Lỗi</th><th>Nguyên nhân</th><th>Sửa</th><th>Bài</th></tr>
+<tr><td>1</td><td>Có <code>equals</code>, thiếu <code>hashCode</code></td><td><code>@Override public int hashCode() { return sdt.hashCode(); }</code> (hoặc đổi thành record)</td><td><a href="0003-equals-hashcode.html">3</a></td></tr>
+<tr><td>2</td><td><code>soDon++</code> không nguyên tử: race condition</td><td><code>AtomicInteger soDon</code>, <code>incrementAndGet()</code>, <code>get()</code></td><td><a href="0014-race-condition.html">14</a></td></tr>
+<tr><td>3</td><td>Xoá phần tử trong vòng for-each: <code>ConcurrentModificationException</code></td><td><code>trangThai.removeIf(s -&gt; s.equals("HUY"));</code></td><td><a href="0025-comparator-treemap-cme.html">25</a></td></tr>
+<tr><td>4</td><td>Dùng <code>ZoneId.systemDefault()</code> cho logic nghiệp vụ</td><td><code>ZoneId.of("Asia/Ho_Chi_Minh")</code></td><td><a href="0037-java-time.html">37</a></td></tr>
+</table>
+<div class="expect"><pre><code>ĐẠT       1 tra điểm khách
+ĐẠT       2 đếm đơn 8 thread
+ĐẠT       3 dọn đơn huỷ
+ĐẠT       4 ngày doanh thu</code></pre></div>
+<p>(Đã chạy bản lỗi 5 lần: dòng 2 cả 5 lần đều CHƯA ĐẠT. Race condition không lần nào cũng lộ, nhưng với 800 000 lần cộng trên 8 thread thì gần như chắc chắn lộ.)</p>
+</details>
+</div>
+
+<!-- ============================================================ -->
+<h2>Phần D · Giải thích bằng lời</h2>
+<p>Viết (hoặc nói to) câu trả lời như đang giải thích cho một bạn mới vào nghề, <strong>trước</strong> khi mở đáp án. Nếu bạn không giải thích được bằng lời thì nghĩa là chưa hiểu hết. Đáp án chỉ là các ý chính, so xem bạn thiếu ý nào.</p>
+<div class="callout">
+<p><strong>D1.</strong> Từ lúc bạn gõ <code>javac Main.java</code> tới lúc object <code>new DonHang()</code> bị dọn: chuyện gì xảy ra, theo thứ tự?</p>
+<details><summary>Ý chính</summary>javac ra bytecode (.class) → ClassLoader nạp class theo parent delegation (bài 1, 29) → khởi tạo class, chạy static (bài 5) → interpreter chạy, JIT biên dịch code nóng (bài 8) → <code>new</code> cấp phát trên heap, biến tham chiếu nằm trên stack (bài 2) → hết tham chiếu từ GC roots thì object đủ điều kiện bị GC dọn (bài 9).</details>
+<p><strong>D2.</strong> Vì sao <code>@Transactional</code> có lúc "không chạy"? Kể ít nhất hai lý do và cơ chế bên dưới.</p>
+<details><summary>Ý chính</summary>Spring bọc bean bằng proxy (JDK proxy hoặc CGLIB, bài 19). (1) Gọi nội bộ <code>this.x()</code> không qua proxy. (2) Method private/final: CGLIB không override được. (3) Ném checked exception: mặc định commit (bài 21). (4) Bắt exception rồi nuốt: proxy không thấy lỗi.</details>
+<p><strong>D3.</strong> Khi nào chọn <code>synchronized</code>, <code>AtomicInteger</code>, <code>volatile</code>, <code>ConcurrentHashMap</code>?</p>
+<details><summary>Ý chính</summary><code>volatile</code>: một cờ chỉ một thread ghi, các thread khác đọc (bài 16). <code>AtomicInteger</code>: đếm, cộng dồn một biến (bài 14). <code>ConcurrentHashMap</code> + <code>merge/compute</code>: map dùng chung (bài 14). <code>synchronized</code>/Lock: nhiều biến phải đổi cùng nhau như một khối (bài 14, 32), giữ khối khoá ngắn và theo thứ tự cố định để tránh deadlock (bài 15).</details>
+</div>
+
+<!-- ============================================================ -->
+<h2>Gửi kết quả cho agent</h2>
+<p>Copy mẫu này, điền vào, rồi gửi trong chat:</p>
+<pre><code>Ôn tập bài 41:
+A: __/14   câu sai: ...
+B: __/8    câu sai: ...
+C: __/4 dòng ĐẠT (tự làm, không xem lời giải: có/không)
+D: câu nào giải thích không trôi: ...</code></pre>
+<p>Mình sẽ dựa vào đó để: viết learning record về những gì bạn đã vững, soạn bài ôn lại đúng chỗ còn yếu (không học lại cả bài), và quyết định bao giờ chuyển sang <strong>Spring</strong> (thư mục <code>java-spring</code>). Theo mục tiêu trong MISSION.md, Spring là đích đến tiếp theo, và phần lớn những gì bạn vừa ôn (proxy, ThreadLocal, ClassLoader, exception) chính là thứ Spring dùng bên dưới.</p>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://www.retrievalpractice.org/">retrievalpractice.org</a> (nghiên cứu về vì sao tự kiểm tra hiệu quả hơn đọc lại). Để làm lại phần này sau 1–2 tuần: mở <a href="../reference/glossary.html">Glossary</a>, che cột giải thích, tự nói nghĩa từng thuật ngữ.</p>
+
+<p class="ask">Câu nào sai mà đọc giải thích vẫn chưa thông? Hỏi agent ngay, ví dụ: "Vì sao câu A4 lại là in(Object)?", "Tình huống B7 nếu không có GC log thì làm sao?". Và nhớ gửi kết quả theo mẫu ở trên.</p>
+
+<div class="footer-nav"><a href="0040-jpms-module.html">← Bài 40: JPMS</a><a href="0042-virtual-thread-pinning.html">Bài 42: Virtual thread và pinning →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

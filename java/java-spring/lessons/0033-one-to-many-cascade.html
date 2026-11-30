@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 33 · @OneToMany và cascade</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1><code>@OneToMany</code> và cascade: một đơn, nhiều dòng hàng</h1>
+<p class="subtitle">Bài 33 · Nhìn quan hệ từ phía "một", lưu cả cha lẫn con bằng một lệnh <code>save</code>, và ba cái bẫy im lặng</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0024-quan-he-many-to-one.html">bài 24</a>, <a href="0032-fetch-lazy.html">bài 32</a></span><span>Thư mục thực hành: <code>lab/l0033</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 32:</strong> Đọc một quan hệ LAZY khi transaction đã đóng thì sao?
+<details><summary>Xem lại</summary><p><code>LazyInitializationException … no session</code>. Proxy chỉ biết id, muốn lấy phần còn lại thì cần session. Bài này có một quan hệ mặc định là LAZY: <code>@OneToMany</code>.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Khai báo quan hệ hai chiều <code>Order</code> ⇄ <code>OrderItem</code> với <code>mappedBy</code>.</li>
+  <li>Dùng <code>cascade</code> để <code>save</code> đơn hàng thì các dòng hàng cũng được lưu.</li>
+  <li>Nhận ra ba lỗi không báo lỗi: thiếu cascade, thiếu <code>mappedBy</code>, quên gắn phía con.</li>
+</ul>
+
+<h2>1 · Vì sao cần</h2>
+<p>Đơn hàng ở Mốc 1–4 chỉ có <em>một</em> sản phẩm. Giỏ hàng thật thì có nhiều dòng: "2 áo thun, 1 mũ". Mỗi dòng là một <code>OrderItem</code>, trỏ tới đơn của nó và tới một sản phẩm.</p>
+<pre><code>orders                 order_item                              product
+┌────┐                 ┌────┬──────────┬────────────┬─────┐    ┌────┬──────────────┐
+│ id │ ◄────────────── │ id │ order_id │ product_id │ qty │ ──►│ id │ name         │
+│ 1  │                 │ 1  │ 1        │ 1          │ 2   │    │ 1  │ Áo thun      │
+└────┘                 │ 2  │ 1        │ 2          │ 1   │    │ 2  │ Mũ lưỡi trai │
+                       └────┴──────────┴────────────┴─────┘    └────┴──────────────┘</code></pre>
+<p>Trong database, quan hệ chỉ nằm ở <strong>một chỗ</strong>: cột <code>order_id</code> của bảng <code>order_item</code>. Phía <code>OrderItem</code> là <code>@ManyToOne</code> quen thuộc của bài 24. Cái mới là phía <code>Order</code>: một danh sách <code>items</code> để đi từ đơn sang các dòng của nó.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@OneToMany(mappedBy = "order") List&lt;OrderItem&gt; items</code>: "một đơn có nhiều dòng; quan hệ này <em>đã được khai báo</em> ở field <code>order</code> bên <code>OrderItem</code>". Phía có <code>@ManyToOne</code> (có cột khoá ngoại) là <span class="term">phía sở hữu</span> (owning side); phía có <code>mappedBy</code> chỉ là gương phản chiếu (inverse side).<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#associations-one-to-many-bidirectional">[Hibernate: Bidirectional @OneToMany]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để code đi được từ cha sang con (<code>order.getItems()</code>) mà database vẫn chỉ có một khoá ngoại.</dd>
+  <dt>Dùng khi</dt><dd>Con không có nghĩa nếu tách khỏi cha và số con ít: dòng hàng của đơn, ảnh của bài viết.</dd>
+  <dt>Không dùng khi</dt><dd>"Nhiều" có thể là hàng nghìn (mọi đơn của một khách hàng): khi đó truy vấn bằng repository (<code>findByCustomerId</code>) thay vì tải cả danh sách vào entity.</dd>
+</dl>
+
+<h2>2 · Bước 1: lưu đơn, dòng hàng đi đâu?</h2>
+<p><code>lab/l0033</code> có sẵn ba entity. <code>Order</code> có <code>addItem</code> gắn <em>cả hai phía</em> của quan hệ:</p>
+<pre><code>@OneToMany(mappedBy = "order")
+private List&lt;OrderItem&gt; items = new ArrayList&lt;&gt;();
+
+public void addItem(Product product, int quantity) {
+    items.add(new OrderItem(this, product, quantity));   // this = đơn này
+}</code></pre>
+<p><code>OrderService.placeCart()</code> (có <code>@Transactional</code>) tạo 2 sản phẩm, một đơn với 2 dòng, rồi <code>orders.save(order)</code>. Chạy:</p>
+<pre><code>cd lab/l0033
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> có mấy câu <code>insert into order_item</code>?</p>
+<div class="expect"><pre><code>--- 1. Đặt một đơn có 2 dòng hàng
+Hibernate: insert into product (name,id) values (?,default)
+Hibernate: insert into product (name,id) values (?,default)
+Hibernate: insert into orders (id) values (default)
+--- 2. Trong database có 1 đơn, <span class="bad-hl">0 dòng hàng</span>
+--- 3. Đọc lại đơn hàng
+Hibernate: select o1_0.id from orders o1_0 where o1_0.id=?
+Hibernate: select i1_0.order_id,i1_0.id,p1_0.id,p1_0.name,i1_0.quantity from order_item i1_0 left join product p1_0 on p1_0.id=i1_0.product_id where i1_0.order_id=?
+[]</code></pre></div>
+<p><strong>Không câu nào.</strong> Không có lỗi, không có WARN: hai dòng hàng chỉ tồn tại trong RAM rồi biến mất. <code>save(order)</code> chỉ lưu <em>đơn hàng</em>; nó không tự lưu những object mà đơn hàng trỏ tới.</p>
+<p>Để ý phần 3: đọc <code>items</code> tốn một câu <code>select</code> <em>riêng</em>, chạy lúc gọi <code>getItems()</code>. Đó là vì <code>@OneToMany</code> mặc định là <code>LAZY</code>, ngược với <code>@ManyToOne</code>.<a class="cite" href="https://javadoc.io/static/jakarta.persistence/jakarta.persistence-api/3.1.0/jakarta.persistence/jakarta/persistence/OneToMany.html">[Jakarta Persistence: @OneToMany, fetch Default: FetchType.LAZY]</a></p>
+
+<h2>3 · Bước 2: cascade</h2>
+<div class="analogy"><p>Gửi một thùng hàng qua bưu điện: bạn ký <em>một</em> phiếu gửi cho cả thùng, không ai bắt ký riêng cho từng món đồ bên trong. Cascade là dặn Hibernate: "làm gì với thùng (đơn hàng) thì làm y như vậy với các món bên trong (dòng hàng)".</p></div>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>cascade = CascadeType.ALL</code> trên <code>@OneToMany</code>: các thao tác trên đơn hàng (lưu, xoá…) được <em>lan truyền</em> xuống mọi dòng hàng trong <code>items</code>.<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#pc-cascade">[Hibernate: Cascading entity state transitions]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Con không sống độc lập với cha. Bắt code gọi <code>save</code> cho từng dòng thì dễ quên, như bước 1.</dd>
+  <dt>Dùng khi</dt><dd>Từ cha sang con thuộc về nó: đơn → dòng hàng.</dd>
+  <dt>Không dùng khi</dt><dd>Từ con sang thứ dùng chung: <strong>đừng</strong> cascade từ <code>OrderItem</code> sang <code>Product</code>. Xoá một dòng hàng mà lan sang xoá luôn sản phẩm thì hỏng cả cửa hàng.</dd>
+</dl>
+<p>Sửa <code>Order.java</code>:</p>
+<pre><code>import jakarta.persistence.CascadeType;
+...
+@OneToMany(mappedBy = "order", <span class="hl">cascade = CascadeType.ALL</span>)
+private List&lt;OrderItem&gt; items = new ArrayList&lt;&gt;();</code></pre>
+<div class="expect"><pre><code>--- 1. Đặt một đơn có 2 dòng hàng
+Hibernate: insert into product (name,id) values (?,default)
+Hibernate: insert into product (name,id) values (?,default)
+Hibernate: insert into orders (id) values (default)
+Hibernate: <span class="hl">insert into order_item (order_id,product_id,quantity,id) values (?,?,?,default)</span>
+Hibernate: <span class="hl">insert into order_item (order_id,product_id,quantity,id) values (?,?,?,default)</span>
+--- 2. Trong database có 1 đơn, 2 dòng hàng
+--- 3. Đọc lại đơn hàng
+...
+[2 x Áo thun, 1 x Mũ lưỡi trai]</code></pre></div>
+<p>Một lệnh <code>orders.save(order)</code>, ba câu <code>insert</code>: đơn trước (để có id), rồi từng dòng với <code>order_id</code> của đơn đó.</p>
+
+<h2>4 · Hai cái bẫy im lặng nữa (đã chạy thật)</h2>
+<p><strong>Bẫy A: quên <code>mappedBy</code>.</strong> Viết <code>@OneToMany(cascade = CascadeType.ALL)</code> mà không có <code>mappedBy</code>. Hibernate hiểu đây là một quan hệ <em>thứ hai</em>, độc lập với <code>@ManyToOne</code> bên <code>OrderItem</code>, và tạo thêm một bảng nối:</p>
+<div class="expect"><pre><code>Hibernate: create table order_item (quantity integer not null, id bigint ..., order_id bigint, product_id bigint, ...)
+Hibernate: <span class="bad-hl">create table orders_items (items_id bigint not null unique, order_id bigint not null)</span>
+...
+Hibernate: insert into order_item (order_id,product_id,quantity,id) values (?,?,?,default)
+Hibernate: insert into order_item (order_id,product_id,quantity,id) values (?,?,?,default)
+Hibernate: <span class="bad-hl">insert into orders_items (order_id,items_id) values (?,?)</span>
+Hibernate: <span class="bad-hl">insert into orders_items (order_id,items_id) values (?,?)</span></code></pre></div>
+<p>Kết quả in ra vẫn đúng, nhưng cùng một quan hệ giờ được ghi <strong>hai lần</strong>: ở cột <code>order_item.order_id</code> và ở bảng <code>orders_items</code>. Mỗi lần thêm dòng hàng tốn gấp đôi câu <code>insert</code>, và hai nơi có thể lệch nhau. Tài liệu Hibernate gọi đây là <em>unidirectional @OneToMany</em>: <em>"Hibernate resorts to using a link table"</em>.<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#associations-one-to-many-unidirectional">[Hibernate: Unidirectional @OneToMany]</a></p>
+
+<p><strong>Bẫy B: chỉ gắn một phía.</strong> Giữ <code>mappedBy</code> và cascade, nhưng trong <code>addItem</code> lỡ viết <code>new OrderItem(null, product, quantity)</code> thay vì <code>this</code>:</p>
+<div class="expect"><pre><code>Hibernate: insert into order_item (order_id,product_id,quantity,id) values (?,?,?,default)
+Hibernate: insert into order_item (order_id,product_id,quantity,id) values (?,?,?,default)
+--- 2. Trong database có 1 đơn, <span class="hl">2 dòng hàng</span>
+--- 3. Đọc lại đơn hàng
+...
+<span class="bad-hl">[]</span></code></pre></div>
+<p>Hai dòng hàng <em>được lưu</em> (nhờ cascade), nhưng với <code>order_id</code> = null: chúng không thuộc đơn nào. Đọc lại đơn thì danh sách rỗng. Lý do: Hibernate chỉ đọc <strong>phía sở hữu</strong> (<code>OrderItem.order</code>) để biết ghi gì vào cột <code>order_id</code>. Phía <code>mappedBy</code> (<code>items</code>) chỉ là gương; thêm vào danh sách không đủ. Tài liệu Hibernate: <em>"the application developer must make sure both sides are in-sync at all times"</em>. Đó là lý do có method <code>addItem</code>: một chỗ duy nhất gắn cả hai phía, để không ai quên.</p>
+<div class="remember">Quan hệ hai chiều: <strong>phía <code>@ManyToOne</code> quyết định database</strong>. Luôn thêm/xoá con qua một method của cha (<code>addItem</code>) gắn cả hai phía.</div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@OneToMany(mappedBy = "order")</code> bên cha + <code>@ManyToOne</code> bên con = một quan hệ, một khoá ngoại.</li>
+  <li>Không cascade: <code>save(cha)</code> không lưu con, không báo lỗi. <code>cascade = CascadeType.ALL</code>: lưu (và xoá) lan xuống con.</li>
+  <li>Thiếu <code>mappedBy</code> → thêm bảng nối, ghi quan hệ hai lần.</li>
+  <li>Quên gắn phía con (<code>item.order</code>) → con lưu với <code>order_id</code> null.</li>
+  <li><code>@OneToMany</code> mặc định LAZY: đọc <code>items</code> cần transaction.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q33"></div>
+<script type="application/json" id="q33">[
+ {"q":"Không có cascade, <code>orders.save(order)</code> với 2 dòng hàng mới trong <code>items</code>. Chuyện gì xảy ra?",
+  "options":["Hibernate ném lỗi transient object","Đơn được lưu, dòng hàng thì không","Cả đơn và dòng hàng đều được lưu","Không có gì được lưu xuống database"],
+  "answer":1,"why":"Log thật: chỉ có <code>insert into orders</code>, rồi \"0 dòng hàng\". Không lỗi, không WARN."},
+ {"q":"Trong quan hệ <code>Order</code> ⇄ <code>OrderItem</code>, phía nào quyết định giá trị cột <code>order_id</code>?",
+  "options":["List items có mappedBy bên Order","Repository của Order khi gọi save()","Field order có @ManyToOne bên OrderItem","Cả hai phía, phía nào gán sau thì thắng"],
+  "answer":2,"why":"Phía có khoá ngoại (<code>@ManyToOne</code>) là phía sở hữu. Bẫy B: thêm vào <code>items</code> nhưng <code>order</code> null → cột null."},
+ {"q":"Quên <code>mappedBy</code> trên <code>@OneToMany</code> thì Hibernate làm gì?",
+  "options":["Tạo thêm bảng nối orders_items","Báo lỗi khi khởi động ứng dụng","Bỏ qua và chạy như có mappedBy","Xoá cột order_id khỏi order_item"],
+  "answer":0,"why":"Nó coi là một quan hệ một chiều riêng, dùng bảng nối. Log thật: <code>create table orders_items</code> và thêm 2 câu insert."},
+ {"q":"Nên đặt <code>cascade = CascadeType.ALL</code> ở đâu?",
+  "options":["Trên @ManyToOne từ OrderItem sang Product","Trên mọi quan hệ để khỏi gọi save","Chỉ trên id của entity cha","Trên @OneToMany từ Order sang items"],
+  "answer":3,"why":"Cascade từ cha sang con thuộc về nó. Cascade sang <code>Product</code> (dùng chung) có thể xoá nhầm sản phẩm."},
+ {"q":"<em>(Ôn bài 32)</em> <code>@OneToMany</code> và <code>@ManyToOne</code> mặc định lần lượt là gì?",
+  "options":["EAGER và LAZY","LAZY và EAGER","Cả hai đều là LAZY","Cả hai đều là EAGER"],
+  "answer":1,"why":"Theo Jakarta Persistence: <code>@OneToMany</code> mặc định <code>LAZY</code>, <code>@ManyToOne</code> mặc định <code>EAGER</code>."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Giữ cascade và <code>mappedBy</code>. Bỏ <code>@Transactional</code> khỏi <code>describe</code> trong <code>OrderService</code>. <strong>Đoán trước:</strong> lỗi gì, và thông báo khác bài 32 ở chỗ nào?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<div class="expect"><pre><code>--- 3. Đọc lại đơn hàng
+Hibernate: select o1_0.id from orders o1_0 where o1_0.id=?
+Exception in thread "main" org.hibernate.LazyInitializationException: <span class="bad-hl">failed to lazily initialize a collection of role: dev.lab.Order.items: could not initialize proxy - no Session</span>
+	...
+	at org.hibernate.collection.spi.PersistentBag.toString(PersistentBag.java:587)
+	at dev.lab.OrderService.describe(OrderService.java:29)</code></pre></div>
+<p>Cùng một bệnh với bài 32, nhưng lần này là <em>danh sách</em> (<code>collection of role: dev.lab.Order.items</code>) chứ không phải một proxy entity. <code>items</code> là một <code>PersistentBag</code> của Hibernate, chưa tải. <code>toString()</code> cần đọc nó, nhưng session đã đóng. App dừng hẳn vì không có <code>try/catch</code> nào bắt lỗi.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Trong Mốc 5, giỏ hàng sẽ có nhiều dòng. Bạn sẽ thiết kế <code>Order</code>, <code>OrderItem</code> thế nào: field nào cascade, field nào không, và giá của mỗi dòng nên trỏ tới sản phẩm hay chép vào dòng hàng (nhớ lại Mốc 4)?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#associations-one-to-many-bidirectional">Hibernate User Guide: Bidirectional @OneToMany</a>. Đọc cả mục "Unidirectional @OneToMany" ngay phía trên để thấy bảng nối. Về cascade: <a href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#pc-cascade">Cascading entity state transitions</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>orphanRemoval</code> là gì?", "xoá một dòng khỏi <code>items</code> thì database có xoá không?", "đọc danh sách đơn kèm items mà không N+1 thế nào?"</p>
+
+<div class="footer-nav"><a href="0032-fetch-lazy.html">← Bài 32: LAZY</a><a href="0034-query-va-join-fetch.html">Bài 34: @Query và join fetch →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

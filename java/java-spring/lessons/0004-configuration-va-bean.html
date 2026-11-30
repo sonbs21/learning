@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 4 · @Configuration và @Bean</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Biến class của thư viện thành bean</h1>
+<p class="subtitle">Bài 4 · <code>@Configuration</code>, <code>@Bean</code> và các "tem" <code>@Service</code>, <code>@Repository</code>, <code>@Controller</code></p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0003-nhieu-ung-vien-primary-qualifier.html">bài 3</a></span><span>Thư mục thực hành: <code>lab/l0004</code></span></div>
+
+<div class="callout"><strong>Ôn bài 3:</strong> <code>@Primary</code> và <code>@Qualifier</code> cùng xuất hiện thì bên nào thắng? Tên bean mặc định của class <code>EmailSender</code> là gì?
+<details><summary>Xem lại</summary><p><code>@Qualifier</code> thắng, vì nó là yêu cầu cụ thể tại một chỗ. Tên bean: <code>emailSender</code>.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Tạo được bean từ class mà bạn <em>không sửa được</em> (class của JDK hoặc thư viện).</li>
+  <li>Phân biệt khi nào dùng <code>@Component</code>, khi nào dùng <code>@Bean</code>.</li>
+  <li>Thấy tận mắt lợi ích lớn nhất của DI: đổi một bean là đổi hành vi cả app.</li>
+</ul>
+
+<h2>1 · Vấn đề: không dán tem được</h2>
+<p>Yêu cầu mới: <em>mỗi đơn hàng phải ghi thời điểm đặt</em>. Java có sẵn class <code>java.time.Clock</code> (đồng hồ). Ta muốn <code>OrderService</code> nhận một <code>Clock</code> qua constructor, đúng kiểu DI.</p>
+<p>Vì sao không gọi thẳng <code>LocalDateTime.now()</code>? Vì đồng hồ cũng là một "bóng đèn". Khi test, ta muốn thay bằng đồng hồ giả luôn chỉ đúng một giờ cố định, để kết quả test không đổi theo từng giây.</p>
+<p>Nhưng có một vấn đề: muốn <code>Clock</code> thành bean thì phải gắn <code>@Component</code> lên class <code>Clock</code>. Mà <code>Clock</code> nằm trong JDK, bạn <strong>không mở ra sửa được</strong>.</p>
+
+<div class="analogy">
+<p>Quản đốc ở bài 2 chỉ lắp những linh kiện có tem. Có những món mua từ hãng khác về, nguyên hộp niêm phong, không dán tem lên được. Giải pháp: bạn viết một <strong>phiếu công thức</strong> và đưa cho quản đốc: <em>"Món này lấy ra như sau: mở hộp, chỉnh thế này… xong thì cất lên kệ."</em> Quản đốc làm theo phiếu một lần, rồi cất thành phẩm lên kệ như mọi món khác.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Spring</th></tr>
+  <tr><td>Tập phiếu công thức</td><td>Class có <code>@Configuration</code></td></tr>
+  <tr><td>Một phiếu công thức</td><td>Một method có <code>@Bean</code></td></tr>
+  <tr><td>Thành phẩm cất lên kệ</td><td>Object mà method đó <code>return</code>, trở thành bean</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@Bean</code> đặt trên một method trong class <code>@Configuration</code>. Spring gọi method đó <strong>một lần</strong> và lấy object nó trả về làm bean. Tên bean mặc định là <strong>tên method</strong>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/java/basic-concepts.html">[Spring docs: @Bean and @Configuration]</a></dd>
+  <dt>Sinh ra vì</dt><dd><code>@Component</code> chỉ gắn được lên class do bạn viết. Class của JDK và thư viện (<code>Clock</code>, <code>ObjectMapper</code>, <code>RestClient</code>, connection pool…) thì không gắn được.</dd>
+  <dt>Dùng khi</dt><dd>(1) Class của thư viện. (2) Cách tạo object cần logic hoặc cấu hình, ví dụ <code>Clock.systemDefaultZone()</code>, hay builder có chục tham số.</dd>
+  <dt>Không dùng khi</dt><dd>Class do bạn viết, tạo bằng constructor bình thường: <code>@Component</code> (hoặc <code>@Service</code>…) gọn hơn, không cần viết thêm method.</dd>
+</dl>
+
+<h2>2 · Bước 1: thiếu bean <code>Clock</code></h2>
+<p>Mở <code>lab/l0004/src/main/java/dev/lab/OrderService.java</code>:</p>
+<pre><code><span class="hl">@Service</span>
+public class OrderService {
+    private final MessageSender sender;
+    private final Clock clock;
+
+    public OrderService(MessageSender sender, <span class="hl">Clock clock</span>) {
+        this.sender = sender;
+        this.clock = clock;
+    }
+
+    public void placeOrder(String customer) {
+        System.out.println("Đã tạo đơn hàng cho " + customer + " lúc " + <span class="hl">LocalDateTime.now(clock)</span>);
+        sender.send(customer, "Cảm ơn bạn đã đặt hàng!");
+    }
+}</code></pre>
+<p>Có hai chỗ mới:</p>
+<ul>
+  <li><code>@Service</code> thay cho <code>@Component</code>. Giải thích ở mục 5, tạm hiểu là cùng một loại tem.</li>
+  <li><code>LocalDateTime.now(clock)</code>: lấy giờ hiện tại <em>theo đồng hồ được truyền vào</em>.</li>
+</ul>
+<p>Chưa có bean <code>Clock</code> nào cả. <strong>Đoán trước</strong> lỗi: tham số thứ mấy sẽ bị báo?</p>
+<pre><code>cd lab/l0004
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>Description:
+
+<span class="bad-hl">Parameter 1 of constructor in dev.lab.OrderService required a bean of type 'java.time.Clock' that could not be found.</span></code></pre></div>
+<p><code>Parameter 1</code> là tham số <strong>thứ hai</strong>, vì Spring đếm từ 0. Tham số 0 (<code>MessageSender</code>) vẫn ổn. Lỗi này bạn đã quen từ bài 2.</p>
+
+<h2>3 · Bước 2: viết phiếu công thức</h2>
+<p>Tạo file mới <code>src/main/java/dev/lab/AppConfig.java</code>. Hãy <strong>gõ tay</strong> chứ đừng copy, vì gõ giúp bạn để ý từng chi tiết:</p>
+<pre><code>package dev.lab;
+
+import java.time.Clock;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+<span class="hl">@Configuration</span>                    // "class này là tập phiếu công thức"
+public class AppConfig {
+
+    <span class="hl">@Bean</span>                         // "object method này trả về là một bean"
+    public Clock clock() {
+        System.out.println("(Spring đang gọi method clock() để lấy bean)");
+        return Clock.systemDefaultZone();
+    }
+}</code></pre>
+<p>Chạy lại:</p>
+<div class="expect"><pre><code>(Spring đang gọi method clock() để lấy bean)
+Đã tạo đơn hàng cho an@example.com lúc 2026-11-26T10:29:45.607282191
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!</code></pre></div>
+<p>(Giờ trên máy bạn sẽ khác, đó là giờ hiện tại.) Chuyện gì đã xảy ra:</p>
+<ol class="flow">
+  <li>Spring quét thấy <code>AppConfig</code>, vì bản thân <code>@Configuration</code> cũng là một loại <code>@Component</code>.</li>
+  <li>Spring thấy method có <code>@Bean</code>, bèn <strong>gọi</strong> <code>clock()</code> và cất object trả về lên kệ, với tên bean là <code>clock</code>.</li>
+  <li>Khi tạo <code>OrderService</code>, Spring cần một <code>Clock</code>: lấy đúng bean đó truyền vào.</li>
+</ol>
+
+<h2>4 · Bước 3: đồng hồ giả, và lợi ích thật của DI</h2>
+<p>Trong <code>AppConfig</code>, đổi dòng <code>return</code> thành một đồng hồ <strong>đứng yên</strong> ở 8 giờ sáng ngày 1/1/2026:</p>
+<pre><code>return Clock.fixed(Instant.parse("2026-01-01T08:00:00Z"), ZoneOffset.UTC);</code></pre>
+<p>Thêm hai import: <code>import java.time.Instant;</code> và <code>import java.time.ZoneOffset;</code>. Ngoài ra, trong <code>App.java</code>, thêm dòng này ngay sau <code>placeOrder(...)</code> để xin bean theo <strong>tên</strong>:</p>
+<pre><code>System.out.println("Bean tên clock: " + context.getBean("clock"));</code></pre>
+<p>Chạy lại <strong>hai lần</strong>:</p>
+<div class="expect"><pre><code>(Spring đang gọi method clock() để lấy bean)
+Đã tạo đơn hàng cho an@example.com lúc 2026-01-01T08:00
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!
+Bean tên clock: FixedClock[2026-01-01T08:00:00Z,Z]</code></pre></div>
+<p>Lần nào chạy cũng ra đúng <code>2026-01-01T08:00</code>. Để ý điều quan trọng nhất: <strong><code>OrderService</code> không sửa một dòng nào</strong>. Bạn chỉ đổi <em>bean</em>, mà hành vi của app đã đổi theo. Khi viết test (ở các bài sau), ta sẽ dùng đúng kỹ thuật này để có thời gian cố định.</p>
+<div class="remember">Dòng <code>Bean tên clock</code> chứng minh: tên của bean tạo bằng <code>@Bean</code> chính là <strong>tên method</strong> (<code>clock</code>). Đổi tên method thành <code>fixedClock()</code> thì tên bean cũng đổi theo.</div>
+
+<h2>5 · <code>@Service</code>, <code>@Repository</code>, <code>@Controller</code> là gì?</h2>
+<p>Về kỹ thuật, cả ba đều <strong>là <code>@Component</code></strong>, chỉ mang tên rõ nghĩa hơn. Chúng cho người đọc biết class đó thuộc <em>tầng</em> nào của app.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/classpath-scanning.html#beans-stereotype-annotations">[Spring docs: Stereotype Annotations]</a></p>
+<table>
+  <tr><th>Tem</th><th>Đặt cho class</th><th>Ví dụ</th></tr>
+  <tr><td><code>@Controller</code> / <code>@RestController</code></td><td>Nhận request từ bên ngoài (web)</td><td><code>ProductController</code> (bài 9)</td></tr>
+  <tr><td><code>@Service</code></td><td>Chứa logic nghiệp vụ</td><td><code>OrderService</code></td></tr>
+  <tr><td><code>@Repository</code></td><td>Đọc/ghi database</td><td><code>OrderRepository</code> (bài về database)</td></tr>
+  <tr><td><code>@Component</code></td><td>Những class còn lại</td><td><code>EmailSender</code></td></tr>
+</table>
+<p>Một khác biệt nhỏ: <code>@Repository</code> còn có thêm một tác dụng, là chuyển lỗi riêng của từng loại database thành lỗi chung của Spring. Ta sẽ gặp lại khi học database.</p>
+
+<h2>6 · <code>@Component</code> hay <code>@Bean</code>?</h2>
+<table>
+  <tr><th></th><th><code>@Component</code> (và họ hàng)</th><th><code>@Bean</code></th></tr>
+  <tr><td>Đặt ở đâu</td><td>Trên class</td><td>Trên method, trong class <code>@Configuration</code></td></tr>
+  <tr><td>Ai gọi <code>new</code></td><td>Spring gọi constructor</td><td>Code của bạn, trong method</td></tr>
+  <tr><td>Tên bean mặc định</td><td>Tên class, chữ đầu thường</td><td>Tên method</td></tr>
+  <tr><td>Dùng khi</td><td>Class do bạn viết</td><td>Class của thư viện, hoặc cách tạo cần logic</td></tr>
+</table>
+<p><strong>Câu hỏi quyết định:</strong> <em>"Tôi có sửa được class này để gắn tem không?"</em> Có thì dùng <code>@Component</code>. Không thì dùng <code>@Bean</code>.</p>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@Configuration</code> = class chứa các "phiếu công thức". <code>@Bean</code> = method trả về một bean. Spring gọi nó một lần.</li>
+  <li>Tên bean từ <code>@Bean</code> = tên method.</li>
+  <li>Đổi bean (đồng hồ thật → đồng hồ giả) là đổi hành vi app, không sửa class dùng bean.</li>
+  <li><code>@Service</code>, <code>@Repository</code>, <code>@Controller</code> đều là <code>@Component</code>, chỉ khác tên để chỉ tầng.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q4"></div>
+<script type="application/json" id="q4">[
+ {"q":"Vì sao không gắn <code>@Component</code> lên <code>java.time.Clock</code> được?",
+  "options":["Clock là class của JDK, không sửa được","Clock là interface nên không thể có tem","Spring cấm mọi class trong gói java.time","Clock không có constructor public nào cả"],
+  "answer":0,"why":"Muốn gắn annotation lên class thì phải sửa được mã nguồn của nó. <code>Clock</code> thuộc JDK. Vì vậy dùng <code>@Bean</code>."},
+ {"q":"Method <code>@Bean public Clock fixedClock()</code> tạo ra bean có tên gì?",
+  "options":["clock","Clock","appConfig","fixedClock"],
+  "answer":3,"why":"Tên bean từ <code>@Bean</code> mặc định là tên method."},
+ {"q":"Đổi <code>clock()</code> sang <code>Clock.fixed(...)</code>. Phải sửa <code>OrderService</code> thế nào?",
+  "options":["Đổi kiểu tham số sang FixedClock","Thêm @Qualifier(\"clock\") vào tham số","Không sửa gì, nó tự nhận bean mới","Gọi lại method clock() trong constructor"],
+  "answer":2,"why":"<code>OrderService</code> chỉ khai báo \"cần một <code>Clock</code>\". Bean nào được đưa vào là việc của container."},
+ {"q":"<code>@Service</code> khác <code>@Component</code> ở điểm nào?",
+  "options":["@Service tạo bean mới cho mỗi lần dùng","Chỉ khác tên, để báo đây là tầng nghiệp vụ","@Service tự mở transaction với database","@Service chỉ dùng được trong app có web"],
+  "answer":1,"why":"Về kỹ thuật, <code>@Service</code> là <code>@Component</code>. Nó tồn tại để người đọc biết class thuộc tầng logic nghiệp vụ."},
+ {"q":"<em>(Ôn bài 3)</em> <code>AppConfig</code> có hai method <code>@Bean</code>: <code>systemClock()</code> và <code>fixedClock()</code>, không có <code>@Primary</code>. <code>OrderService</code> cần một <code>Clock clock</code>. Chuyện gì xảy ra?",
+  "options":["Spring dùng bean khai báo trước","Spring báo cần một nhưng có hai","Spring dùng bean khai báo sau","Spring tạo thêm Clock thứ ba"],
+  "answer":1,"why":"Giống bài 3: hai ứng viên cùng khớp thì Spring không đoán, nó báo <code>required a single bean, but 2 were found</code> (đã chạy thử). Một chi tiết: nếu một trong hai method tên đúng là <code>clock()</code>, trùng tên tham số, thì Spring sẽ <em>chọn theo tên</em> và không báo lỗi (cũng đã chạy thử). Đừng dựa vào sự trùng tên này, vì đổi tên biến là app hỏng. Hãy dùng <code>@Primary</code> hoặc <code>@Qualifier</code>."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Thêm vào <code>AppConfig</code> một method <code>@Bean</code> thứ hai, tạo ra một <code>java.util.Random</code> với hạt giống (seed) cố định là <code>new Random(42)</code>. Cho <code>OrderService</code> nhận thêm <code>Random</code> và in ra một mã giảm giá <code>"GIAM" + random.nextInt(100)</code> sau mỗi đơn hàng.</p>
+<p><strong>Đoán trước:</strong> chạy 3 lần thì mã giảm giá có đổi không? Vì sao?</p>
+<details><summary>Xem đáp án</summary>
+<p><strong>Không đổi.</strong> <code>Random</code> có seed cố định luôn sinh ra cùng một dãy số. Đây cũng là một kiểu "bản giả" giống đồng hồ đứng yên: kết quả lặp lại được, rất có ích khi viết test. Muốn ngẫu nhiên thật thì trả về <code>new Random()</code>, và <code>OrderService</code> vẫn không phải sửa.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Khi nào dùng <code>@Bean</code> thay vì <code>@Component</code>?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: vì sao <code>@Configuration</code> lại đặc biệt?</summary>
+<p>Nếu một method <code>@Bean</code> gọi một method <code>@Bean</code> khác trong cùng class <code>@Configuration</code>, Spring vẫn trả về <strong>đúng bean đã có</strong> chứ không tạo mới. Spring làm được vậy bằng cách tạo một <em>class con</em> của <code>AppConfig</code> lúc chạy (bằng thư viện CGLIB) và chặn các lời gọi method. Đây là cùng ý tưởng <em>proxy</em> bạn đã học ở <a href="../../java-core/lessons/0019-proxy-va-reflection.html">java-core bài 19</a>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/java/configuration-annotation.html#beans-java-further-information-java-config">[Spring docs: Further Information About How Java-based Configuration Works Internally]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/java/basic-concepts.html">Spring Framework Reference: Basic Concepts: @Bean and @Configuration</a>. Ngắn, có ví dụ.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC, DI &amp; Bean</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>Clock</code> là interface hay class?", "một class <code>@Configuration</code> có thể có bao nhiêu <code>@Bean</code>?"</p>
+
+<div class="footer-nav"><a href="0003-nhieu-ung-vien-primary-qualifier.html">← Bài 3: Nhiều ứng viên</a><a href="0005-singleton-va-prototype.html">Bài 5: Singleton và prototype →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

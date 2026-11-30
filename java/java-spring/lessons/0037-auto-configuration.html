@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 37 · Auto-configuration</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Auto-configuration không phải phép màu</h1>
+<p class="subtitle">Bài 37 · Bắt Spring Boot tự khai ra vì sao nó tạo, hoặc không tạo, một bean</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0002-container-va-component.html">bài 2</a>, <a href="0004-configuration-va-bean.html">bài 4</a></span><span>Thư mục thực hành: <code>lab/l0037</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 4:</strong> Ngoài <code>@Component</code>, còn cách nào để đưa một object vào container?
+<details><summary>Xem lại</summary><p>Một method có <code>@Bean</code> trong class <code>@Configuration</code>: giá trị method trả về trở thành bean. Bài này cho thấy Spring Boot dùng <em>chính cách đó</em> để tự tạo hàng trăm bean cho bạn.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích auto-configuration bằng ba ý: file danh sách, điều kiện, thứ tự nạp.</li>
+  <li>Đọc được <em>Conditions Evaluation Report</em> bằng cờ <code>--debug</code>.</li>
+  <li>Làm Boot "lùi lại" (back off) bằng cách tự khai báo bean.</li>
+</ul>
+
+<h2>1 · Câu hỏi từ đầu khoá</h2>
+<p>Từ bài 9 bạn chỉ thêm <code>spring-boot-starter-web</code> là có ngay Tomcat, Jackson đổi object sang JSON, trang lỗi mặc định… Bài 15 thêm <code>data-jpa</code> + <code>h2</code> là có ngay <code>DataSource</code>, Hibernate. Bạn chưa từng viết <code>new ObjectMapper()</code>. Ai tạo ra chúng? Đây cũng là một câu phỏng vấn kinh điển: <em>"Auto-configuration hoạt động thế nào?"</em>. Trả lời "Boot tự cấu hình dựa trên dependency" là đúng nhưng chưa giải thích được gì.</p>
+
+<div class="analogy"><p>Một khách sạn có <strong>danh sách 156 dịch vụ</strong> có thể bố trí sẵn trong phòng: ấm đun nước, nôi em bé, bàn là… Mỗi dịch vụ kèm một <em>điều kiện</em>: "chỉ đặt nôi nếu khách có trẻ em", "chỉ đặt ấm nếu khách <em>chưa</em> tự mang ấm". Nhân viên dọn phòng đi qua danh sách, kiểm tra từng điều kiện, và luôn làm việc này <strong>sau khi</strong> khách đã bày đồ của mình ra. Và họ ghi lại vào sổ: món nào đặt, món nào không, vì sao.</p></div>
+<table>
+  <tr><th>Câu chuyện</th><th>Spring Boot</th></tr>
+  <tr><td>Danh sách 156 dịch vụ</td><td>File <code>AutoConfiguration.imports</code> trong jar <code>spring-boot-autoconfigure</code></td></tr>
+  <tr><td>"Chỉ đặt nôi nếu có trẻ em"</td><td><code>@ConditionalOnClass</code>: class X có trên classpath không?</td></tr>
+  <tr><td>"Chỉ đặt ấm nếu khách chưa mang"</td><td><code>@ConditionalOnMissingBean</code>: bạn đã tự khai báo bean này chưa?</td></tr>
+  <tr><td>Làm sau khi khách bày đồ</td><td>Auto-config được xét <em>sau</em> bean của bạn</td></tr>
+  <tr><td>Sổ ghi chép</td><td>Conditions Evaluation Report (<code>--debug</code>)</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Auto-configuration</span>: các class <code>@Configuration</code> bình thường do Spring Boot viết sẵn, mỗi class gắn thêm điều kiện <code>@ConditionalOn…</code>. Điều kiện đạt thì các <code>@Bean</code> bên trong được tạo, không đạt thì bỏ qua.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/features/developing-auto-configuration.html#features.developing-auto-configuration.understanding-auto-configured-beans">[Spring Boot: Understanding Auto-configured Beans]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Hầu hết ứng dụng cần cùng một bộ cấu hình (Tomcat, Jackson, DataSource…). Viết tay mỗi lần thì dài và dễ sai; Boot viết sẵn và chỉ bật đúng phần bạn cần.</dd>
+  <dt>Dùng khi</dt><dd>Luôn luôn: mọi app Spring Boot đều đang dùng nó (<code>@SpringBootApplication</code> đã bật sẵn).</dd>
+  <dt>Cần hiểu khi</dt><dd>"Sao bean này không có?", "sao cấu hình của tôi không ăn?", "sao có hai bean cùng kiểu?". Câu trả lời luôn nằm trong report.</dd>
+</dl>
+
+<h2>2 · Bước 1: danh sách ứng viên</h2>
+<p><code>@SpringBootApplication</code> gộp ba thứ: <code>@Configuration</code>, <code>@ComponentScan</code> (tìm bean của bạn, bài 2) và <code>@EnableAutoConfiguration</code>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/using/using-the-springbootapplication-annotation.html">[Spring Boot: Using @SpringBootApplication]</a> Cái thứ ba đọc file <code>META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports</code> trong các jar: mỗi dòng là một class auto-config ứng viên.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/features/developing-auto-configuration.html#features.developing-auto-configuration.locating-auto-configuration-candidates">[Spring Boot: Locating Auto-configuration Candidates]</a> Đếm thử:</p>
+<pre><code>unzip -p ~/.m2/repository/org/springframework/boot/spring-boot-autoconfigure/3.5.16/spring-boot-autoconfigure-3.5.16.jar \
+  META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports | wc -l</code></pre>
+<div class="expect"><pre><code>156</code></pre></div>
+<p>Thay <code>wc -l</code> bằng <code>grep -i -E "jackson|DataSourceAuto"</code>:</p>
+<div class="expect"><pre><code>org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration
+org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+org.springframework.boot.autoconfigure.jdbc.JndiDataSourceAutoConfiguration
+org.springframework.boot.autoconfigure.jdbc.XADataSourceAutoConfiguration</code></pre></div>
+<p>156 ứng viên, nhưng app của bạn không cần cả 156. Điều kiện quyết định cái nào được bật.</p>
+
+<h2>3 · Bước 2: bắt Boot tự khai</h2>
+<p><code>lab/l0037</code> là app web của bài 9 (chỉ có <code>spring-boot-starter-web</code>). Chạy với cờ <code>--debug</code>; thêm <code>web-application-type=none</code> để app khởi động xong thì thoát luôn, không giữ terminal:<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/using/auto-configuration.html">[Spring Boot: Auto-configuration, --debug]</a></p>
+<pre><code>cd lab/l0037
+mvn -o -q spring-boot:run -Dspring-boot.run.arguments="--debug --spring.main.web-application-type=none" &gt; run.log
+grep -n -A3 "jacksonObjectMapper" run.log</code></pre>
+<p>File <code>run.log</code> dài khoảng 850 dòng, chia thành các mục <code>Positive matches</code> (điều kiện đạt), <code>Negative matches</code> (không đạt), <code>Exclusions</code>, <code>Unconditional classes</code>. Kết quả grep:</p>
+<div class="expect"><pre><code>68:   JacksonAutoConfiguration.JacksonObjectMapperConfiguration#jacksonObjectMapper <span class="hl">matched</span>:
+69-      - @ConditionalOnMissingBean (types: com.fasterxml.jackson.databind.ObjectMapper; SearchStrategy: all)
+           <span class="hl">did not find any beans</span> (OnBeanCondition)</code></pre></div>
+<p>Đọc: method <code>jacksonObjectMapper</code> trong <code>JacksonAutoConfiguration</code> được chạy, vì điều kiện <em>"chưa có bean <code>ObjectMapper</code> nào"</em> đúng. Đây là <code>ObjectMapper</code> mà Spring MVC đã dùng để tạo mọi JSON từ bài 9.</p>
+<p>Giờ một trường hợp <em>không</em> được bật:</p>
+<pre><code>grep -n -A3 "^   DataSourceAutoConfiguration:" run.log</code></pre>
+<div class="expect"><pre><code>254:   DataSourceAutoConfiguration:
+255-      <span class="bad-hl">Did not match:</span>
+256-         - @ConditionalOnClass did not find required class 'org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType' (OnClassCondition)</code></pre></div>
+<p>Không có <code>DataSource</code> vì thiếu một class: app này chưa có jar JDBC nào. Boot không đoán, không báo lỗi; nó chỉ ghi lại lý do.</p>
+
+<h2>4 · Bước 3: làm Boot lùi lại</h2>
+<p>Tạo <code>src/main/java/dev/lab/MapperConfig.java</code>, tự khai báo một <code>ObjectMapper</code> của bạn (bài 4):</p>
+<pre><code>@Configuration
+public class MapperConfig {
+
+    @Bean
+    public ObjectMapper myMapper() {
+        return new ObjectMapper();
+    }
+}</code></pre>
+<p>Chạy lại lệnh ở bước 2. <strong>Đoán trước:</strong> app lỗi vì có hai <code>ObjectMapper</code> (như bài 3)? Hay chuyện gì khác?</p>
+<div class="expect"><pre><code>409:   JacksonAutoConfiguration.JacksonObjectMapperConfiguration#jacksonObjectMapper:
+410-      <span class="bad-hl">Did not match:</span>
+411-         - @ConditionalOnMissingBean (types: com.fasterxml.jackson.databind.ObjectMapper; SearchStrategy: all)
+             <span class="hl">found beans of type 'com.fasterxml.jackson.databind.ObjectMapper' myMapper</span> (OnBeanCondition)</code></pre></div>
+<p>Không lỗi. Cùng một class, cùng một điều kiện, giờ nằm ở mục Negative matches, và report gọi đích danh bean của bạn: <code>myMapper</code>. Boot thấy bạn đã có <code>ObjectMapper</code> nên không tạo cái của nó nữa. Tài liệu Spring Boot gọi đó là "back away": <em>"if you add your own DataSource bean, the default embedded database support backs away"</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/using/auto-configuration.html#using.auto-configuration.replacing">[Spring Boot: Gradually Replacing Auto-configuration]</a></p>
+
+<div class="remember">Vì sao bean của bạn luôn "thắng"? Vì auto-config được đảm bảo xét <strong>sau</strong> mọi bean bạn khai báo. Khi <code>@ConditionalOnMissingBean</code> chạy, nó đã thấy hết bean của bạn. Cũng vì thế mà tài liệu khuyên chỉ dùng <code>@ConditionalOnMissingBean</code> trong class auto-config, không dùng trong <code>@Configuration</code> của mình: <em>"these are guaranteed to load after any user-defined bean definitions have been added"</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/features/developing-auto-configuration.html#features.developing-auto-configuration.condition-annotations.bean-conditions">[Spring Boot: Bean Conditions]</a></div>
+
+<details class="deep"><summary>Lùi lại cũng có giá phải trả</summary>
+<p><code>ObjectMapper</code> mà Boot tạo được cấu hình theo các thuộc tính <code>spring.jackson.*</code>. Khi bạn tự <code>new ObjectMapper()</code>, bạn nhận toàn quyền, nhưng cũng nhận luôn trách nhiệm cấu hình nó. Nếu chỉ muốn chỉnh vài chỗ thì nên dùng thuộc tính <code>spring.jackson.*</code> thay vì thay hẳn bean.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/how-to/spring-mvc.html#howto.spring-mvc.customize-jackson-objectmapper">[Spring Boot: Customize the Jackson ObjectMapper]</a> Hỏi teacher nếu muốn thử nghiệm điều này.</p>
+</details>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Auto-config = class <code>@Configuration</code> viết sẵn + điều kiện <code>@ConditionalOn…</code>.</li>
+  <li>Danh sách ứng viên: file <code>AutoConfiguration.imports</code> (156 dòng trong Boot 3.5.16).</li>
+  <li>Hai điều kiện hay gặp: <code>@ConditionalOnClass</code> (có jar chưa) và <code>@ConditionalOnMissingBean</code> (bạn đã tự khai báo chưa).</li>
+  <li>Auto-config xét sau bean của bạn → bean của bạn thắng, Boot lùi lại.</li>
+  <li><code>--debug</code> in report: Positive matches / Negative matches, kèm lý do từng cái.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q37"></div>
+<script type="application/json" id="q37">[
+ {"q":"Spring Boot lấy danh sách auto-configuration ứng viên từ đâu?",
+  "options":["Quét mọi package con của class main","Đọc file application.properties","File AutoConfiguration.imports trong các jar","Từ các annotation trên controller"],
+  "answer":2,"why":"Mỗi jar khai báo auto-config của mình trong <code>META-INF/spring/…AutoConfiguration.imports</code>. Component scan chỉ tìm bean của bạn."},
+ {"q":"Bạn tự khai báo bean <code>ObjectMapper myMapper()</code>. Chuyện gì xảy ra với <code>jacksonObjectMapper</code> của Boot?",
+  "options":["Boot không tạo nó, vì đã có bean","Boot ghi đè bean myMapper của bạn","App lỗi vì có hai ObjectMapper","Cả hai cùng tồn tại, Boot chọn một"],
+  "answer":0,"why":"Report thật: <code>found beans of type '…ObjectMapper' myMapper</code> → Did not match."},
+ {"q":"Report ghi <code>DataSourceAutoConfiguration: @ConditionalOnClass did not find required class …EmbeddedDatabaseType</code>. Muốn có DataSource thì làm gì?",
+  "options":["Thêm @EnableDataSource vào class main","Đặt spring.datasource.url là đủ","Viết lại DataSourceAutoConfiguration","Thêm dependency chứa class đó vào pom"],
+  "answer":3,"why":"Điều kiện trượt là thiếu class, nên phải thêm jar (ví dụ data-jpa). Thử thách bên dưới đã chạy thật điều này."},
+ {"q":"Vì sao <code>@ConditionalOnMissingBean</code> đáng tin trong auto-config nhưng rủi ro trong <code>@Configuration</code> của bạn?",
+  "options":["Vì nó chỉ chạy trong package của Spring","Vì auto-config được xét sau bean của bạn","Vì config của bạn chạy song song","Vì nó cần cờ --debug mới hoạt động"],
+  "answer":1,"why":"Điều kiện về bean được xét theo những gì đã đăng ký lúc đó. Auto-config được đảm bảo chạy sau; giữa các config của bạn thì không."},
+ {"q":"<em>(Ôn bài 3)</em> Hai bean <code>@Component</code> cùng implement một interface, <code>getBean(Interface.class)</code> báo gì?",
+  "options":["Lấy bean được tạo trước","Lấy bean có tên ngắn hơn","NoUniqueBeanDefinitionException","Trả về null, không báo lỗi"],
+  "answer":2,"why":"\"expected single matching bean but found 2\". Bài 38 sửa đúng tình huống này bằng điều kiện thay vì <code>@Primary</code>."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Thêm vào <code>pom.xml</code> của <code>l0037</code> hai dependency <code>spring-boot-starter-data-jpa</code> và <code>h2</code> (<code>runtime</code>), như <code>lab/l0018/pom.xml</code>. Chạy lại lệnh <code>--debug</code>. <strong>Đoán trước:</strong> <code>DataSourceAutoConfiguration</code> giờ nằm ở mục nào, và report nói nó tìm thấy những class nào?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<div class="expect"><pre><code>48:   DataSourceAutoConfiguration matched:
+49-      - @ConditionalOnClass found required classes 'javax.sql.DataSource', 'org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType' (OnClassCondition)
+50-      - @ConditionalOnMissingBean (types: io.r2dbc.spi.ConnectionFactory; SearchStrategy: all) did not find any beans (OnBeanCondition)</code></pre></div>
+<p>Thêm jar là đủ: class có trên classpath, điều kiện đạt. Không có annotation <code>@EnableDataSource</code> nào cả. Đó là toàn bộ "phép màu" của bài 15.</p>
+</details>
+<p>Rồi trả lời trong chat, 3–4 câu, câu phỏng vấn: <em>"Auto-configuration hoạt động như thế nào?"</em>. Câu trả lời cần nhắc: file imports, hai loại điều kiện, thứ tự nạp, và cách bạn kiểm chứng. Teacher sẽ chấm và chỉ chỗ còn hổng.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/features/developing-auto-configuration.html">Spring Boot Reference: Creating Your Own Auto-configuration</a>. Đọc ba mục "Understanding Auto-configured Beans", "Locating Auto-configuration Candidates", "Condition Annotations" (~15 phút). Đây là nơi team Spring tự giải thích cơ chế của họ.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào, hoặc report có dòng nào lạ? Hỏi teacher (Claude) ngay. Ví dụ: "<code>OnClassCondition</code> kiểm tra class mà không cần nạp class đó bằng cách nào?", "tắt hẳn một auto-config thế nào?", "Unconditional classes là gì?"</p>
+
+<div class="footer-nav"><a href="0036-moc-5-gio-hang.html">← Bài 36: Mốc 5</a><a href="0038-conditional-on-property.html">Bài 38: @ConditionalOnProperty →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mốc 1 · API cửa hàng</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Mốc dự án 1: API cửa hàng (trong bộ nhớ)</h1>
+<p class="subtitle">Bài 14 · Tự xây phiên bản đầu tiên của dự án xuyên suốt, có máy tự chấm</p>
+<div class="meta"><span>~3–5 giờ, chia nhiều buổi</span><span>Cần biết: bài 1–13</span><span>Thư mục dự án: <code>shop/</code></span></div>
+
+<div class="callout"><strong>Bài này khác các bài trước.</strong> Không có từng bước có sẵn. Bạn nhận <em>đề bài</em> (API phải làm được gì) và một <em>máy tự chấm</em> (<code>kiem-tra.sh</code>), rồi tự viết code. Mỗi phần có gợi ý giấu trong mục "Gợi ý". Hãy thử tự làm trước khi mở. Bí quá thì hỏi teacher, đó là một phần của việc học.</div>
+
+<h2>1 · Bạn sẽ dùng lại những gì</h2>
+<table>
+  <tr><th>Phần của dự án</th><th>Kiến thức</th><th>Bài</th></tr>
+  <tr><td>Mọi class nối với nhau qua constructor</td><td>DI, <code>@Component</code> và các stereotype</td><td><a href="0001-vi-sao-can-dependency-injection.html">1</a>, <a href="0002-container-va-component.html">2</a>, <a href="0004-configuration-va-bean.html">4</a></td></tr>
+  <tr><td>Gửi thông báo khi có đơn</td><td>Interface <code>MessageSender</code> + một cài đặt</td><td><a href="0001-vi-sao-can-dependency-injection.html">1</a>, <a href="0003-nhieu-ung-vien-primary-qualifier.html">3</a></td></tr>
+  <tr><td>Phí ship, hotline</td><td><code>@ConfigurationProperties</code></td><td><a href="0008-profile-va-configuration-properties.html">8</a></td></tr>
+  <tr><td>Dữ liệu dùng chung giữa các request</td><td>Singleton, <code>ConcurrentHashMap</code>, <code>AtomicLong</code></td><td><a href="0005-singleton-va-prototype.html">5</a>, <a href="0010-rest-api-post-json.html">10</a></td></tr>
+  <tr><td>Các endpoint</td><td>GET, POST, PUT, DELETE, <code>@RequestParam</code>, <code>ResponseEntity</code></td><td><a href="0009-rest-api-get.html">9</a>–<a href="0012-put-delete-response-entity.html">12</a></td></tr>
+  <tr><td>Cấu trúc code</td><td>Controller → Service → Repository</td><td><a href="0013-chia-tang-controller-service-repository.html">13</a></td></tr>
+</table>
+
+<h2>2 · Dự án khởi đầu</h2>
+<p>Thư mục <code>shop/</code> đã có:</p>
+<pre><code>shop/
+├── pom.xml                         (spring-boot-starter-web, giống lab bài 9–13)
+├── kiem-tra.sh                     máy tự chấm
+└── src/main/
+    ├── java/dev/shop/ShopApplication.java   (chỉ có main, chưa có gì khác)
+    └── resources/application.properties</code></pre>
+<p><code>application.properties</code> đã có sẵn cấu hình cửa hàng:</p>
+<pre><code>spring.main.banner-mode=off
+shop.name=Son Shop
+shop.hotline=1900-1234
+shop.shipping-fee=30000
+shop.free-shipping-from=500000</code></pre>
+<p>Mọi class bạn viết đặt trong package <code>dev.shop</code> (hoặc package con của nó, như bài 2 đã nói về component scan).</p>
+
+<h2>3 · Đề bài</h2>
+
+<h3>Phần A · Thông tin cửa hàng</h3>
+<table>
+  <tr><th>Request</th><th>Kết quả mong đợi</th></tr>
+  <tr><td><code>GET /shop</code></td><td><code>200</code> <code>{"name":"Son Shop","hotline":"1900-1234","shippingFee":30000,"freeShippingFrom":500000}</code></td></tr>
+</table>
+<details><summary>Gợi ý phần A</summary>
+<p>Một record <code>ShopProperties</code> có 4 field, gắn <code>@ConfigurationProperties(prefix = "shop")</code>, và thêm <code>@ConfigurationPropertiesScan</code> vào <code>ShopApplication</code> (bài 8). <code>shipping-fee</code> trong file sẽ tự khớp với field <code>shippingFee</code> (relaxed binding). Controller chỉ cần nhận <code>ShopProperties</code> qua constructor rồi trả thẳng nó ra. Jackson biến record thành JSON.</p>
+</details>
+
+<h3>Phần B · Sản phẩm</h3>
+<p>Lúc khởi động có sẵn 3 sản phẩm, <strong>đúng thứ tự và giá</strong> sau:</p>
+<pre><code>1  Áo thun        150000
+2  Quần jean      450000
+3  Mũ lưỡi trai    90000</code></pre>
+<table>
+  <tr><th>Request</th><th>Kết quả mong đợi</th></tr>
+  <tr><td><code>GET /products</code></td><td><code>200</code>, danh sách tất cả</td></tr>
+  <tr><td><code>GET /products?maxPrice=200000</code></td><td><code>200</code>, chỉ sản phẩm có giá ≤ 200000</td></tr>
+  <tr><td><code>GET /products/{id}</code></td><td><code>200</code> + sản phẩm, hoặc <code>404</code></td></tr>
+  <tr><td><code>POST /products</code> + <code>{"name":"…","price":…}</code></td><td><code>201</code> + sản phẩm có id mới. Tên trống/toàn dấu cách hoặc giá ≤ 0 → <code>400</code></td></tr>
+  <tr><td><code>PUT /products/{id}</code> + JSON như trên</td><td><code>200</code> + sản phẩm sau khi sửa, hoặc <code>404</code></td></tr>
+  <tr><td><code>DELETE /products/{id}</code></td><td><code>204</code>, hoặc <code>404</code></td></tr>
+</table>
+<p>Cấu trúc bắt buộc: <code>ProductController</code> → <code>ProductService</code> (chứa luật) → <code>ProductRepository</code> (chứa map). Luật kiểm tra tên/giá phải nằm ở service.</p>
+<details><summary>Gợi ý phần B</summary>
+<ul>
+  <li>Bắt đầu bằng việc chép <code>Product</code>, <code>NewProduct</code>, <code>ProductRepository</code>, <code>ProductService</code>, <code>ProductController</code> từ <code>lab/l0013</code>, đổi <code>package dev.lab</code> thành <code>package dev.shop</code>.</li>
+  <li>Thêm lọc giá từ bài 11, thêm PUT/DELETE từ bài 12. Repository cần thêm các method để thay và xoá.</li>
+  <li><strong>Dữ liệu mẫu:</strong> nên nạp trong constructor của <code>ProductService</code> (gọi <code>create(...)</code> 3 lần), đừng nạp trong <code>main</code>. Lý do: ở bài 13, Tomcat đã nhận request <em>trước khi</em> <code>main</code> nạp xong. Nạp trong constructor thì dữ liệu có sẵn trước khi bean được dùng.</li>
+  <li>PUT cũng nên qua luật kiểm tra tên/giá. Máy chấm không kiểm tra điều này, nhưng teacher sẽ hỏi.</li>
+</ul>
+</details>
+
+<h3>Phần C · Đơn hàng</h3>
+<p>Khách đặt <em>một loại</em> sản phẩm với một số lượng. Body gửi lên:</p>
+<pre><code>{"productId":2,"quantity":2}</code></pre>
+<p>Luật của cửa hàng:</p>
+<ol>
+  <li>Số lượng từ 1 đến 5. Ngoài khoảng đó → <code>400</code>.</li>
+  <li>Không có sản phẩm <code>productId</code> → <code>404</code>.</li>
+  <li><code>subtotal</code> = giá × số lượng.</li>
+  <li>Phí ship: nếu <code>subtotal</code> ≥ <code>shop.free-shipping-from</code> thì <code>0</code>, ngược lại bằng <code>shop.shipping-fee</code>. <strong>Lấy từ cấu hình, không viết cứng số.</strong></li>
+  <li><code>total</code> = <code>subtotal</code> + phí ship.</li>
+  <li>Đặt xong, gửi thông báo qua một <code>MessageSender</code> (interface của bài 1). Cài đặt đầu tiên chỉ in ra console.</li>
+</ol>
+<table>
+  <tr><th>Request</th><th>Kết quả mong đợi</th></tr>
+  <tr><td><code>POST /orders</code></td><td><code>201</code> + đơn hàng, hoặc <code>400</code> / <code>404</code> theo luật</td></tr>
+  <tr><td><code>GET /orders</code></td><td><code>200</code>, tất cả đơn</td></tr>
+  <tr><td><code>GET /orders/{id}</code></td><td><code>200</code> + đơn, hoặc <code>404</code></td></tr>
+</table>
+<p>JSON của một đơn hàng phải có <strong>đúng các field này</strong> (đây là kết quả thật từ bản giải của teacher):</p>
+<div class="expect"><pre><code>POST /orders {"productId":2,"quantity":2}
+→ 201 {"id":1,"productId":2,"productName":"Quần jean","quantity":2,"subtotal":900000,"shippingFee":0,"total":900000}
+
+POST /orders {"productId":3,"quantity":1}
+→ 201 {"id":2,"productId":3,"productName":"Mũ lưỡi trai","quantity":1,"subtotal":90000,"shippingFee":30000,"total":120000}</code></pre></div>
+<p>Và ở terminal của server, mỗi đơn in một dòng:</p>
+<div class="expect"><pre><code>[THÔNG BÁO → 1900-1234] Đơn #1: 2 x Quần jean, tổng 900000đ
+[THÔNG BÁO → 1900-1234] Đơn #2: 1 x Mũ lưỡi trai, tổng 120000đ</code></pre></div>
+<details><summary>Gợi ý phần C</summary>
+<ul>
+  <li>Hai record: <code>NewOrder(Long productId, int quantity)</code> cho dữ liệu gửi lên, <code>Order(...)</code> có 7 field như JSON ở trên cho dữ liệu trả về.</li>
+  <li><code>OrderService</code> cần 4 thứ qua constructor: <code>OrderRepository</code>, <code>ProductService</code> (để tìm sản phẩm), <code>MessageSender</code>, <code>ShopProperties</code>. Service gọi service khác là bình thường.</li>
+  <li>Có <strong>hai loại lỗi</strong> phải ra hai status khác nhau. <code>IllegalArgumentException</code> dùng cho số lượng sai. Cho "không tìm thấy sản phẩm", hãy tự tạo một exception riêng: <code>class NotFoundException extends RuntimeException</code>. Controller bắt từng loại và dịch sang 400 hoặc 404 (bài 13).</li>
+  <li>Dòng thông báo: <code>messageSender.send(shop.hotline(), "Đơn #" + id + ": " + ...)</code>. <code>ConsoleMessageSender</code> in <code>"[THÔNG BÁO → " + to + "] " + message</code>.</li>
+</ul>
+</details>
+
+<h2>4 · Tự chấm</h2>
+<p><strong>Terminal 1</strong> (khởi động lại mỗi lần chấm, để dữ liệu về trạng thái đầu):</p>
+<pre><code>cd shop
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Terminal 2:</strong></p>
+<pre><code>cd shop
+bash kiem-tra.sh</code></pre>
+<p>Máy chấm gửi 20 request theo thứ tự (tạo, sửa, xoá, đặt hàng) và so status cùng nội dung body. Với dự án khởi đầu chưa viết gì, bạn sẽ thấy:</p>
+<div class="expect"><pre><code>Phần A · Cấu hình cửa hàng
+  ✘ 01 GET     /shop
+       mong đợi: 200, body có: "freeShippingFrom":500000
+       nhận được: 404 {"timestamp":"...","status":404,"error":"Not Found","path":"/shop"}
+Phần B · Sản phẩm
+  ✘ 02 GET     /products
+...
+Kết quả: 5/20 đạt.
+Sửa các mục ✘ rồi KHỞI ĐỘNG LẠI server trước khi chạy lại (dữ liệu phải về trạng thái đầu).</code></pre></div>
+<p>Chưa viết gì đã "đạt" 5 mục? Đó là các mục mong đợi <code>404</code>, mà app trống thì cái gì cũng 404. Khi làm xong, các mục đó vẫn phải đạt, và lúc ấy mới có ý nghĩa. Khi hoàn thành:</p>
+<div class="expect"><pre><code>Phần A · Cấu hình cửa hàng
+  ✔ 01 GET     /shop
+Phần B · Sản phẩm
+  ✔ 02 GET     /products
+  ...
+  ✔ 20 GET     /orders
+
+Kết quả: 20/20 đạt.
+Hoàn thành Mốc 1! Báo teacher để được review code.</code></pre></div>
+<div class="remember">20/20 mới là <em>chạy đúng</em>. Teacher còn review <em>cách viết</em>: luật có nằm ở service không, có chỗ nào tự <code>new</code> một bean không, số tiền có bị viết cứng không. Một mục ✘ có dòng "nhận được" là manh mối. Đọc nó, rồi xem log ở terminal 1.</div>
+
+<h2>5 · Thứ tự làm gợi ý</h2>
+<ol>
+  <li>Phần A (15 phút). Chạy máy chấm, thấy mục 01 chuyển sang ✔.</li>
+  <li>Phần B: chép từ lab 13, thêm dần lọc giá, PUT, DELETE. Sau mỗi bước, khởi động lại và chạy máy chấm.</li>
+  <li>Phần C: làm <code>POST /orders</code> cho trường hợp đúng trước (mục 13–14), rồi mới đến các lỗi (15–17), cuối cùng là GET.</li>
+</ol>
+
+<h2>6 · Nộp bài</h2>
+<div class="lab">
+<p>Khi đạt 20/20, nhắn teacher trong chat: <em>"Xong Mốc 1"</em>. Teacher sẽ đọc code trong <code>shop/</code> và hỏi bạn vài câu, ví dụ:</p>
+<ul>
+  <li>Vì sao <code>OrderService</code> nhận <code>MessageSender</code> chứ không nhận <code>ConsoleMessageSender</code>?</li>
+  <li>Muốn đổi phí ship thành 25000 cho môi trường <code>dev</code> thì làm thế nào, không sửa code?</li>
+  <li>Tắt server rồi bật lại thì đơn hàng còn không? Vì sao?</li>
+</ul>
+<p>Bạn sẽ thấy: phiên bản này vẫn mất sạch dữ liệu khi tắt app, và mỗi controller lặp lại cùng một khối <code>try/catch</code>. Đó chính là hai chủ đề tiếp theo: <strong>database</strong> (Mốc 2) và <strong>xử lý lỗi tập trung</strong> (Mốc 3).</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://spring.io/guides/tutorials/rest">Spring Guide: Building REST services with Spring</a>. Hướng dẫn chính thức xây một API nhân viên/đơn hàng, cấu trúc rất giống dự án này (phần HATEOAS ở cuối có thể bỏ qua).</p>
+<p>Tra nhanh: <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/config.html">Cấu hình</a> · <a href="../reference/ioc-di.html">IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Bí ở đâu cứ hỏi teacher (Claude), kể cả khi chỉ muốn được gợi ý thêm một chút chứ chưa muốn xem đáp án. Ví dụ: "mục 13 của tôi trả 500, log ghi thế này…", "đặt <code>NotFoundException</code> ở đâu?".</p>
+
+<div class="footer-nav"><a href="0013-chia-tang-controller-service-repository.html">← Bài 13: Chia tầng</a><a href="0015-entity-va-jpa-repository.html">Bài 15: Database đầu tiên →</a></div>
+</body>
+</html>

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Spring Security</h1>
+<p class="subtitle">Cheat sheet · từ <a href="../lessons/0041-spring-security-mac-dinh.html">Bài 41</a>, <a href="../lessons/0042-user-mat-khau-phan-quyen.html">42</a>, <a href="../lessons/0043-jwt.html">43</a>, <a href="../lessons/0044-test-voi-security.html">44</a></p>
+
+<h2>Hai câu hỏi, hai mã lỗi</h2>
+<table>
+  <tr><th></th><th>Authentication</th><th>Authorization</th></tr>
+  <tr><td>Câu hỏi</td><td>Bạn là ai?</td><td>Bạn được làm việc này không?</td></tr>
+  <tr><td>Hỏng thì</td><td><strong>401</strong> (thiếu/sai đăng nhập)</td><td><strong>403</strong> (đã biết bạn, không cho)</td></tr>
+  <tr><td>Filter</td><td><code>BasicAuthenticationFilter</code>…</td><td><code>AuthorizationFilter</code> (trạm cuối)</td></tr>
+</table>
+
+<h2>Mặc định khi thêm starter</h2>
+<pre><code>&lt;artifactId&gt;spring-boot-starter-security&lt;/artifactId&gt;</code></pre>
+<ul>
+  <li>Mọi URL cần đăng nhập. User <code>user</code>, mật khẩu ngẫu nhiên in log: <code>Using generated security password: …</code></li>
+  <li>curl → 401 + <code>WWW-Authenticate: Basic</code>. Trình duyệt (<code>Accept: text/html</code>) → 302 tới <code>/login</code>.</li>
+  <li>CSRF bật: POST/PUT/DELETE thiếu token → 403, thường hiện ra là <strong>401</strong> (lỗi chuyển sang <code>/error</code>, vốn cũng bị khóa).</li>
+  <li>16 filter. Xem: <code>logging.level.org.springframework.security.web.DefaultSecurityFilterChain=DEBUG</code></li>
+  <li>Đặt user nhanh (chỉ để thử): <code>spring.security.user.name</code> / <code>.password</code>.</li>
+</ul>
+
+<h2>Cấu hình của bạn</h2>
+<pre><code>@Bean
+SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    http
+        .authorizeHttpRequests(auth -&gt; auth
+            .requestMatchers(HttpMethod.GET, "/products/**").permitAll()
+            .requestMatchers(HttpMethod.DELETE, "/products/**").hasRole("ADMIN")
+            .anyRequest().authenticated())          // luôn đặt cuối
+        .httpBasic(Customizer.withDefaults())
+        .csrf(csrf -&gt; csrf.disable());           // chỉ khi client không phải trình duyệt
+    return http.build();
+}
+
+@Bean
+PasswordEncoder passwordEncoder() {
+    return PasswordEncoderFactories.createDelegatingPasswordEncoder();   // {bcrypt}$2a$10$…
+}
+
+@Bean
+UserDetailsService users(PasswordEncoder enc) {
+    return new InMemoryUserDetailsManager(
+        User.withUsername("khach").password(enc.encode("khach123")).roles("USER").build(),
+        User.withUsername("quanly").password(enc.encode("quanly123")).roles("USER", "ADMIN").build());
+}</code></pre>
+<ul>
+  <li>Quy tắc xét từ trên xuống, khớp đầu tiên thắng.</li>
+  <li>Bean <code>SecurityFilterChain</code> → cấu hình web mặc định của Boot lùi lại (phải tự bật <code>httpBasic</code>). Bean <code>UserDetailsService</code> → user trong properties biến mất.</li>
+  <li>Tên user không phải role: user <code>admin</code> không có role ADMIN → 403.</li>
+  <li><code>permitAll</code> nhưng gửi header <code>Authorization</code> sai → vẫn 401.</li>
+</ul>
+
+<h2>JWT (bài 43)</h2>
+<pre><code>&lt;artifactId&gt;spring-boot-starter-oauth2-resource-server&lt;/artifactId&gt;
+
+.oauth2ResourceServer(o -&gt; o.jwt(Customizer.withDefaults()))
+.sessionManagement(s -&gt; s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+.requestMatchers(HttpMethod.DELETE, "/products/**").hasAuthority("SCOPE_ADMIN")
+
+@Bean JwtEncoder jwtEncoder(SecretKey key) { return new NimbusJwtEncoder(new ImmutableSecret&lt;&gt;(key)); }
+@Bean JwtDecoder jwtDecoder(SecretKey key) { return NimbusJwtDecoder.withSecretKey(key).build(); }
+
+curl -u khach:khach123 -X POST localhost:8080/auth/token          # lấy token
+curl -H "Authorization: Bearer $T" ...                            # dùng token</code></pre>
+<table>
+  <tr><th>Tình huống</th><th>Kết quả</th></tr>
+  <tr><td>Sửa payload</td><td>401 <code>Invalid signature</code></td></tr>
+  <tr><td>Chuỗi rác</td><td>401 <code>Malformed token</code></td></tr>
+  <tr><td>Thiếu quyền</td><td>403 <code>insufficient_scope</code></td></tr>
+  <tr><td>Hết hạn (quá 60 giây du di)</td><td>401 <code>Jwt expired at …</code></td></tr>
+</table>
+<p>Payload ai cũng đọc được: không đặt bí mật trong token. Khóa ký đặt qua biến môi trường.</p>
+
+<h2>Test (bài 44)</h2>
+<pre><code>@WebMvcTest(ProductController.class)
+@Import(SecurityConfig.class)            // @WebMvcTest không quét @Configuration của bạn
+...
+.with(jwt())                                                        // sub=user, scope=read
+.with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))</code></pre>
+<p>Mỗi quy tắc: một test "được", một test "không được". Phá thử quy tắc để chắc test đỏ.</p>
+
+<h2>Gỡ lỗi</h2>
+<pre><code>logging.level.org.springframework.security=DEBUG
+# Securing POST /products
+# Invalid CSRF token found for …        ← lý do thật
+# Responding with 403 status code</code></pre>
+<p>HTTP Basic = Base64 của <code>tên:mật-khẩu</code>, giải ngược được → chỉ dùng qua HTTPS.</p>
+
+<p>Nguồn: <a href="https://docs.spring.io/spring-security/reference/servlet/architecture.html">Spring Security: Servlet Architecture</a> · <a href="https://docs.spring.io/spring-security/reference/servlet/authorization/authorize-http-requests.html">Authorize HttpServletRequests</a> · <a href="https://docs.spring.io/spring-security/reference/features/exploits/csrf.html">CSRF</a> · <a href="https://docs.spring.io/spring-security/reference/features/authentication/password-storage.html">Password Storage</a> · <a href="https://docs.spring.io/spring-boot/3.5/reference/web/spring-security.html">Spring Boot: Spring Security</a></p>
+<p>Xem thêm: <a href="lo-trinh.html">Lộ trình</a> · <a href="glossary.html">Bảng thuật ngữ</a> · <a href="ioc-di.html">IoC/DI</a></p>
+</body>
+</html>

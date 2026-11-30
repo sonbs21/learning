@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mốc 2 · Cửa hàng có database</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Mốc dự án 2: cửa hàng có database</h1>
+<p class="subtitle">Bài 19 · Chuyển <code>shop/</code> từ map trong RAM sang JPA, giữ nguyên API, và chứng minh dữ liệu sống sót qua lần khởi động lại</p>
+<div class="meta"><span>~2–3 giờ</span><span>Cần: <a href="0014-moc-1-api-cua-hang.html">Mốc 1</a> đạt 20/20, bài <a href="0015-entity-va-jpa-repository.html">15</a>–<a href="0018-noi-jpa-vao-rest-api.html">18</a></span><span>Thư mục dự án: <code>shop/</code></span></div>
+
+<div class="callout"><strong>Giống Mốc 1:</strong> có đề, có gợi ý giấu sẵn, có máy tự chấm. <strong>Khác Mốc 1:</strong> máy chấm lần này <em>tự</em> bật server, chấm, tắt, bật lại, rồi chấm tiếp, để kiểm tra dữ liệu còn hay mất. Bạn không cần mở terminal thứ hai.</div>
+
+<h2>1 · Đề bài</h2>
+<p>Bắt đầu từ code Mốc 1 của bạn trong <code>shop/</code> (đã đạt 20/20). Yêu cầu:</p>
+<ol>
+  <li><strong>API giữ nguyên 100%.</strong> Cùng đường dẫn, cùng JSON, cùng status. Client (và <code>kiem-tra.sh</code>) không được thấy khác biệt nào.</li>
+  <li><strong>Sản phẩm và đơn hàng nằm trong database H2 dạng file</strong> (<code>./data/shopdb</code>), <code>ddl-auto=update</code>.</li>
+  <li><code>Product</code> và <code>Order</code> thành entity. <code>ProductRepository</code> và <code>OrderRepository</code> thành interface <code>extends JpaRepository</code>. Hết <code>ConcurrentHashMap</code>, hết <code>AtomicLong</code>.</li>
+  <li>Lọc <code>?maxPrice=</code> phải do <strong>database</strong> làm (derived query, bài 17), không lọc trong Java.</li>
+  <li>Dữ liệu mẫu (3 sản phẩm) chỉ được nạp khi database <strong>trống</strong>. Khởi động lại không được nạp thêm lần nữa.</li>
+  <li>Luật cửa hàng vẫn ở service, controller vẫn chỉ lo HTTP (bài 13).</li>
+</ol>
+
+<h2>2 · Gợi ý theo thứ tự làm</h2>
+<details><summary>① pom.xml và application.properties</summary>
+<p>Thêm 2 dependency như <code>lab/l0018/pom.xml</code>: <code>spring-boot-starter-data-jpa</code> và <code>h2</code> (<code>&lt;scope&gt;runtime&lt;/scope&gt;</code>). Thêm vào <code>application.properties</code>:</p>
+<pre><code>spring.datasource.url=jdbc:h2:file:./data/shopdb
+spring.jpa.hibernate.ddl-auto=update</code></pre>
+<p>Muốn xem SQL lúc gỡ lỗi thì thêm <code>spring.jpa.show-sql=true</code>.</p>
+</details>
+
+<details><summary>② Product: record → entity</summary>
+<p>Theo mẫu bài 15: <code>@Entity</code>, <code>@Id @GeneratedValue(strategy = GenerationType.IDENTITY)</code>, constructor rỗng <code>protected</code>, getter. Code cũ gọi <code>p.price()</code>, <code>p.name()</code> (kiểu record) phải đổi thành <code>p.getPrice()</code>, <code>p.getName()</code>. Trình biên dịch sẽ chỉ ra từng chỗ.</p>
+<p><strong>Sửa (PUT):</strong> entity không phải record, nên không cần <code>new</code> một object mới. Tìm entity cũ bằng <code>findById</code>, đổi field qua một method (ví dụ <code>change(name, price)</code>), rồi <code>save</code>. Giữ <code>Optional</code> để controller vẫn trả 404 khi không có.</p>
+<p><strong>Xoá:</strong> <code>deleteById</code> không cho biết có xoá được gì không. Kiểm tra bằng <code>existsById(id)</code> trước, để còn trả 404.</p>
+</details>
+
+<details><summary>③ Dữ liệu mẫu chỉ nạp khi trống</summary>
+<p>Ghép bài 6 với thử thách bài 16: một method <code>@PostConstruct</code> trong <code>ProductService</code>, bên trong là <code>if (repository.count() == 0) { … tạo 3 sản phẩm … }</code>. <code>@PostConstruct</code> chạy lúc container khởi tạo bean, <em>trước khi</em> Tomcat nhận request, nên không bị lỗi "đã nhận request khi chưa nạp xong" như bài 13.</p>
+</details>
+
+<details><summary>④ Order: cái bẫy tên bảng (đọc kể cả khi chưa bí)</summary>
+<p>Làm <code>Order</code> thành entity giống <code>Product</code>, với 7 field như JSON của Mốc 1. Nếu chỉ gắn <code>@Entity</code>, Hibernate sẽ tạo bảng tên <code>order</code>, mà <code>ORDER</code> là <strong>từ khoá của SQL</strong> (như trong <code>order by</code>). Kết quả đã chạy thật: app <em>vẫn khởi động</em>, chỉ in một dòng WARN dễ bị bỏ qua:</p>
+<div class="expect"><pre><code>WARN ... GenerationTarget encountered exception accepting command : Error executing DDL "create table order (id bigint ...
+Caused by: org.h2.jdbc.JdbcSQLSyntaxErrorException: Syntax error in SQL statement "create table [*]order (id bigint ...</code></pre></div>
+<p>Rồi tới lúc đặt hàng mới hỏng, vì không có bảng nào để <code>insert</code>. <code>[*]</code> là chỗ H2 chỉ vào: lỗi cú pháp ngay tại chữ <code>order</code>. Cách sửa: đặt tên bảng khác.</p>
+<pre><code>@Entity
+@Table(name = "orders")   // import jakarta.persistence.Table
+public class Order { ... }</code></pre>
+<p>Bài học chung: khi app "khởi động được nhưng có chỗ hỏng", hãy đọc các dòng <code>WARN</code> lúc khởi động.</p>
+</details>
+
+<details><summary>⑤ OrderService</summary>
+<p>Gần như không đổi: thay <code>orders.save(…5 tham số…)</code> bằng <code>orders.save(new Order(…))</code>, đổi <code>p.price()</code> thành <code>p.getPrice()</code>. Đây lại là lợi ích của chia tầng: luật tính phí ship, luật số lượng, thông báo, không có gì phải viết lại.</p>
+</details>
+
+<h2>3 · Tự chấm</h2>
+<pre><code>cd shop
+bash kiem-tra-2.sh</code></pre>
+<div class="callout"><strong>Lưu ý:</strong> tắt server của bạn trước (cổng 8080 phải trống). Script <strong>xoá thư mục <code>shop/data/</code></strong> để bắt đầu từ database trống. Đây là dữ liệu thử nghiệm, không có gì quý, nhưng hãy biết trước điều này. Log server nằm ở <code>shop/target/kiem-tra-2.log</code>.</div>
+<p>Script chạy 2 lượt:</p>
+<ol>
+  <li><strong>Lượt 1:</strong> xoá <code>data/</code>, bật server, chạy lại đủ 20 mục của <code>kiem-tra.sh</code> (API giữ nguyên), sửa sản phẩm 1, tắt server.</li>
+  <li><strong>Lượt 2:</strong> bật lại server, kiểm tra 5 điều chứng minh dữ liệu còn và không bị nạp lại.</li>
+</ol>
+<p>Nếu bạn chạy script với dự án Mốc 1 (dữ liệu còn trong RAM), lượt 1 đạt 20/20 nhưng lượt 2 hỏng. Đây là kết quả thật:</p>
+<div class="expect"><pre><code>== Lượt 2: khởi động lại → dữ liệu phải còn
+  ✘ Đơn hàng #1 còn sau khi khởi động lại
+       nhận được:
+  ✘ Danh sách đơn còn đủ 2 đơn
+       nhận được: []
+  ✘ Sản phẩm 1 đã sửa ở lượt 1 vẫn giữ tên mới
+       nhận được: {"id":1,"name":"Áo thun","price":150000}
+  ✔ Sản phẩm còn; sản phẩm 4 đã xoá không quay lại
+  ✔ Không nạp lại dữ liệu mẫu lần nữa (không có id 5)
+
+Lượt 2: 2/5 đạt.</code></pre></div>
+<p>Để ý mục 3: sản phẩm 1 quay về "Áo thun" 150000, vì app khởi động với RAM trống và nạp lại dữ liệu mẫu. Hai mục cuối vẫn "đạt", vì dữ liệu mẫu nạp lại trông giống hệt. Chính vì vậy script mới có mục 3. Khi hoàn thành:</p>
+<div class="expect"><pre><code>== Lượt 1: database trống → chạy lại 20 mục của Mốc 1
+  ...
+Kết quả: 20/20 đạt.
+
+== Lượt 2: khởi động lại → dữ liệu phải còn
+  ✔ Đơn hàng #1 còn sau khi khởi động lại
+  ✔ Danh sách đơn còn đủ 2 đơn
+  ✔ Sản phẩm 1 đã sửa ở lượt 1 vẫn giữ tên mới
+  ✔ Sản phẩm còn; sản phẩm 4 đã xoá không quay lại
+  ✔ Không nạp lại dữ liệu mẫu lần nữa (không có id 5)
+
+Lượt 2: 5/5 đạt.
+Hoàn thành Mốc 2! Báo teacher để được review code.</code></pre></div>
+
+<h2>4 · Nộp bài</h2>
+<div class="lab">
+<p>Đạt đủ hai lượt thì nhắn teacher: <em>"Xong Mốc 2"</em>. Teacher sẽ đọc code và hỏi, ví dụ:</p>
+<ul>
+  <li>So với Mốc 1, file nào bạn <em>không</em> phải sửa? Vì sao?</li>
+  <li>Nếu ai đó đổi <code>ddl-auto</code> thành <code>create-drop</code> trên server thật thì chuyện gì xảy ra?</li>
+  <li><code>Order</code> đang lưu <code>productId</code> và <code>productName</code> dạng số và chuỗi. Nếu sau này đổi tên sản phẩm, đơn hàng cũ hiện tên nào? Như vậy là tốt hay xấu?</li>
+</ul>
+<p>Câu cuối dẫn sang chủ đề <strong>quan hệ giữa các entity</strong> (một đơn hàng "trỏ tới" một sản phẩm), sẽ học sau phần xử lý lỗi.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://spring.io/guides/tutorials/rest">Spring Guide: Building REST services with Spring</a>. Hướng dẫn này cũng có một entity tên <code>Order</code>, và họ cũng phải đặt <code>@Table(name = "CUSTOMER_ORDER")</code> vì đúng lý do trên.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Bí ở đâu cứ hỏi teacher (Claude), kèm phần cuối của <code>target/kiem-tra-2.log</code>. Ví dụ: "lượt 2 mục 4 hỏng", "lỗi <code>No default constructor</code> khi GET /orders".</p>
+
+<div class="footer-nav"><a href="0018-noi-jpa-vao-rest-api.html">← Bài 18: Nối database vào API</a><a href="0020-validation-voi-valid.html">Bài 20: Validation →</a></div>
+</body>
+</html>

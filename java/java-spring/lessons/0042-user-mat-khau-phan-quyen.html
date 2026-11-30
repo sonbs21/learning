@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 42 · User và phân quyền</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Ai được làm gì: <code>SecurityFilterChain</code>, user, mật khẩu băm</h1>
+<p class="subtitle">Bài 42 · Khách xem hàng không cần đăng nhập, khách hàng được tạo, chỉ quản lý được xóa. Và phân biệt 401 với 403</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0041-spring-security-mac-dinh.html">bài 41</a>, <a href="0037-auto-configuration.html">bài 37</a> (back off)</span><span>Thư mục thực hành: <code>lab/l0042</code> (2 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 41:</strong> Request đi qua những gì trước khi tới controller? 401 nghĩa là gì?
+<details><summary>Xem lại</summary><p>Qua chuỗi 16 filter của Spring Security (<code>CsrfFilter</code>, <code>BasicAuthenticationFilter</code>, …, <code>AuthorizationFilter</code>). 401 = "tôi không biết bạn là ai" (thiếu hoặc sai thông tin đăng nhập). <code>lab/l0042</code> chính là điểm cuối bài 41: có starter security, user <code>admin</code>/<code>shop123</code> trong properties.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Hiểu vì sao <code>POST</code> đúng mật khẩu vẫn bị chặn (CSRF), và khi nào được tắt nó.</li>
+  <li>Viết <code>SecurityFilterChain</code> với quy tắc theo method + URL: <code>permitAll</code>, <code>authenticated</code>, <code>hasRole</code>.</li>
+  <li>Khai báo user với mật khẩu băm bằng BCrypt, và đọc đúng <strong>401 vs 403</strong>.</li>
+</ul>
+
+<h2>1 · Hiện tượng: mật khẩu đúng, vẫn 401</h2>
+<p>Đây là thử thách cuối bài 41. Terminal 1: <code>cd lab/l0042 &amp;&amp; mvn -o -q spring-boot:run</code>. Terminal 2:</p>
+<pre><code>curl -s -o /dev/null -w "GET  admin [%{http_code}]\n" -u admin:shop123 localhost:8080/products
+curl -s -w "POST admin [%{http_code}]\n" -u admin:shop123 -H "Content-Type: application/json" \
+     -d '{"name":"Mũ","price":90000}' localhost:8080/products</code></pre>
+<div class="expect"><pre><code>GET  admin [200]
+POST admin [<span class="bad-hl">401</span>]</code></pre></div>
+<p>Cùng tên, cùng mật khẩu: GET qua, POST không. Mã 401 nói "không biết bạn là ai", nhưng rõ ràng ta đã gửi mật khẩu đúng. Khi mã lỗi khó hiểu, hãy hỏi chính Spring Security. Thêm vào <code>application.properties</code> dòng <code>logging.level.org.springframework.security=DEBUG</code>, chạy lại, gửi lại POST và xem log:</p>
+<div class="expect"><pre><code>Securing POST /products
+<span class="bad-hl">Invalid CSRF token found for http://localhost:8080/products</span>
+Responding with <span class="hl">403</span> status code
+Securing POST /error</code></pre></div>
+<p>Đọc từng dòng:</p>
+<ol>
+  <li><code>CsrfFilter</code> (trạm thứ 5, đứng <em>trước</em> <code>BasicAuthenticationFilter</code>) chặn request vì thiếu CSRF token, trả <strong>403</strong>. Mật khẩu còn chưa được kiểm tra.</li>
+  <li>Lỗi 403 được chuyển sang trang <code>/error</code> của Spring Boot. Nhưng <code>/error</code> cũng bị bảo vệ, và request lúc này chưa đăng nhập, nên kết quả cuối thành <strong>401</strong>.</li>
+</ol>
+<p>Lỗi thật (403 vì CSRF) bị che thành 401. Nhớ mẹo này: <strong>mã lỗi Security khó hiểu → bật DEBUG cho <code>org.springframework.security</code></strong>. Xong thì xóa dòng DEBUG đi.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>CSRF</strong> (Cross-Site Request Forgery): trang web độc hại lừa trình duyệt của bạn gửi request tới shop, và trình duyệt <em>tự động</em> đính kèm cookie đăng nhập của bạn. Spring Security chống bằng cách đòi một token bí mật (ô ẩn <code>_csrf</code> trong form ở bài 41) mà trang lạ không đọc được.<a class="cite" href="https://docs.spring.io/spring-security/reference/features/exploits/csrf.html">[Spring Security: CSRF]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Trình duyệt gửi cookie theo <em>địa chỉ đích</em>, không quan tâm request bắt nguồn từ trang nào. Cookie đúng không chứng minh được người dùng thật sự muốn gửi request đó.</dd>
+  <dt>Dùng khi</dt><dd>Request có thể do trình duyệt của người dùng gửi đi, với phiên đăng nhập lưu trong cookie (form login).</dd>
+  <dt>Không dùng khi</dt><dd>API chỉ phục vụ client không phải trình duyệt, gửi thông tin đăng nhập trong header ở mỗi request (Basic, sau này là JWT). Tài liệu: <em>"If you are creating a service that is used only by non-browser clients, you likely want to disable CSRF protection."</em><a class="cite" href="https://docs.spring.io/spring-security/reference/features/exploits/csrf.html#csrf-when">[Spring Security: When to use CSRF protection]</a></dd>
+</dl>
+
+<h2>2 · Bước 1: tự viết <code>SecurityFilterChain</code></h2>
+<p>Mặc định của bài 41 là "mọi URL cần đăng nhập". Shop thật cần quy tắc khác cho từng loại request:</p>
+<table>
+  <tr><th>Request</th><th>Ai được làm</th></tr>
+  <tr><td><code>GET /products/**</code></td><td>Mọi người, kể cả chưa đăng nhập</td></tr>
+  <tr><td><code>DELETE /products/**</code></td><td>Chỉ người có role <code>ADMIN</code></td></tr>
+  <tr><td>Mọi request còn lại (POST…)</td><td>Ai đã đăng nhập</td></tr>
+</table>
+<p>Tạo <code>SecurityConfig.java</code>:</p>
+<pre><code>@Configuration
+public class SecurityConfig {
+
+    @Bean
+    SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+        http
+            .authorizeHttpRequests(auth -&gt; auth
+                .requestMatchers(HttpMethod.GET, "/products/**").<span class="hl">permitAll()</span>
+                .requestMatchers(HttpMethod.DELETE, "/products/**").<span class="hl">hasRole("ADMIN")</span>
+                .anyRequest().<span class="hl">authenticated()</span>)
+            .httpBasic(Customizer.withDefaults())
+            .csrf(csrf -&gt; csrf.disable());   // API chỉ cho client không phải trình duyệt
+        return http.build();
+    }
+}</code></pre>
+<p>Import: <code>org.springframework.security.config.annotation.web.builders.HttpSecurity</code>, <code>…config.Customizer</code>, <code>…web.SecurityFilterChain</code>, <code>org.springframework.http.HttpMethod</code>. Ba điều cần nắm:</p>
+<ul>
+  <li>Quy tắc được xét <strong>từ trên xuống, dừng ở dòng khớp đầu tiên</strong>. <code>anyRequest()</code> luôn đặt cuối.<a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/authorization/authorize-http-requests.html">[Spring Security: Authorize HttpServletRequests]</a></li>
+  <li>Có bean <code>SecurityFilterChain</code> của bạn → cấu hình web mặc định của Boot lùi lại (đúng mô hình bài 37). Tài liệu Boot: thêm bean này để <em>"completely switch off the default web application security configuration"</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/web/spring-security.html#web.security.spring-mvc">[Spring Boot: MVC Security]</a> Vì thế phải tự bật lại <code>httpBasic</code>.</li>
+  <li><code>/products/**</code>: <code>**</code> khớp mọi thứ phía sau, gồm cả <code>/products/1</code>.</li>
+</ul>
+<p>Chạy lại (user vẫn là <code>admin</code>/<code>shop123</code> trong properties). <strong>Đoán trước</strong> 4 mã:</p>
+<pre><code>J='Content-Type: application/json'
+curl -s -o /dev/null -w "GET không đăng nhập  [%{http_code}]\n" localhost:8080/products
+curl -s -o /dev/null -w "POST không đăng nhập [%{http_code}]\n" -H "$J" -d '{"name":"Mũ","price":90000}' localhost:8080/products
+curl -s -o /dev/null -w "POST admin           [%{http_code}]\n" -u admin:shop123 -H "$J" -d '{"name":"Mũ","price":90000}' localhost:8080/products
+curl -s -o /dev/null -w "DELETE admin         [%{http_code}]\n" -u admin:shop123 -X DELETE localhost:8080/products/1</code></pre>
+<div class="expect"><pre><code>GET không đăng nhập  [<span class="hl">200</span>]
+POST không đăng nhập [401]
+POST admin           [<span class="hl">201</span>]
+DELETE admin         [<span class="bad-hl">403</span>]</code></pre></div>
+<p>POST giờ qua được (CSRF đã tắt). Còn DELETE: user tên là <code>admin</code>, nhưng <strong>tên không phải là role</strong>. User trong properties không có role nào, nên <code>hasRole("ADMIN")</code> không đạt.</p>
+<div class="remember"><strong>401 vs 403</strong>, câu hỏi phỏng vấn kinh điển:<br>
+<strong>401</strong> = chưa biết bạn là ai (thiếu/sai đăng nhập) → đăng nhập lại có thể giải quyết.<br>
+<strong>403</strong> = biết bạn là ai, nhưng bạn không có quyền → đăng nhập lại cũng vô ích.</div>
+
+<h2>3 · Bước 2: nhiều user, mật khẩu băm</h2>
+<p>Thêm vào <code>SecurityConfig</code> hai bean nữa:</p>
+<pre><code>@Bean
+PasswordEncoder passwordEncoder() {
+    return PasswordEncoderFactories.<span class="hl">createDelegatingPasswordEncoder()</span>;
+}
+
+@Bean
+UserDetailsService users(PasswordEncoder encoder) {
+    String hash = encoder.encode("khach123");
+    System.out.println("&gt;&gt;&gt; mật khẩu đã băm: " + hash);
+    return new InMemoryUserDetailsManager(
+        User.withUsername("khach").password(hash).roles("USER").build(),
+        User.withUsername("quanly").password(encoder.encode("quanly123")).roles("USER", "ADMIN").build());
+}</code></pre>
+<p>Import từ <code>org.springframework.security</code>: <code>crypto.password.PasswordEncoder</code>, <code>crypto.factory.PasswordEncoderFactories</code>, <code>core.userdetails.User</code>, <code>core.userdetails.UserDetailsService</code>, <code>provisioning.InMemoryUserDetailsManager</code>. Chạy lại, nhìn log:</p>
+<div class="expect"><pre><code>&gt;&gt;&gt; mật khẩu đã băm: <span class="hl">{bcrypt}</span>$2a$10$tTpPfSvO42S2exUaQayKuuwsYy62/sZzHB1IaN.5anoAgeLZf79ja</code></pre></div>
+<ul>
+  <li><strong>Băm</strong> là biến đổi một chiều: từ chuỗi này không tính ngược ra <code>khach123</code>. Khi đăng nhập, Spring băm mật khẩu bạn gửi rồi so sánh. Database bị lộ thì kẻ xấu vẫn không có mật khẩu gốc.<a class="cite" href="https://docs.spring.io/spring-security/reference/features/authentication/password-storage.html">[Spring Security: Password Storage]</a></li>
+  <li><code>{bcrypt}</code> ở đầu ghi lại thuật toán đã dùng, để sau này đổi thuật toán mà các mật khẩu cũ vẫn kiểm tra được.<a class="cite" href="https://docs.spring.io/spring-security/reference/features/authentication/password-storage.html#authentication-password-storage-dpe-format">[Password Storage Format]</a></li>
+  <li>Chạy lại lần nữa, chuỗi băm sẽ <em>khác</em> (BCrypt trộn thêm một phần ngẫu nhiên gọi là salt), nhưng vẫn khớp với <code>khach123</code>.</li>
+</ul>
+<p>Thử cả bảng quyền:</p>
+<pre><code>curl -s -o /dev/null -w "POST khach     [%{http_code}]\n" -u khach:khach123 -H "$J" -d '{"name":"Mũ","price":90000}' localhost:8080/products
+curl -s -o /dev/null -w "DELETE khach   [%{http_code}]\n" -u khach:khach123 -X DELETE localhost:8080/products/1
+curl -s -o /dev/null -w "DELETE quanly  [%{http_code}]\n" -u quanly:quanly123 -X DELETE localhost:8080/products/1
+curl -s -o /dev/null -w "POST admin     [%{http_code}]\n" -u admin:shop123 -H "$J" -d '{"name":"X","price":1}' localhost:8080/products</code></pre>
+<div class="expect"><pre><code>POST khach     [201]
+DELETE khach   [<span class="bad-hl">403</span>]
+DELETE quanly  [<span class="hl">204</span>]
+POST admin     [<span class="bad-hl">401</span>]</code></pre></div>
+<p><code>khach</code> có role USER: được tạo, không được xóa (403). <code>quanly</code> có ADMIN: xóa được. Còn <code>admin</code> trong properties đã biến mất (401): bạn khai báo bean <code>UserDetailsService</code> nên Boot lùi lại, không tạo user từ properties nữa. Có thể xóa hai dòng <code>spring.security.user.*</code>.</p>
+
+<h2>4 · Bẫy nhỏ: <code>permitAll</code> nhưng gửi sai mật khẩu</h2>
+<pre><code>curl -s -o /dev/null -w "GET không đăng nhập [%{http_code}]\n" localhost:8080/products
+curl -s -o /dev/null -w "GET sai mật khẩu    [%{http_code}]\n" -u admin:shop123 localhost:8080/products/2</code></pre>
+<div class="expect"><pre><code>GET không đăng nhập [200]
+GET sai mật khẩu    [<span class="bad-hl">401</span>]</code></pre></div>
+<p>URL mở cho mọi người, nhưng nếu bạn <em>có</em> gửi header <code>Authorization</code> mà sai (<code>admin</code> không còn tồn tại), <code>BasicAuthenticationFilter</code> từ chối ngay, trước khi <code>AuthorizationFilter</code> kịp xét <code>permitAll</code>. Thứ tự filter quyết định kết quả.</p>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>CSRF mặc định bật → POST/PUT/DELETE không có token bị 403 (có thể hiện ra là 401). API cho client không phải trình duyệt → <code>csrf.disable()</code>.</li>
+  <li>Bean <code>SecurityFilterChain</code>: quy tắc xét từ trên xuống, khớp đầu tiên thắng, <code>anyRequest()</code> cuối cùng.</li>
+  <li><code>permitAll()</code> · <code>authenticated()</code> · <code>hasRole("ADMIN")</code>.</li>
+  <li>Mật khẩu luôn băm: <code>createDelegatingPasswordEncoder()</code> → <code>{bcrypt}$2a$…</code>.</li>
+  <li>401 = chưa biết bạn là ai; 403 = biết nhưng không cho.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q42"></div>
+<script type="application/json" id="q42">[
+ {"q":"<code>khach</code> (role USER) gọi <code>DELETE /products/1</code> với đúng mật khẩu. Mã nào?",
+  "options":["401, vì cần đăng nhập lại","404, vì URL bị giấu đi","403, vì thiếu role ADMIN","405, vì DELETE bị cấm"],
+  "answer":2,"why":"Đã xác thực (biết là khach) nhưng <code>hasRole(\"ADMIN\")</code> không đạt → 403. Kết quả thật: <code>DELETE khach [403]</code>."},
+ {"q":"Chưa tắt CSRF, POST với đúng mật khẩu nhận 401. Lỗi gốc thật sự là gì?",
+  "options":["CsrfFilter trả 403, /error đổi thành 401","Mật khẩu bị băm sai nên không khớp","Basic không hỗ trợ method POST","Thiếu role USER cho method POST"],
+  "answer":0,"why":"Log DEBUG: <code>Invalid CSRF token found</code> → <code>Responding with 403</code> → <code>Securing POST /error</code> (chưa đăng nhập) → 401."},
+ {"q":"Có bean <code>UserDetailsService</code> riêng. User <code>admin</code> trong properties thì sao?",
+  "options":["Vẫn dùng được, cộng thêm vào","Được tự động gán role ADMIN","Gây lỗi trùng bean lúc khởi động","Không còn tồn tại, Boot lùi lại"],
+  "answer":3,"why":"Back off như bài 37. Kết quả thật: <code>POST admin [401]</code>."},
+ {"q":"Vì sao Spring lưu <code>{bcrypt}$2a$10$…</code> thay vì <code>khach123</code>?",
+  "options":["Để chuỗi ngắn hơn, tiết kiệm bộ nhớ","Lộ dữ liệu cũng không ra mật khẩu gốc","Để đăng nhập nhanh hơn khi so sánh","Vì database không lưu được dấu tiếng Việt"],
+  "answer":1,"why":"Băm là biến đổi một chiều; khi đăng nhập Spring băm mật khẩu gửi lên rồi so sánh."},
+ {"q":"<em>(Ôn bài 41)</em> Vì sao HTTP Basic phải chạy trên HTTPS?",
+  "options":["Base64 giải ngược ra mật khẩu dễ dàng","Basic không chạy được nếu thiếu HTTPS","HTTPS giúp CSRF token được gửi kèm","Trình duyệt chặn Basic trên HTTP thường"],
+  "answer":0,"why":"<code>Authorization: Basic</code> chỉ là Base64 của <code>tên:mật-khẩu</code>; ai bắt được gói tin là có mật khẩu."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Thêm quy tắc: <code>PUT /products/**</code> (sửa giá) chỉ <code>ADMIN</code> được làm. Viết endpoint <code>PUT /products/{id}</code> đơn giản, đặt quy tắc vào chain, rồi thử với cả <code>khach</code>, <code>quanly</code> và không đăng nhập. Trước khi chạy, ghi ra 3 mã bạn dự đoán.</p>
+<p>Câu hỏi kèm theo: <em>"Nếu đặt dòng <code>.anyRequest().authenticated()</code> lên <strong>đầu</strong> danh sách quy tắc thì sao?"</em> Thử xem (gợi ý: app có khởi động được không?). Gửi output vào chat; tôi chưa chạy phần này.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-security/reference/servlet/authorization/authorize-http-requests.html">Spring Security Reference: Authorize HttpServletRequests</a>. Đọc phần đầu về cách quy tắc được so khớp, rồi các mục về matching request. Sau đó đọc mục <a href="https://docs.spring.io/spring-security/reference/features/exploits/csrf.html#csrf-when">When to use CSRF protection</a>.</p>
+<p>Tra nhanh: <a href="../reference/security.html">Cheat sheet Security</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>hasRole</code> khác <code>hasAuthority</code> thế nào?", "lưu user trong database thay vì RAM thì làm sao?", "<code>@PreAuthorize</code> trên method là gì?"</p>
+
+<div class="footer-nav"><a href="0041-spring-security-mac-dinh.html">← Bài 41: Spring Security mặc định</a><a href="0043-jwt.html">Bài 43: JWT →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

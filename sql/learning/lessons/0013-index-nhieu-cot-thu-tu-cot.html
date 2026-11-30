@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 13 — Index nhiều cột: thứ tự cột quyết định tất cả</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 13 — Index nhiều cột: thứ tự cột quyết định tất cả</h1>
+<p class="subtitle">"5 đơn mới nhất của khách 42": cùng hai cột, đảo thứ tự, đọc 8 trang hay 326 trang.</p>
+<div class="meta"><span>~25 phút</span><span>Phần 5 · Index &amp; EXPLAIN</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: vì sao <code>WHERE created_at::date = '2025-10-01'</code> không dùng được index trên <code>created_at</code>, và nên viết lại thế nào?
+<details><summary>Xem lại</summary><p>Index lưu <code>created_at</code>, không lưu <code>created_at::date</code>. Viết dạng khoảng: <code>created_at &gt;= '2025-10-01' AND created_at &lt; '2025-10-02'</code>. (<a href="0012-doc-explain-uoc-luong-va-thuc-te.html">Bài 12</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Tạo index nhiều cột phục vụ cùng lúc <code>WHERE</code> và <code>ORDER BY … LIMIT</code> — không cần bước Sort.</li>
+<li>Giải thích được vì sao <code>(customer_id, created_at)</code> khác hẳn <code>(created_at, customer_id)</code>.</li>
+<li>Trả lời câu phỏng vấn "thứ tự cột trong composite index có quan trọng không?" bằng số liệu thật.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Danh bạ điện thoại in sắp xếp theo <em>họ</em>, rồi trong cùng họ mới sắp theo <em>tên</em>. Tìm "Nguyễn An": mở tới vần Nguyễn, các "Nguyễn" đã đứng liền nhau và theo thứ tự tên — vài giây. Tìm "mọi người tên An, họ gì cũng được": các "An" nằm rải rác khắp cuốn sách, danh bạ gần như vô dụng.
+<br><br>
+Index nhiều cột là danh bạ đó: sắp theo cột thứ nhất, rồi trong cùng giá trị của cột thứ nhất mới sắp theo cột thứ hai.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Index nhiều cột</span> (composite index): một index B-tree trên nhiều cột, sắp theo cột đầu, rồi cột thứ hai trong từng nhóm cột đầu bằng nhau… Docs: nó dùng được với điều kiện trên bất kỳ tập con nào của các cột, nhưng <strong>hiệu quả nhất khi có điều kiện trên các cột đứng đầu (bên trái)</strong>.<a class="cite" href="https://www.postgresql.org/docs/current/indexes-multicolumn.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Truy vấn thật thường lọc theo một cột rồi sắp/lọc tiếp theo cột khác ("đơn của khách X, mới nhất trước"). Index một cột chỉ giải được nửa bài toán, phần còn lại vẫn phải sắp xếp hoặc lọc sau.</dd>
+<dt>Dùng khi</dt><dd>Có một truy vấn quan trọng luôn đi theo mẫu "<code>WHERE a = ?</code> rồi <code>ORDER BY b</code>" hoặc "<code>WHERE a = ? AND b BETWEEN …</code>": đặt cột so sánh bằng (<code>=</code>) trước, cột khoảng/sắp xếp sau.</dd>
+<dt>Không dùng khi</dt><dd>Để "phòng xa" cho mọi tổ hợp cột — mỗi index tốn chỗ và làm chậm ghi (bài 11). Thiết kế index theo truy vấn thật, không theo bảng.</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<p>Truy vấn của trang "Đơn hàng của tôi" trong app: 5 đơn mới nhất của một khách. Để khỏi gõ lại, ta lưu câu SQL vào một <em>biến của psql</em> bằng <code>\set</code> (meta-command, bài 1) và gọi lại bằng <code>:q</code>.</p>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql
+\set q 'SELECT id, created_at FROM orders WHERE customer_id = 42 ORDER BY created_at DESC LIMIT 5'</code></pre>
+
+<h3>Bước 1 — Chưa có index</h3>
+<pre><code>EXPLAIN ANALYZE :q;</code></pre>
+<div class="expect">
+<pre class="out"> Limit  (cost=2002.17..2002.18 rows=5 width=16) (actual time=3.705..3.706 rows=5.00 loops=1)
+   Buffers: shared hit=755
+   -&gt;  Sort  (cost=2002.17..2002.19 rows=10 width=16) (actual time=3.703..3.704 rows=5.00 loops=1)
+         Sort Key: created_at DESC
+         Sort Method: quicksort  Memory: 25kB
+         -&gt;  Seq Scan on orders  (cost=0.00..2002.00 rows=10 width=16) (actual time=0.331..3.684 rows=6.00 loops=1)
+               Filter: (customer_id = 42)
+               Rows Removed by Filter: 99994
+               Buffers: shared hit=752
+ Execution Time: 3.725 ms</pre>
+</div>
+<p>Ba tầng, đọc từ trong ra: quét cả bảng lấy 6 đơn → <code>Sort</code> theo <code>created_at DESC</code> → <code>Limit</code> lấy 5. 755 trang.</p>
+
+<h3>Bước 2 — Index một cột <code>(customer_id)</code></h3>
+<pre><code>CREATE INDEX orders_cust_idx ON orders (customer_id);
+EXPLAIN ANALYZE :q;</code></pre>
+<div class="expect">
+<pre class="out"> Limit  (cost=41.20..41.21 rows=5 width=16) (actual time=0.051..0.052 rows=5.00 loops=1)
+   Buffers: shared hit=9 read=2
+   -&gt;  Sort  (cost=41.20..41.23 rows=10 width=16) (actual time=0.049..0.050 rows=5.00 loops=1)
+         Sort Key: created_at DESC
+         -&gt;  Bitmap Heap Scan on orders  (cost=4.37..41.04 rows=10 width=16) (actual time=0.035..0.045 rows=6.00 loops=1)
+               Recheck Cond: (customer_id = 42)
+               -&gt;  Bitmap Index Scan on orders_cust_idx  (…)
+                     Index Cond: (customer_id = 42)
+ Execution Time: 0.065 ms</pre>
+</div>
+<p>(Mình lược bớt vài dòng phụ.) Tìm 6 đơn nhanh (11 trang), nhưng vẫn còn bước <code>Sort</code>: index biết <em>khách nào</em>, không biết thứ tự thời gian. Với khách có 6 đơn thì sắp xếp chẳng đáng gì; với một khách doanh nghiệp có 50.000 đơn, phải lấy cả 50.000 rồi sắp chỉ để giữ 5.</p>
+<pre><code>DROP INDEX orders_cust_idx;</code></pre>
+
+<h3>Bước 3 — Index hai cột <code>(customer_id, created_at)</code></h3>
+<p><strong>Đoán trước:</strong> plan còn bước Sort không?</p>
+<pre><code>CREATE INDEX orders_cust_created_idx ON orders (customer_id, created_at);
+EXPLAIN ANALYZE :q;</code></pre>
+<div class="expect">
+<pre class="out"> Limit  (cost=0.42..22.50 rows=5 width=16) (actual time=0.025..0.030 rows=5.00 loops=1)
+   Buffers: shared hit=5 read=3
+   -&gt;  Index Scan Backward using orders_cust_created_idx on orders  (cost=0.42..44.59 rows=10 width=16) (actual time=0.024..0.028 rows=5.00 loops=1)
+         Index Cond: (customer_id = 42)
+         Index Searches: 1
+         Buffers: shared hit=5 read=3
+ Execution Time: 0.040 ms</pre>
+</div>
+<p>Không còn <code>Sort</code>. Trong index, mọi mục của khách 42 đứng liền nhau và đã xếp theo <code>created_at</code> (như "các Nguyễn xếp theo tên"). <code>Index Scan Backward</code> đi từ cuối nhóm đó ngược lên — tức là mới nhất trước — và <code>Limit</code> dừng sau 5 dòng. Chỉ <strong>8 trang</strong>.</p>
+<p>Để ý <code>cost=0.42..</code>: chi phí khởi động gần 0 — dòng đầu tiên ra gần như ngay lập tức. Kế hoạch có <code>Sort</code> thì phải đọc hết rồi mới ra được dòng đầu (cost khởi động 41,20 hay 2002,17). Đây là lý do index đúng thứ tự cực kỳ quan trọng với phân trang (<code>Pageable</code> trong Spring).</p>
+<pre><code>DROP INDEX orders_cust_created_idx;</code></pre>
+
+<h3>Bước 4 — Cùng hai cột, đảo thứ tự <code>(created_at, customer_id)</code></h3>
+<p><strong>Đoán trước:</strong> vẫn hai cột đó, chỉ đổi chỗ. Số trang phải đọc thay đổi thế nào?</p>
+<pre><code>CREATE INDEX orders_created_cust_idx ON orders (created_at, customer_id);
+EXPLAIN ANALYZE :q;</code></pre>
+<div class="expect">
+<pre class="out"> Limit  (cost=0.42..1169.47 rows=5 width=16) (actual time=0.653..4.002 rows=5.00 loops=1)
+   Buffers: shared hit=11 read=315
+   -&gt;  Index Scan Backward using orders_created_cust_idx on orders  (cost=0.42..2338.52 rows=10 width=16) (actual time=0.651..3.997 rows=5.00 loops=1)
+         Index Cond: (customer_id = 42)
+         Index Searches: 1
+         Buffers: shared hit=11 read=315
+ Execution Time: 4.023 ms</pre>
+</div>
+<p>Plan trông gần giống bước 3 — cũng <code>Index Scan Backward</code>, cũng <code>Index Cond: (customer_id = 42)</code> — nhưng đọc <strong>326 trang</strong> và mất <strong>4,0 ms</strong>: chậm gấp 100 lần bước 3, ngang với không có index (bước 1)!</p>
+<p>Lý do: index này xếp theo <em>thời gian</em> trước. Các đơn của khách 42 nằm rải rác khắp index ("mọi người tên An"). Đi ngược từ đơn mới nhất của <em>cả cửa hàng</em>, PostgreSQL phải lướt qua từng mục, kiểm tra <code>customer_id</code>, cho tới khi gom đủ 5 đơn của khách 42 — và đơn thứ 5 của khách này nằm khá xa về quá khứ.</p>
+<p>Bài học chính: <code>Index Cond</code> có tên cột của bạn <em>không có nghĩa</em> index được dùng hiệu quả. Luôn nhìn <code>Buffers</code> và thời gian. Docs nói rõ quy tắc: điều kiện bằng trên các cột đứng đầu, cộng điều kiện khoảng trên cột kế tiếp, mới chắc chắn giới hạn được phần index phải quét.<a class="cite" href="https://www.postgresql.org/docs/current/indexes-multicolumn.html">[docs]</a></p>
+<pre><code>DROP INDEX orders_created_cust_idx;</code></pre>
+</div>
+
+<details class="deep">
+<summary>Còn "skip scan" của PostgreSQL 18 trở lên?</summary>
+<p>Từ PostgreSQL 18, B-tree có thể "nhảy cóc" qua các giá trị của cột đầu khi cột đầu có ít giá trị khác nhau, nhờ đó dùng được điều kiện chỉ trên cột sau.<a class="cite" href="https://www.postgresql.org/docs/current/indexes-multicolumn.html">[docs]</a> Nó không cứu được bước 4: <code>created_at</code> có gần 100.000 giá trị khác nhau, nhảy cóc qua từng giá trị cũng chẳng khác gì quét. Quy tắc "cột so sánh bằng đứng đầu" vẫn là lựa chọn mặc định đúng.</p>
+</details>
+
+<div class="remember">
+Index nhiều cột sắp theo cột 1, rồi cột 2 trong từng nhóm cột 1. Mẫu truy vấn <code>WHERE a = ? ORDER BY b LIMIT n</code> → index <code>(a, b)</code>: không Sort, dừng sớm. Đảo thành <code>(b, a)</code> thì vẫn "dùng index" trên plan nhưng có thể đọc gấp hàng chục lần. Kiểm tra bằng <code>Buffers</code> và thời gian, không chỉ bằng tên index trong plan.
+</div>
+
+<h2>Tóm tắt (5 đơn mới nhất của khách 42)</h2>
+<table>
+<tr><th>Index</th><th>Plan</th><th>Trang</th><th>Thời gian</th></tr>
+<tr><td>không có</td><td>Seq Scan → Sort → Limit</td><td>755</td><td>3,7 ms</td></tr>
+<tr><td><code>(customer_id)</code></td><td>Bitmap → Sort → Limit</td><td>11</td><td>0,07 ms</td></tr>
+<tr><td><code>(customer_id, created_at)</code></td><td>Index Scan Backward → Limit</td><td>8</td><td>0,04 ms</td></tr>
+<tr><td><code>(created_at, customer_id)</code></td><td>Index Scan Backward → Limit</td><td>326</td><td>4,0 ms</td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/index-explain.html">reference/index-explain.html</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l13"></div>
+<script type="application/json" id="q-l13">[
+{"q":"Truy vấn: <code>WHERE status = 'paid' ORDER BY created_at DESC LIMIT 20</code>. Index nào phù hợp nhất?","options":["<code>(created_at, status)</code>","<code>(status, created_at)</code>","<code>(created_at)</code>","<code>(status)</code>"],"answer":1,"why":"Cột so sánh bằng đứng đầu, cột sắp xếp theo sau → các đơn 'paid' liền nhau và đã theo thời gian, không cần Sort."},
+{"q":"Plan có <code>Index Scan … Index Cond: (customer_id = 42)</code> nhưng <code>Buffers: shared read=315</code> cho 5 dòng. Kết luận?","options":["Index được dùng rất hiệu quả","Cần chạy VACUUM để giảm Buffers","Index có thể sai thứ tự cột","Planner đã ước lượng số dòng sai"],"answer":2,"why":"Đúng tình huống bước 4: index (created_at, customer_id) phải lướt rất nhiều mục mới gom đủ đơn của khách 42."},
+{"q":"Vì sao index <code>(customer_id, created_at)</code> loại bỏ được bước Sort?","options":["Vì PostgreSQL tự sắp xếp mọi index","Vì LIMIT 5 tắt bước sắp xếp đi","Vì index nhỏ hơn bảng nên sắp nhanh","Vì trong mỗi khách, mục đã theo thời gian"],"answer":3,"why":"Các mục của khách 42 đứng liền nhau và đã xếp theo created_at; đọc ngược là ra thứ tự DESC."},
+{"q":"(Ôn bài 12) Dấu hiệu nào cho thấy planner ước lượng sai đáng lo?","options":["rows=10 dự kiến, rows=6 thực tế","rows=500 dự kiến, rows=166 thực tế","rows=13 dự kiến, rows=30006 thực tế","rows=190 dự kiến, rows=166 thực tế"],"answer":2,"why":"Lệch gấp hơn 2000 lần. Các trường hợp còn lại lệch nhỏ (gấp 3 là đáng để ý, nhưng chưa nghiêm trọng)."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Quay lại thử thách 2 của <a href="0011-index-dau-tien.html">bài 11</a>: khoá chính <code>order_items</code> là <code>(order_id, product_id)</code>. Giờ bạn giải thích được vì sao nó không giúp <code>WHERE product_id = 7</code>, nhưng giúp được <code>WHERE order_id = 100</code>. Chạy <code>EXPLAIN ANALYZE</code> cả hai câu để kiểm chứng, gửi plan trong chat.</li>
+<li>Câu hỏi nghĩ (phỏng vấn): đã có index <code>(customer_id, created_at)</code>. Có nên tạo thêm index <code>(customer_id)</code> riêng không? Vì sao?</li>
+</ol>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://use-the-index-luke.com/sql/where-clause/the-equals-operator/concatenated-keys">Use The Index, Luke! — Concatenated Indexes</a> (Markus Winand — giải thích thứ tự cột rõ nhất mình biết), rồi <a href="https://use-the-index-luke.com/sql/sorting-grouping/indexed-order-by">Indexing ORDER BY</a>. Docs: <a href="https://www.postgresql.org/docs/current/indexes-multicolumn.html">Multicolumn Indexes</a>.</p>
+<p class="ask">Có truy vấn thật trong dự án Spring của bạn mà muốn thiết kế index? Dán vào chat, mình cùng bạn chọn thứ tự cột.</p>
+
+<div class="footer-nav">
+<span><a href="0012-doc-explain-uoc-luong-va-thuc-te.html">← Bài 12</a></span>
+<span><a href="../reference/lo-trinh.html">Lộ trình</a></span>
+</div>
+</body>
+</html>

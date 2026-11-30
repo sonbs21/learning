@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 4 · Một luồng xử lý lệnh</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Một quầy, một người phục vụ: Redis xử lý lệnh bằng một luồng</h1>
+<p class="subtitle">Bài 4 · Vì sao <code>INCR</code> an toàn, vì sao <code>KEYS *</code> nguy hiểm, và cách bắt lệnh chậm bằng <code>SLOWLOG</code></p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: bài 1–3</span><span>Thực hành: <code>lab/l0004/cham.sh</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước:</strong> vì sao hai client cùng <code>GET</code> rồi <code>SET</code> +1 lại mất cập nhật, còn <code>INCR</code> thì không?
+<details><summary>Xem lại</summary><p>GET+SET là hai lệnh, client khác chen vào giữa được. <code>INCR</code> là một lệnh: Redis đọc, cộng, ghi bên trong server mà không lệnh nào chen vào. Bài 3 hứa giải thích <em>vì sao</em> không lệnh nào chen vào được. Đây là câu trả lời.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích được Redis thực thi lệnh thế nào, và nối được nó với tính nguyên tử của bài 3.</li>
+  <li>Đo được tận mắt một lệnh chậm làm <em>mọi</em> client khác phải chờ.</li>
+  <li>Dùng <code>SLOWLOG GET</code> để tìm thủ phạm khi Redis "tự nhiên chậm".</li>
+</ul>
+
+<h2>1 · Câu chuyện</h2>
+<div class="analogy">
+<p>Một quầy cà phê chỉ có <strong>một</strong> người pha chế, nhưng anh ta cực nhanh: mỗi ly mất 1 giây. Khách xếp một hàng, anh làm từng ly một, xong ly này mới sang ly kia. Vì chỉ có một người, không bao giờ có chuyện hai người cùng với lấy một hộp sữa.</p>
+<p>Rồi có một khách gọi món mất 3 phút. Trong 3 phút đó, <strong>cả hàng đứng chờ</strong>, kể cả người chỉ muốn một ly nước lọc.</p>
+</div>
+<table>
+  <tr><th>Câu chuyện</th><th>Redis</th></tr>
+  <tr><td>Một người pha chế</td><td>Một luồng (thread) thực thi lệnh</td></tr>
+  <tr><td>Mỗi ly 1 giây</td><td>Lệnh như <code>GET</code>, <code>SET</code>, <code>INCR</code>: dữ liệu trong RAM, xong rất nhanh</td></tr>
+  <tr><td>Không ai tranh hộp sữa</td><td>Mỗi lệnh chạy trọn vẹn rồi mới tới lệnh sau → <strong>nguyên tử</strong> (bài 3)</td></tr>
+  <tr><td>Món 3 phút</td><td>Lệnh chậm như <code>KEYS *</code> trên hàng triệu key</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd>Redis dùng thiết kế <em>"mostly single threaded"</em>: <em>"a single process serves all the client requests, using a technique called multiplexing"</em>. Một process phục vụ mọi client, nhận lệnh từ nhiều kết nối nhưng <strong>thực thi từng lệnh một</strong>.<a class="cite" href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">[Diagnosing latency]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Dữ liệu nằm trong RAM nên mỗi lệnh thường rất ngắn; nút thắt thường là bộ nhớ hoặc mạng chứ không phải CPU (<em>"either memory or network bound"</em>).<a class="cite" href="https://redis.io/docs/latest/develop/get-started/faq/">[FAQ]</a> Một luồng thì không cần khoá (lock) giữa các thread, code đơn giản, và mỗi lệnh tự nhiên là nguyên tử.</dd>
+  <dt>Hệ quả tốt</dt><dd>Không có race condition <em>bên trong một lệnh</em>: <code>INCR</code>, <code>SET … EX</code> luôn trọn vẹn.</dd>
+  <dt>Hệ quả xấu</dt><dd><em>"when a request is slow to serve all the other clients will wait for this request to be served"</em>: một lệnh chậm làm tất cả client chờ.<a class="cite" href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">[Diagnosing latency]</a></dd>
+</dl>
+<p>Chữ "mostly" (phần lớn) có lý do: từ bản 4.0, một vài việc phụ như xoá object lớn được làm ở luồng nền.<a class="cite" href="https://redis.io/docs/latest/develop/get-started/faq/">[FAQ]</a> Nhưng việc <em>thực thi lệnh</em> của bạn vẫn là từng lệnh một, và đó là điều cần nhớ.</p>
+
+<h2>2 · Đo tận mắt: một lệnh chậm chặn mọi người</h2>
+<p>Để tạo "món 3 phút", ta dùng lệnh <code>DEBUG SLEEP 3</code>: bắt server ngủ 3 giây. <code>DEBUG</code> là lệnh nội bộ để phát triển và kiểm thử Redis,<a class="cite" href="https://redis.io/docs/latest/commands/debug/">[DEBUG]</a> mặc định bị tắt. Thử trên <code>redis-hoc</code>:</p>
+<pre><code>docker exec redis-hoc redis-cli DEBUG SLEEP 1</code></pre>
+<div class="expect"><pre><code>(error) ERR DEBUG command not allowed. If the enable-debug-command option is set to "local", you can run it from a local connection, otherwise you need to set this option in the configuration file, and then restart the server.</code></pre></div>
+<p>Đọc từng cụm: "lệnh DEBUG không được phép · nếu tuỳ chọn <code>enable-debug-command</code> đặt là <code>local</code> thì chạy được từ kết nối nội bộ · nếu không thì phải đặt trong file cấu hình rồi khởi động lại server". Đây là thiết kế đúng: đừng bao giờ bật nó trên server thật.</p>
+<p>Nên script <code>lab/l0004/cham.sh</code> tạo một container <em>riêng</em> tên <code>redis-cham</code> với <code>--enable-debug-command yes</code>, nạp 3 triệu key bằng <code>DEBUG POPULATE</code>, rồi đo một lệnh <code>GET</code> mất bao lâu trong 3 tình huống:</p>
+<ol>
+  <li>Redis đang rảnh.</li>
+  <li>Một client khác đang chạy <code>DEBUG SLEEP 3</code>.</li>
+  <li>Một client khác đang chạy <code>KEYS *</code> trên 3 triệu key.</li>
+</ol>
+<p><strong>Đoán trước:</strong> ở tình huống 2 và 3, <code>GET</code> (bình thường mất ~1 ms) sẽ mất bao lâu?</p>
+<pre><code>sh lab/l0004/cham.sh</code></pre>
+<div class="expect"><pre><code>So key: 3000000
+1. Redis ranh       : GET mat 1 ms
+2. Dang DEBUG SLEEP 3: GET mat 2702 ms
+3. Dang KEYS *      : GET mat 593 ms</code></pre></div>
+<ul>
+  <li><strong>Dòng 2:</strong> <code>GET</code> được gửi 0,3 giây sau <code>DEBUG SLEEP 3</code>, nên phải chờ ~2,7 giây còn lại. Một lệnh tầm thường bị chặn gấp hơn 2000 lần.</li>
+  <li><strong>Dòng 3:</strong> <code>KEYS *</code> duyệt hết 3 triệu key mất gần 0,8 giây, và trong lúc đó <code>GET</code> đứng chờ. Không cần lệnh lạ nào: một lệnh "bình thường" trên dữ liệu lớn là đủ.</li>
+</ul>
+<div class="remember">Với Redis, "chậm" không chỉ hại người gọi lệnh chậm. Nó hại <strong>mọi client</strong> đang dùng chung server đó: cả app của bạn lẫn app của team khác.</div>
+
+<h2>3 · Vì sao <code>KEYS *</code> là kẻ gây án quen mặt</h2>
+<p>Docs nói thẳng: <em>"a VERY common source of latency generated by the execution of slow commands is the use of the KEYS command in production environments"</em>.<a class="cite" href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">[Diagnosing latency]</a> Và trên trang của lệnh: <em>"Don't use KEYS in your regular application code."</em><a class="cite" href="https://redis.io/docs/latest/commands/keys/">[KEYS]</a></p>
+<p>Lý do: thời gian chạy của <code>KEYS</code> tăng theo <em>tổng số key</em> trong database, không phải theo số key khớp mẫu. <code>KEYS user:*</code> trên 3 triệu key vẫn phải nhìn qua cả 3 triệu. Lúc dev có 50 key thì không ai thấy gì; lên production có vài triệu key thì cả hệ thống khựng lại. Cách duyệt key an toàn (<code>SCAN</code>) sẽ có bài riêng.</p>
+
+<h2>4 · Bắt thủ phạm: <code>SLOWLOG</code></h2>
+<p>Đi làm, bạn sẽ nghe: "Redis tự nhiên chậm vài giây rồi lại bình thường". Câu đầu tiên nên hỏi Redis là: <em>gần đây có lệnh nào chạy lâu không?</em> Redis tự ghi lại các lệnh chạy lâu hơn một ngưỡng:</p>
+<pre><code>docker exec redis-cham redis-cli --no-raw CONFIG GET slowlog-log-slower-than</code></pre>
+<div class="expect"><pre><code>1) "slowlog-log-slower-than"
+2) "10000"</code></pre></div>
+<p>Ngưỡng tính bằng micro giây: 10000 µs = 10 ms. Lệnh nào chạy quá 10 ms bị ghi vào slowlog. Xem 2 lệnh chậm gần nhất:</p>
+<pre><code>docker exec redis-cham redis-cli --no-raw SLOWLOG GET 2</code></pre>
+<div class="expect"><pre><code>1) 1) (integer) 2
+   2) (integer) 1795787176
+   3) (integer) 789597
+   4) 1) "KEYS"
+      2) "*"
+   5) "127.0.0.1:50934"
+   6) ""
+   ...
+2) 1) (integer) 1
+   2) (integer) 1795787176
+   3) (integer) 3000328
+   4) 1) "DEBUG"
+      2) "SLEEP"
+      3) "3"
+   5) "127.0.0.1:50916"
+   6) ""
+   ...</code></pre></div>
+<p>Mỗi mục, đọc 5 dòng đầu là đủ:</p>
+<table>
+  <tr><th>Dòng</th><th>Ý nghĩa</th><th>Ở đây</th></tr>
+  <tr><td>1</td><td>Số thứ tự của mục log</td><td>2, 1</td></tr>
+  <tr><td>2</td><td>Thời điểm (Unix timestamp, giây)</td><td>1795787176</td></tr>
+  <tr><td>3</td><td><strong>Thời gian chạy, micro giây</strong></td><td><code>KEYS *</code>: 789597 µs ≈ 0,79 s · <code>DEBUG SLEEP</code>: ≈ 3 s</td></tr>
+  <tr><td>4</td><td><strong>Lệnh và tham số</strong></td><td>Đây là thủ phạm</td></tr>
+  <tr><td>5</td><td>Địa chỉ client đã gọi</td><td>Giúp tìm ra app nào gửi lệnh đó</td></tr>
+</table>
+<p>Các dòng sau đó (tên client và vài thông tin thêm) bạn chưa cần lúc này.</p>
+<p>Xong thí nghiệm thì xoá container, đừng để nó chạy: <code>docker rm -f redis-cham</code>.</p>
+
+<div class="callout"><strong>Câu phỏng vấn: "Redis đơn luồng thì sao lại nhanh?"</strong>
+<p><em>"Redis thực thi lệnh trên một luồng chính, nhưng dữ liệu nằm trong RAM nên mỗi lệnh rất ngắn, và nút thắt thường là mạng hoặc bộ nhớ chứ không phải CPU. Một luồng còn giúp không phải dùng lock giữa các thread, và mỗi lệnh tự nhiên là nguyên tử. Đổi lại, một lệnh chậm như KEYS trên database lớn sẽ chặn mọi client khác, nên phải tránh lệnh O(N) trên dữ liệu lớn và theo dõi bằng SLOWLOG. Muốn dùng nhiều core thì chạy nhiều instance Redis."</em><a class="cite" href="https://redis.io/docs/latest/develop/get-started/faq/">[FAQ]</a></p></div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Redis nhận lệnh từ nhiều client nhưng <strong>thực thi từng lệnh một</strong> trên một luồng chính.</li>
+  <li>Mặt tốt: mỗi lệnh là nguyên tử, không cần lock. Đó là lý do <code>INCR</code> không mất cập nhật.</li>
+  <li>Mặt xấu: một lệnh chậm chặn <strong>mọi</strong> client. <code>KEYS *</code> trên DB lớn là thủ phạm kinh điển.</li>
+  <li>Redis "tự nhiên chậm" → <code>SLOWLOG GET</code>: xem dòng 3 (µs) và dòng 4 (lệnh).</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q4"></div>
+<script type="application/json" id="q4">[
+ {"q":"Client A chạy một lệnh mất 2 giây. Client B gửi <code>GET</code> ngay sau đó. Chuyện gì xảy ra?",
+  "options":["B được trả lời ngay trên luồng khác","B nhận lỗi vì server đang bận việc","B bị bỏ qua, phải tự gửi lại lần nữa","B phải chờ A xong rồi mới được chạy"],
+  "answer":3,"why":"<em>When a request is slow to serve all the other clients will wait.</em>"},
+ {"q":"Điều gì giúp <code>INCR</code> là nguyên tử?",
+  "options":["Redis thực thi từng lệnh một","Client tự khoá key trước khi gọi","Redis ghi xuống đĩa sau mỗi lệnh","INCR chạy trên một luồng riêng"],
+  "answer":0,"why":"Lệnh chạy trọn vẹn rồi mới tới lệnh sau, nên không gì chen vào giữa đọc, cộng và ghi."},
+ {"q":"Vì sao <code>KEYS user:*</code> vẫn chậm dù chỉ có 10 key khớp mẫu?",
+  "options":["Vì mẫu có dấu sao rất tốn CPU","Vì nó duyệt qua toàn bộ key trong DB","Vì phải đọc cả value của từng key","Vì nó tự xoá các key đã hết hạn"],
+  "answer":1,"why":"Thời gian chạy của KEYS tăng theo tổng số key trong database, không theo số key khớp."},
+ {"q":"(Ôn bài 3) Cách nào đếm lượt xem đúng khi có 3 instance app?",
+  "options":["GET rồi cộng một rồi SET lại","Dùng synchronized ở trong Java","INCR post:42:views ở trên Redis","Đọc số lớn nhất rồi ghi số mới"],
+  "answer":2,"why":"synchronized chỉ khoá trong một JVM; 3 instance vẫn chen nhau. INCR là nguyên tử ở phía server."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Tình huống thật: mỗi phút, Redis production chậm khoảng 1 giây rồi trở lại bình thường. API của bạn bị timeout đúng các lúc đó.</p>
+<ol>
+  <li>Bạn chạy lệnh gì đầu tiên trên Redis? Bạn nhìn vào những dòng nào của kết quả?</li>
+  <li>Giả sử bạn thấy <code>KEYS session:*</code>, thời gian ~950000, lặp lại mỗi phút. Bạn đoán nguyên nhân là loại code gì trong hệ thống? Bạn đề xuất gì?</li>
+</ol>
+<details><summary>Xem gợi ý</summary>
+<ol>
+  <li><code>SLOWLOG GET</code> (vài chục mục). Nhìn dòng 3 (micro giây), dòng 4 (lệnh) và dòng 2 (thời điểm, để đối chiếu với lúc API timeout). Dòng 5 cho biết client nào gửi.</li>
+  <li>"Mỗi phút" gần như chắc chắn là một job định kỳ (cron, <code>@Scheduled</code>) quét session bằng <code>KEYS</code>. Đề xuất: bỏ <code>KEYS</code>; nếu mục đích là dọn session cũ thì đặt TTL cho session ngay từ đầu (bài 2) và bỏ luôn job; nếu buộc phải duyệt key thì dùng <code>SCAN</code> (bài sau).</li>
+</ol>
+</details>
+<p>Trả lời trong chat với teacher (Claude) <em>trước</em> khi mở gợi ý. Câu 2 có nhiều đáp án đúng, mình muốn xem bạn lập luận thế nào.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/">Redis docs: Diagnosing latency issues</a>. Đọc phần nói về thiết kế một luồng của Redis và độ trễ do lệnh chậm. Đây là trang người vận hành Redis thật hay mở nhất khi có sự cố.</p>
+<p>Tra nhanh: <a href="../reference/lenh-co-ban.html">Cheat sheet lệnh</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Có gì chưa rõ cứ hỏi teacher (Claude). Ví dụ: "multiplexing là gì, một luồng sao nghe được nhiều kết nối?", "Redis 6 có I/O threads, vậy còn đơn luồng không?". Câu sau là câu phỏng vấn hay; hỏi đi, mình sẽ tra nguồn rồi trả lời.</p>
+
+<div class="footer-nav"><a href="0003-incr-va-tinh-nguyen-tu.html">← Bài 3: INCR</a><a href="0005-hash-luu-object.html">Bài 5: Hash →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../assets/style.css"><title>Tham khảo — psql</title></head><body>
+<h1>psql — tra nhanh</h1>
+<p class="subtitle">Lệnh gạch chéo do psql xử lý; SQL (kết thúc bằng <code>;</code>) do server xử lý. Học ở <a href="../lessons/0001-psql-noi-chuyen-voi-server.html">bài 1</a>.</p>
+<h2>Kết nối lab</h2>
+<pre><code>cd sql/learning/lab
+docker compose up -d        # bật (lần đầu tự nạp dữ liệu cửa hàng)
+source env.sh &amp;&amp; psql       # PGHOST=localhost PGPORT=5433 PGUSER=postgres PGDATABASE=shop
+docker compose down         # tắt, giữ dữ liệu
+docker compose down -v      # tắt và xoá dữ liệu → lần bật sau nạp lại seed</code></pre>
+<h2>Khám phá schema</h2>
+<table>
+<tr><th>Lệnh</th><th>Ý nghĩa</th></tr>
+<tr><td><code>\l</code></td><td>Liệt kê database</td></tr>
+<tr><td><code>\dn</code></td><td>Liệt kê schema</td></tr>
+<tr><td><code>\dt</code> · <code>\dt mau*</code></td><td>Liệt kê bảng (có thể lọc theo mẫu)</td></tr>
+<tr><td><code>\d tên</code></td><td>Cột, index, constraint, FK, "Referenced by"</td></tr>
+<tr><td><code>\d+ tên</code></td><td>Thêm Storage, Not-null constraints có tên, access method</td></tr>
+<tr><td><code>\di</code></td><td>Liệt kê index</td></tr>
+<tr><td><code>\df</code></td><td>Liệt kê function</td></tr>
+<tr><td><code>\du</code></td><td>Liệt kê role</td></tr>
+</table>
+<h2>Hiển thị và đo</h2>
+<table>
+<tr><th>Lệnh</th><th>Ý nghĩa</th></tr>
+<tr><td><code>\timing on</code></td><td>In <code>Time: … ms</code> sau mỗi câu (psql đo, gồm cả mạng)</td></tr>
+<tr><td><code>\x</code> · <code>\x auto</code></td><td>Hiển thị mở rộng (mỗi cột một dòng) · tự bật khi bảng quá rộng</td></tr>
+<tr><td><code>\set ECHO_HIDDEN on</code></td><td>In câu SQL mà meta-command gửi lên server (<code>psql -E</code> tương đương)</td></tr>
+<tr><td><code>\e</code></td><td>Mở trình soạn thảo để sửa câu lệnh vừa rồi</td></tr>
+<tr><td><code>\i file.sql</code></td><td>Chạy một file SQL</td></tr>
+<tr><td><code>\h CREATE INDEX</code></td><td>Cú pháp một lệnh SQL</td></tr>
+<tr><td><code>\?</code></td><td>Danh sách mọi meta-command</td></tr>
+<tr><td><code>\q</code></td><td>Thoát</td></tr>
+</table>
+<h2>Đọc dấu nhắc và lỗi</h2>
+<table>
+<tr><th>Thấy</th><th>Nghĩa là</th></tr>
+<tr><td><code>shop=#</code></td><td>Sẵn sàng; database <code>shop</code>; <code>#</code> = superuser (<code>&gt;</code> = user thường)</td></tr>
+<tr><td><code>shop-#</code></td><td>Câu lệnh chưa xong, đang chờ <code>;</code></td></tr>
+<tr><td><code>(END)</code></td><td>Đang trong pager, nhấn <kbd>q</kbd></td></tr>
+<tr><td><code>ERROR:  …</code> + <code>LINE n:</code> + <code>^</code></td><td>Lỗi do <em>server</em> báo, <code>^</code> chỉ chỗ lỗi</td></tr>
+<tr><td><code>Did not find any … named "x".</code></td><td>psql báo: catalog trả 0 dòng</td></tr>
+</table>
+<h2>Catalog hay dùng (thay cho meta-command trong code)</h2>
+<pre><code>-- ràng buộc của một bảng (contype: p,f,c,u,n,x,t)
+SELECT conname, contype FROM pg_constraint WHERE conrelid = 'order_items'::regclass;
+-- bảng trong schema public
+SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind = 'r';</code></pre>
+<p>Nguồn: <a href="https://www.postgresql.org/docs/current/app-psql.html">docs psql</a> · <a href="https://www.postgresql.org/docs/current/catalogs.html">System Catalogs</a> · <a href="https://www.postgresql.org/docs/current/libpq-envars.html">biến môi trường libpq</a>.</p>
+</body></html>

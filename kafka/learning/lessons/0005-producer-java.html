@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 5 · Producer bằng Java</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Producer bằng Java: <code>send()</code> chỉ là bỏ thư vào hộp</h1>
+<p class="subtitle">Bài 5 · Phần 2 — Java client thuần. Ghi event từ code, và vì sao quên <code>close()</code> là mất event</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0002-partition-va-key.html">bài 2</a> (key, partition), Java cơ bản, Maven</span><span>Thư mục thực hành: <code>lab/java</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Group <code>kho</code> đã có committed offset. Chạy lại consumer với <code>--from-beginning</code> thì đọc từ đâu? Lag là gì?</p>
+<details><summary>Xem lại</summary><p>Đọc tiếp từ committed offset; <code>--from-beginning</code> chỉ có tác dụng khi group <em>chưa</em> có offset. Lag = <code>LOG-END-OFFSET − CURRENT-OFFSET</code>, số event group chưa đọc. Xem <a href="0004-committed-offset-va-lag.html">bài 4</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết được một producer Java ghi event có key vào topic.</li>
+  <li>Biết <code>send()</code> là <em>bất đồng bộ</em>: gọi xong chưa chắc event đã tới Kafka.</li>
+  <li>Tự gây ra cảnh mất event vì quên <code>close()</code>, rồi sửa nó.</li>
+</ul>
+
+<h2>1 · Vì sao cần code?</h2>
+<p>Phần 1 ta gõ event bằng tay qua console producer. Trong cửa hàng thật, event <code>don #1 da dat</code> phải do <em>chính code</em> của service đơn hàng ghi ra, ngay lúc đơn được lưu. Thư viện chính thức để làm việc đó là <code>kafka-clients</code>. Console producer cũng được viết trên chính thư viện này.</p>
+
+<h2>2 · Câu chuyện: gửi thư qua bưu điện</h2>
+<div class="analogy">
+<p>Bạn gửi thư bằng cách <strong>bỏ vào hộp thư</strong> trước cửa. Bỏ xong là bạn đi làm việc khác ngay, không đứng chờ. Một <strong>bưu tá</strong> chạy riêng sẽ ghé lấy thư theo từng chuyến và mang tới bưu điện. Thư tới nơi thì bạn nhận <strong>giấy báo phát</strong>: thư đã vào ngăn số mấy, số thứ tự bao nhiêu.</p>
+<p>Nếu bạn muốn chắc thư đã tới, bạn đứng chờ giấy báo phát rồi mới làm tiếp. Còn nếu bạn <strong>đóng cửa hàng và dỡ luôn hộp thư</strong> trước khi bưu tá kịp ghé, thì thư trong hộp mất sạch, và chẳng ai báo lỗi.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong <code>kafka-clients</code></th></tr>
+  <tr><td>Bỏ thư vào hộp</td><td><code>producer.send(record)</code>: thêm vào bộ đệm rồi trả về ngay</td></tr>
+  <tr><td>Bưu tá chạy riêng</td><td>thread mạng chạy nền của producer</td></tr>
+  <tr><td>Giấy báo phát</td><td><code>RecordMetadata</code> (partition, offset)</td></tr>
+  <tr><td>Đứng chờ giấy báo</td><td><code>send(record).get()</code></td></tr>
+  <tr><td>Chờ bưu tá lấy hết rồi mới đóng cửa</td><td><code>producer.close()</code></td></tr>
+</table>
+
+<h2>3 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>KafkaProducer</code></strong>: object của <code>kafka-clients</code> dùng để ghi event vào Kafka. Tạo một lần, dùng nhiều lần. Nó an toàn khi dùng chung giữa nhiều thread, và dùng chung một producer thường nhanh hơn tạo nhiều cái.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html">[KafkaProducer javadoc]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Mở kết nối, gom event thành lô, gửi lại khi lỗi mạng… đều là việc khó. Producer làm hết, bạn chỉ việc gọi <code>send()</code>.</dd>
+  <dt>Dùng khi</dt><dd>Code của bạn cần ghi event vào Kafka, ví dụ service đơn hàng phát event <code>don-hang</code>.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng tạo producer mới cho <em>mỗi</em> event rồi đóng ngay: rất chậm. Tạo một lần lúc service khởi động, đóng lúc service tắt.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Serializer</strong>: bộ chuyển key và value từ object Java sang mảng byte. Kafka chỉ lưu byte. <code>StringSerializer</code> chuyển <code>String</code> sang byte UTF-8.</dd>
+  <dt>Sinh ra vì</dt><dd>Kafka không biết gì về kiểu dữ liệu của bạn. Bên ghi và bên đọc phải thống nhất cách đổi qua lại: serializer ở producer, deserializer ở consumer (bài 6).</dd>
+  <dt>Dùng khi</dt><dd>Luôn phải khai báo, cho cả key lẫn value.</dd>
+  <dt>Không dùng khi</dt><dd>—. (Sau này ta sẽ dùng JSON thay cho chuỗi trơn.)</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>send()</code> bất đồng bộ</strong>: <code>send()</code> thêm event vào bộ đệm rồi <em>trả về ngay</em>.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html#send(org.apache.kafka.clients.producer.ProducerRecord)">[send()]</a> Nó trả về một <code>Future&lt;RecordMetadata&gt;</code>, tức là "giấy báo phát sẽ có sau".</dd>
+  <dt>Sinh ra vì</dt><dd>Để không phải chờ mạng ở từng event. Producer gom nhiều event thành một lô, nhờ đó ghi được rất nhiều event mỗi giây.</dd>
+  <dt>Dùng khi</dt><dd>Luôn luôn. Muốn chờ kết quả thì gọi <code>.get()</code> (chặn lại tới khi có giấy báo), hoặc truyền <em>callback</em> (xem thử thách).</dd>
+  <dt>Không dùng khi</dt><dd>Đừng tưởng "gọi <code>send()</code> xong là event đã nằm trong Kafka". Bước 2 dưới đây chứng minh điều đó.</dd>
+</dl>
+
+<h2>4 · Chuẩn bị</h2>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3</code></pre>
+<p>Project Java nằm ở <code>lab/java</code>:</p>
+<ul>
+  <li><code>pom.xml</code>: hai dependency. <code>kafka-clients 4.4.0</code> là client chính thức. <code>slf4j-simple</code> để thư viện in log; <code>simplelogger.properties</code> chỉ cho in cảnh báo và lỗi, để output gọn.</li>
+  <li><code>chay.sh</code>: compile bằng Maven, rồi chạy class bằng <code>java</code> thuần. Ta không dùng <code>mvn exec:java</code>, vì nó chạy trong JVM của Maven và che mất đúng cái lỗi bài này muốn bạn thấy (bước 2).</li>
+</ul>
+
+<h2>5 · Đọc code <code>GuiDon.java</code></h2>
+<p>Mở <code>lab/java/src/main/java/dev/lab/l05/GuiDon.java</code>. Phần chính:</p>
+<pre><code>Properties props = new Properties();
+props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");                      <span class="hl">// ①</span>
+props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());    <span class="hl">// ②</span>
+props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+
+try (KafkaProducer&lt;String, String&gt; producer = new KafkaProducer&lt;&gt;(props)) {               <span class="hl">// ③</span>
+    for (String[] e : events) {
+        ProducerRecord&lt;String, String&gt; record = new ProducerRecord&lt;&gt;("don-hang", e[0], e[1]); <span class="hl">// ④</span>
+        RecordMetadata meta = producer.send(record).get();                                   <span class="hl">// ⑤</span>
+        System.out.printf("Đã ghi %-5s → partition %d, offset %d%n", e[0], meta.partition(), meta.offset());
+    }
+}</code></pre>
+<ol>
+  <li><code>bootstrap.servers</code>: địa chỉ broker, giống <code>--bootstrap-server</code> ở CLI.</li>
+  <li>Key và value đều là <code>String</code>, nên dùng <code>StringSerializer</code>.</li>
+  <li><code>try (...)</code> (try-with-resources): khi ra khỏi khối, Java tự gọi <code>producer.close()</code>.</li>
+  <li><code>ProducerRecord(topic, key, value)</code>: một event. Key là mã đơn (<code>don-1</code>), giống phần trước dấu <code>:</code> ở bài 2.</li>
+  <li><code>send(record)</code> trả về <code>Future</code>; <code>.get()</code> chờ tới khi broker xác nhận rồi trả về <code>RecordMetadata</code>.</li>
+</ol>
+
+<h2>6 · Bước 1: chạy producer</h2>
+<p><strong>Đoán trước:</strong> 6 event này giống hệt 6 dòng bạn gõ tay ở bài 2. Chúng có vào đúng các partition như hồi đó không?</p>
+<pre><code>cd lab/java
+./chay.sh dev.lab.l05.GuiDon</code></pre>
+<p>Lần đầu Maven tải thư viện nên mất chừng một phút.</p>
+<div class="expect"><pre><code>Đã ghi don-1 → partition 2, offset 0
+Đã ghi don-2 → partition 1, offset 0
+Đã ghi don-3 → partition 1, offset 1
+Đã ghi don-1 → partition 2, offset 1
+Đã ghi don-2 → partition 1, offset 2
+Đã ghi don-1 → partition 2, offset 2</code></pre></div>
+<p>Giống hệt bài 2: <code>don-1</code> vào partition 2, <code>don-2</code> và <code>don-3</code> vào partition 1. Console producer và code của bạn dùng chung một thư viện, chung một cách băm key.<a class="cite" href="https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_partitioner.class">[partitioner.class]</a> Bạn có thể kiểm tra lại bằng console consumer của bài 2.</p>
+
+<h2>7 · Bước 2: quên chờ, quên đóng</h2>
+<p>Mở <code>l05/QuenDong.java</code>. Nó gửi 3 event của <code>don-9</code>, nhưng <strong>không</strong> <code>.get()</code> và <strong>không</strong> <code>close()</code>:</p>
+<pre><code>KafkaProducer&lt;String, String&gt; producer = new KafkaProducer&lt;&gt;(props); <span class="bad-hl">// không có try-with-resources</span>
+for (int i = 1; i &lt;= 3; i++) {
+    producer.send(new ProducerRecord&lt;&gt;("don-hang", "don-9", "don #9 su kien " + i)); <span class="bad-hl">// không .get()</span>
+    System.out.println("Đã gọi send lần " + i);
+}
+System.out.println("main kết thúc");</code></pre>
+<p>Xem số event trước khi chạy, chạy, rồi xem lại:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic don-hang
+./chay.sh dev.lab.l05.QuenDong
+docker exec -it kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic don-hang</code></pre>
+<p><strong>Đoán trước:</strong> chương trình in "Đã gọi send" 3 lần và không báo lỗi gì. Topic có thêm mấy event?</p>
+<div class="expect"><pre><code>don-hang:0:0
+don-hang:1:3
+don-hang:2:3
+Đã gọi send lần 1
+Đã gọi send lần 2
+Đã gọi send lần 3
+main kết thúc
+don-hang:0:0
+don-hang:1:3
+don-hang:2:3</code></pre></div>
+<p><strong>Không thêm event nào.</strong> Không có lỗi, không có cảnh báo, 3 event biến mất. Lab thật chạy 3 lần, lần nào cũng vậy. Lý do đúng như câu chuyện: <code>send()</code> chỉ bỏ event vào bộ đệm. <code>main</code> kết thúc thì JVM tắt luôn, trước khi thread mạng kịp gửi đi.</p>
+<div class="remember">Gọi <code>send()</code> xong <strong>chưa có nghĩa</strong> event đã tới Kafka. Muốn chắc chắn: chờ kết quả (<code>.get()</code> hoặc callback), và luôn <code>close()</code> producer trước khi tắt. Javadoc cũng cảnh báo: không đóng producer sau khi dùng sẽ làm rò rỉ tài nguyên.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html#close()">[close()]</a></div>
+<div class="callout"><strong>Vì sao không dùng <code>mvn exec:java</code>?</strong> Lab thật: chạy <code>QuenDong</code> qua <code>mvn exec:java</code> thì 3 event <em>vẫn tới nơi</em>. Lý do: Maven còn chạy thêm một lúc sau khi <code>main</code> kết thúc, đủ để thread mạng gửi xong. Lỗi bị giấu đi trên máy dev rồi mới lộ ra khi chạy thật. Đó là lý do có <code>chay.sh</code>.</div>
+
+<h2>8 · Bước 3: sửa bằng <code>close()</code></h2>
+<p>Thêm một dòng vào <code>QuenDong.java</code>, ngay trước <code>System.out.println("main kết thúc")</code>:</p>
+<pre><code>producer.close();   // chờ gửi hết event còn trong bộ đệm, rồi đóng</code></pre>
+<p>Chạy lại <code>./chay.sh dev.lab.l05.QuenDong</code> rồi xem offset:</p>
+<div class="expect"><pre><code>don-hang:0:0
+don-hang:1:3
+don-hang:2:6</code></pre></div>
+<p>3 event của <code>don-9</code> đã tới, cùng vào partition 2 (cùng key thì cùng partition). <code>close()</code> chờ producer gửi xong mọi request còn dở rồi mới đóng.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html#close(java.time.Duration)">[close(Duration)]</a> Trong <code>GuiDon</code>, khối <code>try (...)</code> làm việc này cho bạn.</p>
+
+<h2>9 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Producer Java = <code>Properties</code> (bootstrap.servers + serializer cho key và value) → <code>new KafkaProducer</code> → <code>send(new ProducerRecord(topic, key, value))</code>.</li>
+  <li>Key chọn partition giống hệt console producer.</li>
+  <li><code>send()</code> <strong>bất đồng bộ</strong>: trả về <code>Future&lt;RecordMetadata&gt;</code> ngay. <code>.get()</code> để chờ.</li>
+  <li>Không <code>close()</code> → event trong bộ đệm mất <strong>trong im lặng</strong>. Dùng try-with-resources, hoặc gọi <code>close()</code> lúc tắt service.</li>
+  <li>Tạo producer một lần, dùng chung; nó an toàn khi dùng từ nhiều thread.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Gọi <code>send()</code> xong thì message đã nằm trên Kafka chưa?"</strong>
+<p><em>"Chưa chắc. send() bất đồng bộ: nó đưa record vào bộ đệm và trả về Future ngay, còn một thread nền gom lô rồi gửi đi. Muốn biết kết quả thì gọi get() trên Future hoặc truyền callback. Nếu ứng dụng tắt mà không close() hay flush() producer, các record còn trong bộ đệm sẽ mất."</em></p></div>
+
+<h2>10 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q5"></div>
+<script type="application/json" id="q5">[
+ {"q":"<code>producer.send(record)</code> vừa trả về. Điều gì chắc chắn đúng?",
+  "options":["Event đã được broker xác nhận","Event đã nằm trong bộ đệm","Event đã được consumer đọc xong","Event đã được ghi xuống đĩa"],
+  "answer":1,"why":"<code>send()</code> chỉ thêm event vào bộ đệm rồi trả về ngay. Muốn biết broker đã nhận chưa phải chờ Future (<code>.get()</code>) hoặc callback."},
+ {"q":"Chương trình gọi <code>send()</code> 3 lần, không <code>.get()</code>, không <code>close()</code>, rồi <code>main</code> kết thúc. Lab thật cho thấy gì?",
+  "options":["Ba event tới đủ, đúng thứ tự","Chỉ event đầu tiên kịp tới nơi","Chương trình báo lỗi rất rõ ràng","Không event nào tới, không báo lỗi"],
+  "answer":3,"why":"JVM tắt trước khi thread mạng kịp gửi. Event mất trong im lặng. Thêm <code>producer.close()</code> thì cả 3 tới nơi."},
+ {"q":"Vì sao <code>GuiDon</code> đặt producer trong <code>try (...)</code>?",
+  "options":["Để Java tự gọi close() khi xong","Để bắt mọi lỗi mạng của Kafka","Để send() chạy đồng bộ từng event","Để producer dùng được từ nhiều thread"],
+  "answer":0,"why":"try-with-resources tự gọi <code>close()</code> khi ra khỏi khối. <code>close()</code> chờ gửi hết event còn trong bộ đệm."},
+ {"q":"<code>GuiDon</code> gửi 6 event giống bài 2. Event của <code>don-1</code> vào partition nào?",
+  "options":["Partition 0, vì Java khác CLI","Partition tuỳ lần chạy, ngẫu nhiên","Partition 2, giống hệt console producer","Partition 1, cùng đơn số hai"],
+  "answer":2,"why":"Cùng thư viện, cùng cách băm key, cùng số partition → cùng kết quả: <code>don-1</code> vào partition 2."},
+ {"q":"(Ôn bài 4) Committed offset của một group được lưu ở đâu?",
+  "options":["Trong bộ nhớ riêng của consumer","Trong topic nội bộ của Kafka","Trong file cấu hình của group","Trong producer đã ghi event đó"],
+  "answer":1,"why":"Trong topic nội bộ <code>__consumer_offsets</code>, nên vẫn còn khi mọi consumer của group đã tắt."}
+]</script>
+
+<h2>11 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Thay <code>.get()</code> bằng <strong>callback</strong>: <code>send()</code> nhận thêm một hàm, được gọi khi có giấy báo phát (hoặc lỗi).<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html#send(org.apache.kafka.clients.producer.ProducerRecord,org.apache.kafka.clients.producer.Callback)">[send(record, callback)]</a> Trong <code>GuiDon</code>, thay hai dòng <code>RecordMetadata meta = ...</code> và <code>System.out.printf(...)</code> bằng:</p>
+<pre><code>producer.send(record, (meta, ex) -&gt; {
+    if (ex != null) System.out.println("Lỗi: " + ex.getMessage());
+    else System.out.printf("Callback %s → partition %d, offset %d%n", e[0], meta.partition(), meta.offset());
+});
+System.out.println("Đã gọi send cho " + e[0]);</code></pre>
+<p>Và thêm <code>System.out.println("Vòng for xong");</code> ngay sau vòng <code>for</code> (vẫn trong <code>try</code>).</p>
+<p><strong>Trước khi chạy, hãy đoán:</strong> các dòng "Đã gọi send", "Vòng for xong" và "Callback" sẽ in ra theo thứ tự nào?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật (bản thử với 3 event của <code>don-5</code>) cho ra: cả 3 dòng "Đã gọi send" trước, rồi tới dòng báo vòng <code>for</code> xong, <strong>sau đó</strong> mới tới các dòng "Callback", đúng thứ tự gửi. Callback chỉ chạy khi broker đã xác nhận, mà producer còn đang gom lô; lô được đẩy đi muộn nhất là khi <code>close()</code> chạy lúc ra khỏi <code>try</code>. Đó là bằng chứng rõ nhất cho chữ "bất đồng bộ". (Offset của bạn sẽ khác.)</p>
+<div class="expect"><pre><code>Đã gọi send lần 1
+Đã gọi send lần 2
+Đã gọi send lần 3
+Vòng for xong, chuẩn bị close()
+Callback 1: partition 2, offset 12
+Callback 2: partition 2, offset 13
+Callback 3: partition 2, offset 14</code></pre></div>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Service đơn hàng gọi <code>send()</code> rồi trả về HTTP 201 cho khách ngay. Rủi ro là gì, và bạn sẽ sửa thế nào?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: broker không chạy thì sao?</summary>
+<p>Lab thật: đổi địa chỉ thành <code>localhost:9999</code> (không có broker) và đặt <code>max.block.ms=5000</code>. Producer in cảnh báo <code>Connection to node -1 (localhost/127.0.0.1:9999) could not be established</code>, rồi callback nhận lỗi <code>Topic don-hang not present in metadata after 5000 ms.</code> Mỗi <code>send()</code> bị chặn tới 5 giây để chờ thông tin topic. Giá trị mặc định của <code>max.block.ms</code> là 60 giây, nên một service mất kết nối Kafka có thể đứng im cả phút ở mỗi lần <code>send()</code>.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html">Javadoc <code>KafkaProducer</code> (4.4)</a>. Đọc phần mô tả đầu trang: ví dụ code gần giống <code>GuiDon</code>, kèm giải thích bộ đệm, thread nền, và câu <em>"The send() method is asynchronous"</em>.</p>
+<p>Tra nhanh: <a href="../reference/java-client.html">Cheat sheet Java client</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "<code>Future</code> là gì?", "<code>.get()</code> mỗi event có làm chậm không?", hay "<code>flush()</code> khác <code>close()</code> chỗ nào?"</p>
+
+<div class="footer-nav"><a href="0004-committed-offset-va-lag.html">← Bài 4: Committed offset và lag</a><a href="0006-consumer-java-vong-poll.html">Bài 6: Consumer Java →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

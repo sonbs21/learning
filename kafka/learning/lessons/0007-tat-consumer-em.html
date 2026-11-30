@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 7 · Tắt consumer cho êm</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Tắt consumer cho êm: <code>wakeup()</code> rồi <code>close()</code></h1>
+<p class="subtitle">Bài 7 · Phần 2 — Java client thuần. Vì sao Ctrl+C trần làm service đứng 45 giây và xử lý lại event cũ</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0006-consumer-java-vong-poll.html">bài 6</a> (vòng poll), <a href="0004-committed-offset-va-lag.html">bài 4</a> (committed offset)</span><span>Thư mục thực hành: <code>lab/java</code> · cần <strong>3 cửa sổ terminal</strong></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Vòng poll gồm những bước gì? Vì sao không được gọi một <code>KafkaConsumer</code> từ nhiều thread?</p>
+<details><summary>Xem lại</summary><p><code>subscribe</code> rồi lặp <code>poll(timeout)</code>, mỗi lần nhận một lô và xử lý. <code>KafkaConsumer</code> không an toàn khi dùng từ nhiều thread; muốn song song thì chạy nhiều consumer cùng group. Xem <a href="0006-consumer-java-vong-poll.html">bài 6</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Tự gây ra và giải thích hai hậu quả của việc tắt consumer "bấm Ctrl+C trần": <strong>đứng chờ ~45 giây</strong> và <strong>xử lý lại event cũ</strong>.</li>
+  <li>Viết được cách tắt êm: shutdown hook → <code>wakeup()</code> → <code>close()</code>.</li>
+  <li>Đo được sự khác biệt: tắt êm thì không đọc lại, và bản còn lại nhận partition ngay.</li>
+</ul>
+
+<h2>1 · Vấn đề: deploy service kho bằng Ctrl+C</h2>
+<p>Ở bài 6, <code>DocDon</code> chạy <code>while (true)</code> và ta tắt nó bằng Ctrl+C. Khi đó JVM tắt ngay giữa vòng lặp: khối <code>try (...)</code> <strong>không kịp</strong> gọi <code>consumer.close()</code>. Với một service thật, mỗi lần deploy là một lần tắt như vậy. Ta đo xem chuyện gì xảy ra.</p>
+
+<h2>2 · Bước 1: tự gây ra sự cố</h2>
+<p>Chuẩn bị sạch, ghi 6 event:</p>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3
+cd java
+./chay.sh dev.lab.l05.GuiDon</code></pre>
+<p>Chạy service kho của bài 6. <strong>Ngay khi thấy 6 event hiện ra, bấm Ctrl+C trong vòng 2–3 giây</strong>:</p>
+<pre><code>./chay.sh dev.lab.l06.DocDon</code></pre>
+<div class="expect"><pre><code>Service kho đã bật, đang chờ event... (Ctrl+C để tắt)
+-- [5.0s] poll trả về 6 event
+partition 2, offset 0: don-1 = don #1 da dat
+...</code></pre></div>
+<p>Bật lại ngay, cùng lệnh đó, và <strong>kiên nhẫn chờ</strong>:</p>
+<pre><code>./chay.sh dev.lab.l06.DocDon</code></pre>
+<p><strong>Đoán trước:</strong> service đã "xử lý" 6 event rồi. Lần này nó in gì, và sau bao lâu?</p>
+<div class="expect"><pre><code>Service kho đã bật, đang chờ event... (Ctrl+C để tắt)
+-- [42.9s] poll trả về 6 event
+partition 2, offset 0: don-1 = don #1 da dat
+...</code></pre></div>
+<p>Hai điều tệ cùng lúc:</p>
+<ol>
+  <li><strong>Đứng im 43 giây.</strong> Trong thời gian đó, đơn mới đổ về không ai xử lý.</li>
+  <li><strong>Xử lý lại cả 6 event cũ.</strong> Với service kho, nghĩa là giữ hàng hai lần cho cùng một đơn.</li>
+</ol>
+<p>Để bản thứ hai này chạy khoảng 10 giây rồi Ctrl+C, rồi <strong>đợi 1 phút</strong> trước khi sang bước 2.</p>
+
+<h2>3 · Câu chuyện: nhân viên bỏ về không báo</h2>
+<div class="analogy">
+<p>Nhân viên kho An đang giữ quyển sổ 1 và 2. Hết ca, An <strong>bỏ về luôn, không báo ai</strong>, và cũng chưa kịp ra quầy ghi bookmark.</p>
+<ul>
+  <li>Tổ trưởng không biết An đã về. Theo quy định, phải <strong>đợi đủ 45 phút</strong> không thấy An đâu mới coi là An nghỉ và giao sổ cho người khác. Trong lúc chờ, sổ 1 và 2 không ai đọc.</li>
+  <li>Bookmark ở quầy vẫn chỉ dòng cũ, nên người tiếp quản đọc lại từ đó: <strong>làm lại</strong> những việc An đã làm.</li>
+</ul>
+<p>Nếu An <strong>báo trước khi về</strong> ("tôi về đây, tôi đọc tới dòng 3"), tổ trưởng ghi bookmark và giao sổ cho người khác <em>ngay lập tức</em>.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Bỏ về không báo</td><td>JVM tắt mà không <code>close()</code> consumer</td></tr>
+  <tr><td>Đợi 45 phút mới coi là nghỉ</td><td><code>session.timeout.ms</code>, mặc định 45 000 ms</td></tr>
+  <tr><td>Bookmark chưa kịp ghi</td><td>auto commit chỉ chạy định kỳ (mặc định mỗi 5 giây)</td></tr>
+  <tr><td>Báo trước khi về</td><td><code>consumer.close()</code>: commit lần cuối + rời group</td></tr>
+</table>
+
+<h2>4 · Giải thích từng hậu quả</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>session.timeout.ms</code></strong>: thời gian Kafka chờ một consumer im lặng trước khi coi nó đã chết và chia lại partition của nó. Mặc định 45 giây.<a class="cite" href="https://kafka.apache.org/44/configuration/consumer-configs/#consumerconfigs_session.timeout.ms">[session.timeout.ms]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Kafka không phân biệt được "chết thật" với "mạng chập chờn một chút". Chờ một khoảng thời gian thì tránh được việc rebalance liên tục chỉ vì trễ mạng.</dd>
+  <dt>Dùng khi</dt><dd>Áp dụng cho consumer <em>chết không báo</em>: crash, mất điện, <code>kill -9</code>, hoặc Ctrl+C mà không <code>close()</code>.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng giảm nó xuống thật thấp chỉ để deploy cho nhanh. Cách đúng là tắt êm, để consumer tự báo "tôi rời group".</dd>
+</dl>
+<p>Hậu quả thứ hai đến từ auto commit. Với <code>enable.auto.commit=true</code> (mặc định), offset được commit tự động theo chu kỳ <code>auto.commit.interval.ms</code>, mặc định 5 giây.<a class="cite" href="https://kafka.apache.org/44/configuration/consumer-configs/#consumerconfigs_auto.commit.interval.ms">[auto.commit.interval.ms]</a> Bạn bấm Ctrl+C chỉ 2–3 giây sau khi nhận event, trước lần commit kế tiếp. Committed offset vẫn ở 0, nên lần sau đọc lại từ 0.</p>
+<div class="remember">Ctrl+C trần = consumer <strong>chết không báo</strong>. Kafka phải chờ <code>session.timeout.ms</code> (45s) mới chia lại partition, và mọi event đã đọc nhưng chưa kịp auto commit sẽ bị <strong>xử lý lại</strong>. (Bài 6 dặn chờ 10 giây trước khi Ctrl+C là để kịp auto commit.)</div>
+
+<h2>5 · Cách sửa: tắt êm</h2>
+<p>Ta muốn: khi bấm Ctrl+C, vòng poll <em>thoát ra đàng hoàng</em> và <code>consumer.close()</code> <em>chắc chắn chạy</em>. Có một trở ngại: Ctrl+C được xử lý trên <strong>một thread khác</strong> (shutdown hook), mà <code>KafkaConsumer</code> thì không được gọi từ hai thread (bài 6). Lời giải là <code>wakeup()</code>, phương thức duy nhất được phép gọi từ thread khác: nó làm <code>poll()</code> đang chờ ném ra <code>WakeupException</code>.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html#wakeup()">[wakeup()]</a></p>
+<p>Mở <code>lab/java/src/main/java/dev/lab/l07/DocDonEm.java</code>. So với <code>DocDon</code>, nó thêm ba phần:</p>
+<pre><code>KafkaConsumer&lt;String, String&gt; consumer = new KafkaConsumer&lt;&gt;(props);
+Thread mainThread = Thread.currentThread();
+
+Runtime.getRuntime().addShutdownHook(new Thread(() -&gt; {                 <span class="hl">// ① chạy khi Ctrl+C</span>
+    System.out.println("Nhận Ctrl+C, gọi wakeup()...");
+    consumer.wakeup();                                                  <span class="hl">// ② poll() sẽ ném WakeupException</span>
+    try {
+        mainThread.join();                                              <span class="hl">// ③ chờ main close() xong</span>
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+    }
+}));
+
+try {
+    consumer.subscribe(List.of("don-hang"));
+    while (true) {
+        ConsumerRecords&lt;String, String&gt; records = consumer.poll(Duration.ofSeconds(1));
+        // ... in ra như bài 6
+    }
+} catch (WakeupException e) {
+    // Bình thường: đây là cách ta tự thoát khỏi vòng poll.          <span class="hl">// ④</span>
+} finally {
+    consumer.close();                                                   <span class="hl">// ⑤ commit lần cuối + rời group ngay</span>
+    System.out.println("Đã close(): offset đã commit, đã rời group.");
+}</code></pre>
+<ol>
+  <li><strong>Shutdown hook</strong>: một thread JVM chạy khi nhận Ctrl+C, trước khi tắt hẳn.</li>
+  <li><code>wakeup()</code>: an toàn khi gọi từ thread khác, đánh thức <code>poll()</code> trên thread main.</li>
+  <li><code>join()</code>: nếu không chờ, JVM tắt ngay sau khi hook chạy xong, và <code>close()</code> ở thread main không kịp chạy.</li>
+  <li><code>WakeupException</code> không phải lỗi; ta bắt nó để thoát vòng lặp.</li>
+  <li><code>close()</code> trong <code>finally</code>: luôn chạy. Nó commit offset lần cuối và báo cho group "tôi rời đi".</li>
+</ol>
+
+<h2>6 · Bước 2: đo lại với bản tắt êm</h2>
+<p>Ghi thêm 6 event, chạy <code>DocDonEm</code>, và lại bấm Ctrl+C <strong>trong vòng 2–3 giây</strong> sau khi thấy event:</p>
+<pre><code>./chay.sh dev.lab.l05.GuiDon
+./chay.sh dev.lab.l07.DocDonEm</code></pre>
+<div class="expect"><pre><code>Service kho đã bật, đang chờ event... (Ctrl+C để tắt)
+-- [4.0s] poll trả về 6 event
+partition 2, offset 3: don-1 = don #1 da dat
+...
+Nhận Ctrl+C, gọi wakeup()...
+Đã close(): offset đã commit, đã rời group.</code></pre></div>
+<p>Ngay lập tức xem group:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho</code></pre>
+<div class="expect"><pre><code>Consumer group 'kho' has no active members.
+
+GROUP  TOPIC     PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  ...
+kho    don-hang  0          0               0               0    ...
+kho    don-hang  1          6               6               0    ...
+kho    don-hang  2          6               6               0    ...</code></pre></div>
+<p>(Lab thật ghi thêm một lượt <code>GuiDon</code> nên ra 9 thay vì 6; với đúng các bước trong bài, bạn sẽ thấy 6.)</p>
+<ul>
+  <li><code>has no active members</code> <strong>ngay lập tức</strong>, không phải chờ 45 giây: consumer đã tự rời group.</li>
+  <li><code>LAG 0</code>: dù Ctrl+C chỉ 2–3 giây sau khi nhận event, <code>close()</code> đã kịp commit tới event cuối cùng.</li>
+</ul>
+<p>Bật lại <code>./chay.sh dev.lab.l07.DocDonEm</code>: không in event cũ nào. Lab thật chạy 12 giây không có dòng <code>poll trả về</code> nào, rồi tắt êm.</p>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Ctrl+C trần (không <code>close()</code>) = consumer chết không báo → group chờ <code>session.timeout.ms</code> (45s), và event chưa kịp auto commit (chu kỳ 5s) bị xử lý lại.</li>
+  <li>Tắt êm: shutdown hook gọi <code>consumer.wakeup()</code> → <code>poll()</code> ném <code>WakeupException</code> → <code>finally { consumer.close(); }</code>; hook <code>join()</code> chờ thread main.</li>
+  <li><code>wakeup()</code> là phương thức duy nhất của consumer được gọi từ thread khác.</li>
+  <li><code>close()</code> = commit lần cuối + rời group ngay → không đọc lại, rebalance tức thì.</li>
+  <li>Tắt êm giảm trùng lặp, nhưng <strong>không</strong> loại bỏ được: crash thật (mất điện, <code>kill -9</code>) vẫn không chạy hook. Bài 8 sẽ xử lý chuyện đó bằng commit tay.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Làm sao shutdown một Kafka consumer đúng cách?"</strong>
+<p><em>"Gọi consumer.wakeup() từ shutdown hook. Đó là phương thức duy nhất thread-safe, nó làm poll() ném WakeupException. Vòng poll bắt exception đó rồi close() consumer trong finally. close() commit offset lần cuối và rời group, nên các consumer còn lại được rebalance ngay, không phải chờ session.timeout.ms, và giảm việc xử lý lại message."</em></p></div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q7"></div>
+<script type="application/json" id="q7">[
+ {"q":"Consumer bị tắt bằng Ctrl+C trần. Vì sao lần bật lại phải chờ khoảng 43 giây?",
+  "options":["Kafka chờ consumer cũ hết hạn phiên","Maven cần thời gian tải thư viện","Topic phải được tạo lại từ đầu","Producer vẫn chưa gửi xong event mới"],
+  "answer":0,"why":"Consumer cũ không báo rời group. Kafka chờ <code>session.timeout.ms</code> (mặc định 45s) mới coi nó đã chết và chia lại partition."},
+ {"q":"Vì sao bước 1 lại xử lý lại 6 event cũ?",
+  "options":["Vì cấu hình auto.offset.reset đặt bằng earliest","Vì offset chưa kịp được auto commit","Vì Kafka xoá committed offset khi tắt","Vì group kho có hai consumer chạy"],
+  "answer":1,"why":"Auto commit chạy định kỳ mỗi 5 giây. Tắt trong vòng 2–3 giây sau khi nhận event thì chưa commit, nên lần sau đọc lại từ offset cũ."},
+ {"q":"Trong shutdown hook, vì sao gọi <code>consumer.wakeup()</code> mà không gọi thẳng <code>consumer.close()</code>?",
+  "options":["Vì close() không hề commit offset nào","Vì close() chỉ chạy được trong main","Vì consumer không an toàn đa luồng","Vì wakeup() tắt JVM nhanh hơn nhiều"],
+  "answer":2,"why":"KafkaConsumer không an toàn khi dùng từ nhiều thread. <code>wakeup()</code> là ngoại lệ duy nhất; nó đánh thức <code>poll()</code> để chính thread main thoát vòng lặp và tự <code>close()</code>."},
+ {"q":"Nếu bỏ dòng <code>mainThread.join()</code> trong hook thì sao?",
+  "options":["poll() không bao giờ bị đánh thức","WakeupException bị ném ra tới hai lần","Consumer tự đổi sang một group khác","JVM có thể tắt trước close() chạy"],
+  "answer":3,"why":"Shutdown hook xong là JVM tắt. Không <code>join()</code> thì thread main có thể chưa kịp vào <code>finally</code> để <code>close()</code>."},
+ {"q":"(Ôn bài 6) Muốn service kho xử lý nhanh gấp đôi, cách đúng là gì?",
+  "options":["Thêm một bản chạy cùng group.id","Gọi poll từ hai thread khác","Đổi group.id thành một tên khác","Giảm timeout của mỗi lần poll"],
+  "answer":0,"why":"Thêm consumer cùng group thì Kafka chia partition cho các bản. Consumer không an toàn khi dùng từ nhiều thread; đổi group thì đọc lại toàn bộ."}
+]</script>
+
+<h2>9 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Mở hai cửa sổ A và B, cùng chạy <code>./chay.sh dev.lab.l07.DocDonEm</code>. Đợi cả hai vào group (khoảng 10 giây), rồi bấm Ctrl+C ở <strong>B</strong>. Ngay sau đó, ở cửa sổ thứ ba:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho --members
+./chay.sh dev.lab.l05.GuiDon</code></pre>
+<p><strong>Trước khi làm, hãy đoán:</strong> (a) A giữ mấy partition, và phải chờ bao lâu mới được như vậy? (b) 6 event mới hiện ở cửa sổ nào?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật: trước khi tắt B, cột <code>#PARTITIONS</code> là <code>1</code> và <code>2</code>. Chỉ <strong>2 giây</strong> sau khi B tắt êm, A giữ cả <strong>3</strong> partition. Cả 6 event mới đều hiện ở <strong>A</strong>. So với Ctrl+C trần: phải chờ khoảng 45 giây.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Tắt êm đã giảm việc xử lý lại event. Kể ra một tình huống mà dù code tắt êm đúng như bài này, service kho vẫn xử lý lại event, và giải thích vì sao."</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: Kubernetes, Docker và tín hiệu tắt</summary>
+<p>Ctrl+C gửi tín hiệu <code>SIGINT</code>. Khi deploy thật, Docker và Kubernetes gửi <code>SIGTERM</code> rồi chờ một khoảng (Kubernetes mặc định 30 giây) mới gửi <code>SIGKILL</code>. JVM chạy shutdown hook với cả <code>SIGINT</code> lẫn <code>SIGTERM</code>, nên code tắt êm ở bài này dùng được nguyên vẹn. Chỉ <code>SIGKILL</code> (<code>kill -9</code>) là không cho hook nào chạy. Spring Kafka (Phần 3) đã làm sẵn phần tắt êm này cho bạn.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html#multithreaded">Javadoc <code>KafkaConsumer</code>, mục Multi-threaded Processing</a>: ví dụ chính thức dùng <code>wakeup()</code> để tắt consumer từ thread khác, gần giống <code>DocDonEm</code>. Đọc thêm mục <em>Detecting Consumer Failures</em> ngay phía trên để biết Kafka phát hiện consumer chết thế nào.</p>
+<p>Tra nhanh: <a href="../reference/java-client.html">Cheat sheet Java client</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "shutdown hook là gì?", "sao không đặt <code>session.timeout.ms</code> = 1 giây cho nhanh?", hay "<code>close()</code> commit offset nào?"</p>
+
+<div class="footer-nav"><a href="0006-consumer-java-vong-poll.html">← Bài 6: Consumer Java</a><a href="0008-commit-bang-tay.html">Bài 8: Commit bằng tay →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

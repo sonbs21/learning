@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 2 · Partition và key</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Partition và key: một topic chia thành nhiều ngăn</h1>
+<p class="subtitle">Bài 2 · Vì sao chia topic, và làm sao giữ đúng thứ tự event của cùng một đơn hàng</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0001-kafka-la-cuon-so-ghi-chep.html">bài 1</a> (event, topic, offset)</span><span>Thư mục thực hành: <code>lab/</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Consumer đọc xong một event thì event đó có biến mất khỏi topic không? Khi nào event mới thực sự bị xoá?</p>
+<details><summary>Xem lại</summary><p>Không biến mất: đọc không xoá, nên nhiều consumer đọc độc lập và đọc lại được. Event chỉ bị xoá khi hết <em>retention</em> (mặc định 7 ngày). Xem <a href="0001-kafka-la-cuon-so-ghi-chep.html">bài 1</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <em>partition</em> là gì và vì sao Kafka chia một topic thành nhiều partition.</li>
+  <li>Biết <em>key</em> quyết định event rơi vào partition nào.</li>
+  <li>Chỉ ra được Kafka hứa giữ thứ tự <strong>ở đâu</strong>, và không hứa ở đâu.</li>
+</ul>
+
+<h2>1 · Vấn đề: một cuốn sổ không đủ</h2>
+<p>Ở bài 1, topic <code>don-hang</code> là <em>một</em> log duy nhất. Giờ cửa hàng đông lên, mỗi giây có hàng nghìn event. Một cuốn sổ duy nhất gặp hai giới hạn:</p>
+<ol>
+  <li><strong>Một quầy ghi không xuể.</strong> Một log phải nằm trọn trên một máy. Muốn nhiều máy cùng gánh thì phải có nhiều log.</li>
+  <li><strong>Một người đọc không xuể.</strong> Một log đọc theo đúng thứ tự từng dòng, nên khó để nhiều người cùng chia nhau đọc. (Bài 3 sẽ giải quyết chuyện chia nhau đọc.)</li>
+</ol>
+<p>Cách giải: chia topic thành nhiều <strong>ngăn</strong>. Nhưng chia ra thì nảy sinh câu hỏi mới: event "đơn #1 đã đặt" và "đơn #1 đã thanh toán" mà nằm ở hai ngăn khác nhau, thì làm sao biết cái nào xảy ra trước?</p>
+
+<h2>2 · Câu chuyện: ba quyển sổ và một quy tắc</h2>
+<div class="analogy">
+<p>Cửa hàng thay cuốn sổ bằng <strong>ba quyển sổ</strong>, đánh số 0, 1, 2. Ba thu ngân có thể ghi cùng lúc. Mỗi quyển có số dòng <em>riêng</em>, quyển nào cũng bắt đầu từ dòng 0.</p>
+<p>Để không lẫn thứ tự, cửa hàng đặt một <strong>quy tắc cố định</strong>: nhìn vào <em>mã đơn</em>, tính ra số quyển bằng một công thức. Đơn #1 lúc nào cũng vào cùng một quyển. Vì vậy mọi dòng của đơn #1 nằm trong một quyển, đúng thứ tự đã ghi.</p>
+<p>Hệ quả: hai đơn khác nhau có thể <em>chung</em> một quyển, và có quyển có thể <em>trống</em>. Công thức chỉ hứa "cùng mã đơn thì cùng quyển", không hứa chia đều.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Một quyển sổ (0, 1, 2)</td><td><span class="term">partition</span></td></tr>
+  <tr><td>Số dòng riêng của từng quyển</td><td>offset <em>trong từng partition</em></td></tr>
+  <tr><td>Mã đơn dùng để chọn quyển</td><td><span class="term">key</span> của event</td></tr>
+  <tr><td>Công thức cố định</td><td>băm (hash) key rồi chia lấy dư cho số partition</td></tr>
+</table>
+
+<h2>3 · Hai khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Partition</strong>: một phần của topic. Mỗi partition là một log riêng (chỉ ghi thêm vào cuối, có offset riêng bắt đầu từ 0). Một topic gồm một hay nhiều partition.<a class="cite" href="https://kafka.apache.org/44/getting-started/introduction/#main-concepts-and-terminology">[Kafka intro]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để dữ liệu của một topic trải ra nhiều broker, và để nhiều consumer chia nhau đọc. Đó là cách Kafka mở rộng (scale).</dd>
+  <dt>Dùng khi</dt><dd>Luôn có: topic nào cũng có ít nhất 1 partition. Bạn chọn <em>số lượng</em> partition lúc tạo topic, dựa trên lượng dữ liệu và số consumer muốn chạy song song.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng tạo thật nhiều partition "cho chắc". Số partition chỉ tăng được, <em>không giảm được</em>, và tăng thì làm xáo chỗ của key (mục Đào sâu).</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Key</strong>: một giá trị đi kèm event (ví dụ mã đơn <code>don-1</code>), dùng để chọn partition. Event có cùng key luôn được ghi vào cùng một partition.<a class="cite" href="https://kafka.apache.org/44/getting-started/introduction/#main-concepts-and-terminology">[Kafka intro]</a> Nếu có key, producer chọn partition bằng cách băm (hash) key.<a class="cite" href="https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_partitioner.class">[partitioner.class]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Kafka chỉ giữ thứ tự <em>trong một partition</em>. Key giúp các event cần đúng thứ tự (mọi event của đơn #1) nằm chung một partition.</dd>
+  <dt>Dùng khi</dt><dd>Các event của cùng một "thứ" phải được xử lý đúng thứ tự: cùng đơn hàng, cùng khách hàng, cùng tài khoản.</dd>
+  <dt>Không dùng khi</dt><dd>Thứ tự không quan trọng (ví dụ log truy cập). Không có key thì Kafka tự rải event cho đều.</dd>
+</dl>
+
+<h2>4 · Bước 0: làm sạch và bật Kafka</h2>
+<p>Topic <code>don-hang</code> của bài 1 chỉ có 1 partition. Ta xoá sạch để làm lại với 3 partition:</p>
+<pre><code>cd lab
+docker compose down
+docker compose up -d</code></pre>
+<p>Đợi khoảng 10 giây. (Nhắc lại bài 1: <code>down</code> xoá hết topic và event.)</p>
+
+<h2>5 · Bước 1: tạo topic có 3 partition</h2>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic don-hang</code></pre>
+<div class="expect"><pre><code>Created topic don-hang.
+Topic: don-hang	TopicId: ...	PartitionCount: 3	ReplicationFactor: 1	Configs: ...
+	Topic: don-hang	Partition: 0	Leader: 1	Replicas: 1	Isr: 1	...
+	Topic: don-hang	Partition: 1	Leader: 1	Replicas: 1	Isr: 1	...
+	Topic: don-hang	Partition: 2	Leader: 1	Replicas: 1	Isr: 1	...</code></pre></div>
+<p><code>PartitionCount: 3</code> và ba dòng <code>Partition: 0/1/2</code>: topic giờ có ba ngăn. Các cột <code>Leader</code>, <code>Replicas</code>, <code>Isr</code> nói về sao lưu giữa nhiều broker; lab chỉ có một broker nên tạm bỏ qua.</p>
+
+<h2>6 · Bước 2: ghi event có key</h2>
+<p>Console producer mặc định không đọc key. Hai tuỳ chọn sau bảo nó: "phần trước dấu <code>:</code> là key, phần sau là nội dung".</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic don-hang \
+  --reader-property parse.key=true --reader-property key.separator=:</code></pre>
+<p>Gõ 6 dòng sau, rồi <kbd>Ctrl+C</kbd>. Để ý: đơn #1 có ba event, theo thứ tự đặt → thanh toán → giao.</p>
+<pre><code>&gt;don-1:don #1 da dat
+&gt;don-2:don #2 da dat
+&gt;don-3:don #3 da dat
+&gt;don-1:don #1 da thanh toan
+&gt;don-2:don #2 da thanh toan
+&gt;don-1:don #1 da giao</code></pre>
+
+<h2>7 · Bước 3: xem event nằm ở đâu</h2>
+<p><strong>Đoán trước:</strong> 6 event chia vào 3 partition. Có phải mỗi partition 2 event không?</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --from-beginning \
+  --formatter-property print.partition=true --formatter-property print.key=true --formatter-property print.offset=true</code></pre>
+<div class="expect"><pre><code>Partition:2	Offset:0	don-1	don #1 da dat
+Partition:2	Offset:1	don-1	don #1 da thanh toan
+Partition:2	Offset:2	don-1	don #1 da giao
+Partition:1	Offset:0	don-2	don #2 da dat
+Partition:1	Offset:1	don-3	don #3 da dat
+Partition:1	Offset:2	don-2	don #2 da thanh toan
+Processed a total of 6 messages</code></pre></div>
+<p>Vẽ lại thành sơ đồ:</p>
+<div class="log">
+  <div class="p"><b>Partition 0</b><i>(trống)</i></div>
+  <div class="p"><b>Partition 1</b><span><small>0</small>don-2 đặt</span><span><small>1</small>don-3 đặt</span><span><small>2</small>don-2 thanh toán</span></div>
+  <div class="p"><b>Partition 2</b><span class="hl"><small>0</small>don-1 đặt</span><span class="hl"><small>1</small>don-1 thanh toán</span><span class="hl"><small>2</small>don-1 giao</span></div>
+</div>
+<p>Đọc từng điểm:</p>
+<ul>
+  <li><strong>Mọi event của <code>don-1</code> ở partition 2</strong>, đúng thứ tự đặt → thanh toán → giao. Đây là điều key hứa.</li>
+  <li><strong><code>don-2</code> và <code>don-3</code> chung partition 1.</strong> Khác key vẫn có thể chung partition.</li>
+  <li><strong>Partition 0 trống.</strong> Băm key không chia đều, nhất là khi có ít key.</li>
+  <li><strong>Offset đếm riêng từng partition</strong>: partition 1 và 2 đều có offset 0, 1, 2. Muốn chỉ đúng một event phải nói đủ <em>(partition, offset)</em>.</li>
+</ul>
+<p>Còn một điều tinh tế: bạn ghi <code>don #2 da dat</code> <em>trước</em> <code>don #1 da thanh toan</code>, nhưng consumer lại in toàn bộ partition 2 trước. <strong>Giữa các partition không có thứ tự chung.</strong></p>
+<div class="remember">Kafka hứa thứ tự <strong>trong một partition</strong>: consumer luôn đọc event của một partition đúng thứ tự đã ghi.<a class="cite" href="https://kafka.apache.org/44/getting-started/introduction/#main-concepts-and-terminology">[Kafka intro]</a> Kafka <strong>không</strong> hứa thứ tự cho cả topic. Muốn hai event giữ thứ tự với nhau → cho chúng cùng key.</div>
+
+<h2>8 · Bước 4: đếm event mỗi partition</h2>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic don-hang</code></pre>
+<div class="expect"><pre><code>don-hang:0:0
+don-hang:1:3
+don-hang:2:3</code></pre></div>
+<p>Mỗi dòng có dạng <code>topic:partition:offset-cuối</code>. "Offset cuối" là offset mà event <em>tiếp theo</em> sẽ nhận, nên cũng chính là số event đang có (vì đếm từ 0). Partition 0: 0 event; partition 1 và 2: mỗi cái 3 event. Khớp với sơ đồ.</p>
+
+<h2>9 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Topic chia thành nhiều <strong>partition</strong>, mỗi partition là một log riêng với offset riêng từ 0.</li>
+  <li><strong>Key</strong> quyết định partition: cùng key → cùng partition (băm key). Khác key có thể chung partition; partition có thể trống.</li>
+  <li>Thứ tự chỉ được đảm bảo <strong>trong một partition</strong>. Muốn giữ thứ tự → dùng cùng key (ví dụ mã đơn).</li>
+  <li>Một event được xác định bằng <em>(topic, partition, offset)</em>.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Kafka có đảm bảo thứ tự message không?"</strong>
+<p><em>"Chỉ trong một partition. Event có cùng key được ghi vào cùng partition, nên event của cùng một thực thể, ví dụ cùng mã đơn, được đọc đúng thứ tự. Giữa các partition thì không có thứ tự chung. Nếu cần thứ tự toàn topic thì phải dùng một partition, nhưng khi đó mất khả năng xử lý song song."</em></p></div>
+
+<h2>10 · Tự kiểm tra</h2>
+<p>Nghĩ ra đáp án trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q2"></div>
+<script type="application/json" id="q2">[
+ {"q":"Kafka đảm bảo consumer đọc event đúng thứ tự đã ghi trong phạm vi nào?",
+  "options":["Trong cả topic đó","Trong cả cluster đó","Trong từng partition một","Trong từng consumer một"],
+  "answer":2,"why":"Thứ tự chỉ được hứa trong một partition. Bước 3 cho thấy consumer in hết partition 2 trước, dù có event của partition 1 được ghi xen giữa."},
+ {"q":"Hai event có key <code>don-7</code> được ghi cách nhau một giờ (số partition không đổi). Chúng nằm ở đâu?",
+  "options":["Cùng một partition, đúng thứ tự","Hai partition khác nhau, ngẫu nhiên","Partition đang có ít event nhất","Partition 0 vì là partition đầu"],
+  "answer":0,"why":"Cùng key → băm ra cùng partition, bất kể ghi lúc nào. Trong partition đó chúng giữ đúng thứ tự ghi."},
+ {"q":"Ở bước 3, <code>don-2</code> và <code>don-3</code> nằm chung partition 1. Điều đó có nghĩa gì?",
+  "options":["Kafka bị lỗi khi băm hai key này","Khác key vẫn có thể chung một partition","Hai đơn này bị gộp thành một đơn","Partition 1 sẽ tự tách ra làm đôi"],
+  "answer":1,"why":"Key chỉ hứa \"cùng key thì cùng partition\". Nhiều key khác nhau dùng chung một partition là chuyện bình thường."},
+ {"q":"Partition 1 có các event ở offset 0, 1, 2. Event ở offset 0 của partition 2 có liên quan gì không?",
+  "options":["Là cùng một event, chỉ khác bản sao","Partition 2 phải bắt đầu từ offset 3","Event đó chắc chắn được ghi trước tiên","Không, offset được đếm riêng cho từng partition"],
+  "answer":3,"why":"Mỗi partition là một log riêng, offset đếm riêng từ 0. Muốn chỉ đúng một event phải nói đủ (partition, offset)."},
+ {"q":"(Ôn bài 1) Chạy console consumer <strong>không</strong> có <code>--from-beginning</code> trên topic cũ thì đọc được gì?",
+  "options":["Chỉ event được ghi sau đó","Toàn bộ event còn trong topic","Riêng event mới nhất đã ghi","Một event ngẫu nhiên trong topic"],
+  "answer":0,"why":"Không có <code>--from-beginning</code>, consumer bắt đầu ở cuối log và chỉ thấy event mới."}
+]</script>
+
+<h2>11 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Ghi thêm hai event (vẫn dùng producer có key ở bước 2):</p>
+<pre><code>&gt;don-1:don #1 da hoan tien
+&gt;don-4:don #4 da dat</code></pre>
+<p><strong>Trước khi làm, hãy đoán:</strong> (a) <code>don #1 da hoan tien</code> vào partition nào, offset bao nhiêu? (b) <code>don-4</code> vào partition nào? Rồi chạy lại consumer ở bước 3 để kiểm tra.</p>
+<details><summary>Xem đáp án</summary>
+<p>(a) <strong>Partition 2, offset 3.</strong> Cùng key <code>don-1</code> nên chắc chắn vào partition 2; partition 2 đang có offset 0–2 nên event mới nhận offset 3.</p>
+<p>(b) Lab thật cho ra <strong>partition 1</strong> (offset 3). Nhưng câu hỏi này có bẫy: <em>bạn không thể đoán trước được</em> nếu không tự tính hàm băm. Key chỉ hứa <em>nhất quán</em> (lần nào cũng vào cùng chỗ), không hứa <em>dễ đoán</em>.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Nếu dùng <strong>mã khách hàng</strong> làm key thay cho mã đơn, thì thứ tự nào được đảm bảo, thứ tự nào không?"</em> (2–3 câu).</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: event không có key thì sao?</summary>
+<p>Khi không có key, producer chọn một partition "dính" (sticky) và ghi liên tục vào đó, đến khi đã gửi đủ một lô (<code>batch.size</code> byte) mới đổi sang partition khác.<a class="cite" href="https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_partitioner.class">[partitioner.class]</a> Lab thật với topic 3 partition: ghi 6 dòng <code>a</code>…<code>f</code> trong <em>một</em> lần chạy producer → cả 6 vào partition 0. Chạy producer thêm 3 lần riêng, mỗi lần 1 dòng → rơi vào partition 0, 2, 1. Không key = không hứa gì về thứ tự hay vị trí.</p>
+</details>
+
+<details class="deep"><summary>Đào sâu: tăng số partition thì chuyện gì xảy ra?</summary>
+<p>Lệnh <code>kafka-topics.sh --alter --topic don-hang --partitions 4</code> tăng lên 4 partition. Event cũ <em>không</em> bị chuyển chỗ. Nhưng công thức băm giờ chia cho 4, nên key có thể sang chỗ mới.<a class="cite" href="https://kafka.apache.org/44/operations/basic-kafka-operations/#modifying-topics">[Modifying topics]</a> Lab thật: sau khi tăng lên 4, event mới của <code>don-2</code> vào partition 2 (trước là 1), <code>don-3</code> vào partition 3 (trước là 1). Lúc này event của đơn #2 nằm ở <em>hai</em> partition, và thứ tự giữa chúng không còn được đảm bảo.</p>
+<p>Còn giảm thì sao? <code>--partitions 2</code> báo lỗi <code>InvalidPartitionsException: The topic don-hang currently has 4 partition(s); 2 would not be an increase.</code> Kafka không hỗ trợ giảm số partition.<a class="cite" href="https://kafka.apache.org/44/operations/basic-kafka-operations/#modifying-topics">[Modifying topics]</a> Vì vậy hãy chọn số partition cẩn thận ngay từ đầu.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/getting-started/introduction/#main-concepts-and-terminology">Apache Kafka — Main Concepts and Terminology</a>: đọc đoạn bắt đầu bằng <em>"Topics are partitioned"</em> và nhìn hình minh hoạ 4 partition. Giờ bạn đã tự tay thấy đúng điều hình đó vẽ.</p>
+<p>Tra nhanh: <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/cli.html">Cheat sheet lệnh CLI</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "hàm băm là gì?", "vậy chọn bao nhiêu partition là vừa?", hay "sao không dùng 1 partition cho chắc thứ tự?"</p>
+
+<div class="footer-nav"><a href="0001-kafka-la-cuon-so-ghi-chep.html">← Bài 1: Cuốn sổ ghi chép</a><a href="0003-consumer-group.html">Bài 3: Consumer group →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

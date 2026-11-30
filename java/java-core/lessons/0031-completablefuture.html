@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CompletableFuture: gọi nhiều service song song</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>CompletableFuture: gọi nhiều service song song</h1>
+<p class="subtitle">Bài 31 · Ưu tiên 2: hoàn thiện đa luồng · Từ 900 ms xuống 300 ms, xử lý lỗi từng nhánh, và cái bẫy common pool</p>
+<div class="meta"><span>~45 phút</span><span>Cần biết: <a href="0017-thread-pool.html">Bài 17</a> (ExecutorService, Future, virtual thread), <a href="0023-lambda-stream.html">Bài 23</a> (lambda, common pool), <a href="0030-threadlocal.html">Bài 30</a> (ThreadLocal)</span><span>Thư mục thực hành: <code>lab/l0031</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>CompletableFuture là gì</strong>, khác <code>Future</code> của bài 17 ở đâu.</li>
+  <li>Chạy song song nhiều lời gọi độc lập rồi ghép kết quả (<code>supplyAsync</code>, <code>thenCombine</code>, <code>allOf</code>).</li>
+  <li>Cho một nhánh lỗi hoặc chậm mà trang vẫn trả về được (<code>exceptionally</code>, <code>completeOnTimeout</code>), và luôn truyền executor riêng.</li>
+</ul>
+
+<h2>1 · Ôn bài 17 và bài 30 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) <code>Future.get()</code> làm gì với thread đang gọi nó?</p>
+<p>(b) Đặt giá trị vào <code>SecurityContextHolder</code> trên thread request, rồi đọc nó trong một task chạy ở thread pool khác. Thấy gì?</p>
+<details><summary>Kiểm tra</summary>(a) <strong>Chặn</strong> (block): thread gọi đứng chờ tới khi task xong. (b) Rỗng (<code>null</code>): ThreadLocal không đi theo sang thread khác. Mọi đoạn code trong bài này đều chạy trên thread khác, nên điều này luôn đúng ở đây.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Bệnh: gọi lần lượt những việc không cần chờ nhau</h2>
+<p>Trang chủ app quán cà phê cần 3 thứ: thông tin khách, điểm thưởng, món gợi ý. Mỗi thứ là một lời gọi tới một service khác (HTTP/DB), mỗi lời gọi mất ~300 ms. <code>DichVu.java</code> giả lập bằng <code>Thread.sleep(300)</code>. <code>truoc/TuanTu.java</code> gọi lần lượt:</p>
+<pre><code>String khach = DichVu.thongTinKhach("K01");
+int diem = DichVu.diemThuong("K01");
+String mon = DichVu.goiYMon("K01");</code></pre>
+<pre><code>cd lab/l0031
+javac -d . *.java truoc/*.java
+java TuanTu</code></pre>
+<div class="expect"><pre><code>An (K01) | 120 điểm | gợi ý: bạc xỉu
+mất <span class="hl">919 ms</span></code></pre></div>
+<p>3 việc không phụ thuộc nhau (gợi ý món không cần biết điểm thưởng), nhưng thread cứ ngồi chờ từng việc xong mới gửi việc sau. Gần hết 900 ms là <em>chờ mạng</em>, CPU không làm gì cả.</p>
+<p>Dùng <code>Future</code> của bài 17 thì gửi đi song song được, nhưng muốn <em>ghép</em> kết quả hay <em>xử lý lỗi</em> của từng nhánh thì phải tự <code>get()</code> (chặn), tự bắt <code>ExecutionException</code>, tự viết luồng điều khiển. Càng nhiều bước nối nhau thì code càng rối.</p>
+
+<!-- ============================================================ -->
+<h2>3 · CompletableFuture là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một <code>Future</code> (kết quả <em>sẽ có</em> trong tương lai) có thêm khả năng <strong>khai báo trước việc làm tiếp khi kết quả tới</strong>: biến đổi nó, ghép với kết quả khác, thay bằng giá trị dự phòng khi lỗi. Bạn mô tả một "dây chuyền", thay vì đứng chờ từng bước.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html">[Javadoc CompletableFuture]</a></dd>
+  <dt>Sinh ra vì</dt><dd><code>Future</code> (Java 5) chỉ có <code>get()</code> chặn và <code>isDone()</code>. Không cách nào nói "xong thì làm tiếp X" hay "ghép A với B". Java 8 thêm <code>CompletableFuture</code> để nối các bước bất đồng bộ bằng lambda.</dd>
+  <dt>Dùng khi</dt><dd>Có nhiều lời gọi <strong>chờ I/O, độc lập nhau</strong> (gọi các API khác nhau, các truy vấn DB khác nhau) trong một request, và tổng thời gian quan trọng: trang chủ tổng hợp, API gateway gom dữ liệu.</dd>
+  <dt>Không dùng khi</dt><dd>Các bước buộc phải tuần tự (bước 2 cần kết quả bước 1, chạy song song chẳng được gì). Chỉ có một lời gọi. Hoặc việc nặng CPU: song song nhiều hơn số lõi CPU không nhanh thêm. Và nhớ: code bên trong chạy trên thread khác, nên <strong>mất</strong> ThreadLocal, transaction, SecurityContext (bài 30).</dd>
+</dl>
+
+<h3>3.1 · Thuốc: gửi cả ba cùng lúc, ghép khi đủ</h3>
+<p><code>SongSong.java</code>:</p>
+<pre><code>try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+    CompletableFuture&lt;String&gt;  khach = CompletableFuture.supplyAsync(() -&gt; DichVu.thongTinKhach("K01"), pool);
+    CompletableFuture&lt;Integer&gt; diem  = CompletableFuture.supplyAsync(() -&gt; DichVu.diemThuong("K01"), pool);
+    CompletableFuture&lt;String&gt;  mon   = CompletableFuture.supplyAsync(() -&gt; DichVu.goiYMon("K01"), pool);
+
+    String trang = khach
+            .thenCombine(diem, (k, d) -&gt; k + " | " + d + " điểm")
+            .thenCombine(mon, (kd, m) -&gt; kd + " | gợi ý: " + m)
+            .join();
+}</code></pre>
+<pre><code>java SongSong</code></pre>
+<div class="expect"><pre><code>đã gửi cả 3 yêu cầu sau 9 ms
+An (K01) | 120 điểm | gợi ý: bạc xỉu
+mất <span class="hl">336 ms</span></code></pre></div>
+<p>Từng mảnh:</p>
+<table>
+<tr><th>Method</th><th>Làm gì</th></tr>
+<tr><td><code>supplyAsync(việc, executor)</code></td><td>Bắt đầu chạy <code>việc</code> trên một thread của <code>executor</code>, <strong>trả về ngay</strong> một CompletableFuture (vì vậy gửi cả 3 chỉ mất 9 ms).</td></tr>
+<tr><td><code>a.thenCombine(b, (x, y) -&gt; ...)</code></td><td>Khi <em>cả</em> <code>a</code> và <code>b</code> xong, chạy hàm ghép với hai kết quả. Trả về một CompletableFuture mới.</td></tr>
+<tr><td><code>thenApply(x -&gt; ...)</code></td><td>Khi xong, biến đổi kết quả (giống <code>map</code> của Stream, bài 23).</td></tr>
+<tr><td><code>thenCompose(x -&gt; cf khác)</code></td><td>Khi xong, dùng kết quả để <em>gọi tiếp</em> một việc bất đồng bộ khác (bước 2 cần bước 1).</td></tr>
+<tr><td><code>allOf(cf1, cf2, ...)</code></td><td>Xong khi tất cả đều xong. Dùng khi có cả một danh sách việc (mục 5).</td></tr>
+<tr><td><code>join()</code></td><td>Chờ lấy kết quả cuối. Giống <code>get()</code> nhưng không bắt phải xử lý checked exception.</td></tr>
+</table>
+<p>Tổng thời gian ≈ lời gọi <strong>chậm nhất</strong> (300 ms), không phải <em>tổng</em> (900 ms). Ở đây dùng executor virtual thread (bài 17) vì các task chủ yếu ngồi chờ I/O.</p>
+
+<div class="remember">Việc độc lập: <code>supplyAsync(..., executor)</code> cho từng việc → ghép bằng <code>thenCombine</code> / <code>allOf</code> → <code>join()</code> một lần ở cuối. Tổng thời gian ≈ việc chậm nhất.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Một nhánh lỗi, một nhánh chậm</h2>
+<p>Service gợi ý món sập không nên làm sập cả trang chủ. <code>LoiVaDuPhong.java</code> thử ba trường hợp: lỗi không xử lý, lỗi có dự phòng, và chậm quá hạn:</p>
+<pre><code>mon.join();                                                   // nhánh ném IllegalStateException
+
+supplyAsync(() -&gt; DichVu.goiYMonLoi("K01"), pool)
+        .exceptionally(loi -&gt; "cà phê sữa (mặc định)")
+
+supplyAsync(() -&gt; DichVu.goiYMon("K01"), pool)                  // mất 300 ms
+        .completeOnTimeout("trà đá (hết giờ)", 100, TimeUnit.MILLISECONDS)</code></pre>
+<pre><code>java LoiVaDuPhong</code></pre>
+<div class="expect"><pre><code>join ném: <span class="hl">CompletionException</span>, cause: java.lang.IllegalStateException: service gợi ý sập
+exceptionally → cà phê sữa (mặc định)
+completeOnTimeout → trà đá (hết giờ) sau 101 ms</code></pre></div>
+<ul>
+  <li>Lỗi trong nhánh bị <strong>bọc</strong> lại: <code>join()</code> ném <code>CompletionException</code>, lỗi thật nằm ở <code>getCause()</code>. Khi đọc log, nhìn dòng <code>Caused by</code> (như bài 21, 29).</li>
+  <li><code>exceptionally(loi -&gt; giáTrị)</code>: nhánh lỗi thì thay bằng giá trị dự phòng; nhánh thành công thì giữ nguyên kết quả. Có <code>handle((kq, loi) -&gt; ...)</code> nếu muốn xử lý cả hai trường hợp ở một chỗ.</li>
+  <li><code>completeOnTimeout(giáTrị, thờiGian)</code>: quá hạn thì lấy giá trị dự phòng (Java 9+). <code>orTimeout(...)</code> thì ném <code>TimeoutException</code> thay vì dùng dự phòng. Gọi service ngoài mà không đặt hạn là để một service chậm kéo cả trang chậm theo.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>5 · Bẫy: quên truyền executor</h2>
+<p><code>supplyAsync(việc)</code> <em>không</em> truyền executor thì chạy trên <strong><code>ForkJoinPool.commonPool()</code></strong>, cái pool dùng chung của cả JVM mà bạn đã gặp ở parallel stream (bài 23).<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html">[Javadoc CompletableFuture: "commonPool"]</a> Số thread của nó thường bằng số lõi CPU trừ 1, được thiết kế cho việc <em>tính toán</em>, không phải ngồi chờ mạng. <code>BeCommonPool.java</code> gửi 60 lời gọi (mỗi cái chờ 300 ms) theo hai cách:</p>
+<pre><code>java BeCommonPool</code></pre>
+<div class="expect"><pre><code>common pool parallelism = 15
+common pool (mặc định):    60 lần gọi × 300 ms → <span class="hl">1204 ms</span>
+virtual thread executor:   60 lần gọi × 300 ms → 308 ms</code></pre></div>
+<p>15 thread, 60 việc chờ: chạy thành 4 lượt × 300 ms ≈ 1200 ms. Trên server thật còn tệ hơn: common pool <em>dùng chung</em> với mọi parallel stream và mọi <code>supplyAsync</code> khác trong app. Một chỗ chiếm hết 15 thread bằng lời gọi mạng chậm là mọi chỗ khác cũng đứng theo. (Con số 15 tuỳ máy: là số lõi của máy này trừ 1.)</p>
+
+<div class="remember">Việc là I/O thì luôn truyền executor vào <code>supplyAsync</code>/<code>runAsync</code> (tham số thứ hai): virtual thread executor (Java 21) hoặc một pool riêng có giới hạn. Không truyền = dùng chung common pool với cả JVM.</div>
+
+<h3>5.1 · Liên hệ Spring</h3>
+<p>Method <code>@Async</code> của Spring có thể trả về <code>CompletableFuture&lt;T&gt;</code>, chạy trên executor do Spring cấu hình (không phải common pool). Spring Boot 3.2+ có thể cho các executor đó dùng virtual thread qua <code>spring.threads.virtual.enabled=true</code>.<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/task-execution-and-scheduling.html">[Spring Boot: Task Execution]</a> Dù cách nào, bài 30 vẫn đúng: bên trong task, <code>SecurityContextHolder</code> và transaction của request gốc không có mặt.</p>
+
+<!-- ============================================================ -->
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q31"></div>
+<script type="application/json" id="q31">[
+ {"q":"Ba lời gọi độc lập, mỗi cái 300 ms, chạy song song bằng <code>supplyAsync</code> rồi <code>thenCombine</code>. Tổng thời gian khoảng bao nhiêu?",
+  "options":["Khoảng 900 ms, cộng cả ba","Khoảng 300 ms, bằng việc chậm nhất","Khoảng 100 ms, chia ba thời gian","Khoảng 0 ms vì trả về ngay"],
+  "answer":1,
+  "why":"Cả ba chạy cùng lúc; kết quả ghép có khi việc chậm nhất xong. <code>supplyAsync</code> trả về ngay, nhưng <code>join()</code> vẫn phải chờ."},
+ {"q":"Nhánh <code>supplyAsync</code> ném <code>IllegalStateException</code>. Gọi <code>join()</code> thì nhận được gì?",
+  "options":["IllegalStateException ném thẳng ra","Giá trị null thay cho kết quả","CompletionException bọc lỗi gốc","ExecutionException bọc lỗi gốc"],
+  "answer":2,
+  "why":"<code>join()</code> bọc lỗi trong <code>CompletionException</code> (unchecked); lỗi thật ở <code>getCause()</code>. <code>get()</code> mới bọc bằng <code>ExecutionException</code>."},
+ {"q":"Không truyền executor vào <code>supplyAsync</code> thì việc chạy ở đâu?",
+  "options":["ForkJoinPool.commonPool() của JVM","Trên chính thread đang gọi nó","Một thread mới cho mỗi lần gọi","Executor do Spring tự cấu hình"],
+  "answer":0,
+  "why":"Mặc định là common pool: ít thread (số lõi − 1), dùng chung cả JVM. Việc chờ I/O sẽ làm nghẽn nó."},
+ {"q":"Muốn service gợi ý quá 200 ms thì dùng món mặc định, không ném lỗi. Dùng gì?",
+  "options":["orTimeout(200, MILLISECONDS)","thenCombine với một món mặc định","exceptionally trả về món mặc định","completeOnTimeout(món, 200, ...)"],
+  "answer":3,
+  "why":"<code>completeOnTimeout</code> hoàn thành bằng giá trị dự phòng khi hết hạn. <code>orTimeout</code> thì ném <code>TimeoutException</code>."},
+ {"q":"(Ôn bài 30) Trong lambda của <code>supplyAsync(..., pool)</code>, đọc một ThreadLocal đã <code>set</code> ở thread request. Thấy gì?",
+  "options":["Giá trị đã set ở thread request","null, vì đang ở thread khác","Ném lỗi IllegalStateException","Luôn là giá trị request trước"],
+  "answer":1,
+  "why":"Lambda chạy trên thread của pool, có map <code>threadLocals</code> riêng. (Nếu pool đó không dọn, có thể còn thấy giá trị rác của request khác, càng tệ hơn.)"},
+ {"q":"Bước 2 cần mã đơn trả về từ bước 1 (cả hai đều gọi service bất đồng bộ). Nối bằng gì?",
+  "options":["thenCompose","thenCombine","allOf","completeOnTimeout"],
+  "answer":0,
+  "why":"<code>thenCompose(x -&gt; buoc2(x))</code>: dùng kết quả để gọi tiếp một việc bất đồng bộ. <code>thenCombine</code> dành cho hai việc độc lập."}
+]</script>
+
+<h2>7 · Thử thách: trang chủ dưới 500 ms, chịu được lỗi</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có method <code>trangChu</code> đang gọi tuần tự và không xử lý lỗi. <code>main</code> tự kiểm tra: kết quả đúng, chạy dưới 500 ms, và khi service gợi ý lỗi thì dùng món mặc định.</p>
+<pre><code>java Challenge</code></pre>
+<div class="expect"><pre><code>ĐẠT       kết quả đúng
+CHƯA ĐẠT  chạy song song: dưới 500 ms (đo được 915 ms)
+CHƯA ĐẠT  service gợi ý lỗi → dùng món mặc định</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>trangChu</code></strong> (dùng <code>pool</code> được truyền vào) cho tới khi cả 3 dòng là <code>ĐẠT</code>. Sửa xong thì biên dịch lại bằng <code>javac -d . Challenge.java DichVu.java</code>. Câu hỏi thêm: nếu bỏ tham số <code>pool</code> trong <code>supplyAsync</code> thì bài vẫn đạt không, và trên server thật có vấn đề gì?</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static String trangChu(ExecutorService pool, boolean goiYBiLoi) {
+    var khach = CompletableFuture.supplyAsync(() -&gt; DichVu.thongTinKhach("K01"), pool);
+    var diem  = CompletableFuture.supplyAsync(() -&gt; DichVu.diemThuong("K01"), pool);
+    var mon   = CompletableFuture.supplyAsync(() -&gt; goiYBiLoi ? DichVu.goiYMonLoi("K01") : DichVu.goiYMon("K01"), pool)
+            .exceptionally(loi -&gt; "cà phê sữa (mặc định)");
+    return khach.thenCombine(diem, (k, d) -&gt; k + " | " + d + " điểm")
+                .thenCombine(mon, (kd, m) -&gt; kd + " | gợi ý: " + m)
+                .join();
+}</code></pre>
+<div class="expect"><pre><code>ĐẠT       kết quả đúng
+ĐẠT       chạy song song: dưới 500 ms (đo được 319 ms)
+ĐẠT       service gợi ý lỗi → dùng món mặc định</code></pre></div>
+<p>Bỏ <code>pool</code>: bài vẫn đạt (3 việc, common pool có 15 thread). Nhưng trên server, hàng trăm request cùng lúc sẽ tranh nhau 15 thread của common pool, và chặn luôn mọi parallel stream trong app (mục 5).</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: method có hậu tố <code>Async</code>, và thread nào chạy bước tiếp theo</summary>
+<p><code>thenApply(f)</code> chạy <code>f</code> trên thread nào? Nếu lúc gắn <code>f</code> việc trước <em>đã xong</em>, <code>f</code> chạy ngay trên thread đang gọi <code>thenApply</code>; nếu chưa xong, <code>f</code> chạy trên thread hoàn thành việc trước. Vì vậy đừng đặt việc chặn lâu trong <code>thenApply</code>. Mỗi method đều có bản <code>...Async(f, executor)</code> (ví dụ <code>thenApplyAsync</code>) để đẩy bước đó sang executor bạn chọn.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletionStage.html">[Javadoc CompletionStage]</a></p>
+<p>Với virtual thread (bài 17), "chặn một thread" rẻ đi rất nhiều. Nhiều team giờ viết code tuần tự bình thường trong mỗi virtual thread, chỉ dùng CompletableFuture (hoặc Structured Concurrency, đang ở dạng preview) ở chỗ thật sự cần chạy song song như trang chủ ở trên.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html">Javadoc CompletableFuture</a>, đọc đoạn mô tả đầu trang (quy tắc về executor mặc định và exception). Sau đó: <em>Modern Java in Action</em> (Manning), chương 16 "CompletableFuture: composable asynchronous programming", dùng đúng ví dụ gọi nhiều cửa hàng song song.</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0032-semaphore-latch-lock.html">Bài 32: Semaphore, CountDownLatch, ReentrantLock</a>, trong đó Semaphore giới hạn số lời gọi song song.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "thenApply và thenApplyAsync khác gì?", "Huỷ một CompletableFuture có dừng được lời gọi HTTP không?", "WebClient của Spring có cần CompletableFuture không?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0030-threadlocal.html">← Bài 30: ThreadLocal</a><a href="0032-semaphore-latch-lock.html">Bài 32: Semaphore, CountDownLatch, ReentrantLock →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

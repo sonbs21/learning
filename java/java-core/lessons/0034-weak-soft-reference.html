@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weak và Soft reference</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Weak và Soft reference</h1>
+<p class="subtitle">Bài 34 · Ưu tiên 2: debug production · Giữ một object mà không ngăn GC thu nó: khi nào hữu ích, và vì sao cache dùng SoftReference thường là ý tồi</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0009-gc-don-rac.html">Bài 9</a> (GC root, reachability), <a href="0030-threadlocal.html">Bài 30</a> (ThreadLocalMap), <a href="0033-outofmemoryerror.html">Bài 33</a> (cache rò rỉ)</span><span>Thư mục thực hành: <code>lab/l0034</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được ba mức "giữ" object (<strong>strong, soft, weak</strong>) và GC đối xử với mỗi mức ra sao.</li>
+  <li>Dùng <code>WeakHashMap</code> để gắn thêm thông tin vào object mà không làm rò bộ nhớ, và tránh được cái bẫy của nó.</li>
+  <li>Giải thích vì sao cache thật nên giới hạn theo kích thước thay vì trông vào <code>SoftReference</code>.</li>
+</ul>
+
+<h2>1 · Ôn bài 9 và bài 33 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) GC được phép thu một object khi nào?</p>
+<p>(b) Bài 33: <code>static Map CACHE</code> không bao giờ xoá thì chuyện gì xảy ra, và chữa thế nào?</p>
+<details><summary>Kiểm tra</summary>(a) Khi không còn đường tham chiếu nào từ một GC root (static field, biến cục bộ của thread đang chạy...) tới nó. (b) Map giữ mọi phiên mãi, heap đầy dần tới <code>Java heap space</code>. Chữa bằng giới hạn kích thước (LRU). Bài này thêm một cách khác: cho phép GC tự "rút" phần tử ra khỏi map.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Ba mức giữ object</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Mọi biến bình thường là tham chiếu <strong>mạnh</strong> (strong): còn nó thì GC không được thu object. Package <code>java.lang.ref</code> có thêm các tham chiếu "lỏng tay" hơn, là những object bọc ngoài một object khác: <code>SoftReference</code> và <code>WeakReference</code>. Gọi <code>.get()</code> để lấy object bên trong; nếu GC đã thu nó thì nhận <code>null</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/package-summary.html">[Javadoc java.lang.ref]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Có những chỗ bạn muốn <em>nhắc tới</em> một object (để tra cứu, để gắn thêm thông tin) nhưng <em>không muốn là lý do</em> khiến nó sống mãi. Với tham chiếu mạnh, "nhắc tới" và "giữ sống" là một. Weak/soft tách hai việc đó ra.</dd>
+  <dt>Dùng khi</dt><dd>Gắn dữ liệu phụ vào object mà vòng đời do nơi khác quản lý (<code>WeakHashMap</code>); viết thư viện/framework phải theo dõi object của người dùng mà không được giữ chúng lại (bài 30: <code>ThreadLocalMap</code> dùng weak cho khoá).</dd>
+  <dt>Không dùng khi</dt><dd>Làm cache trong code ứng dụng: dùng cache có giới hạn kích thước (mục 4). Hay bất cứ khi nào bạn cần dữ liệu <em>chắc chắn còn đó</em>: weak/soft có thể trả về <code>null</code> bất cứ lúc nào.</dd>
+</dl>
+<table>
+<tr><th>Mức</th><th>Cách tạo</th><th>GC thu khi nào</th></tr>
+<tr><td><strong>strong</strong></td><td><code>byte[] a = new byte[...]</code></td><td>Không bao giờ, chừng nào tham chiếu này còn với tới được</td></tr>
+<tr><td><strong>soft</strong></td><td><code>new SoftReference&lt;&gt;(obj)</code></td><td>Khi <strong>sắp hết bộ nhớ</strong>. JVM hứa: mọi soft reference đều bị xoá <em>trước khi</em> ném <code>OutOfMemoryError</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/SoftReference.html">[Javadoc SoftReference]</a></td></tr>
+<tr><td><strong>weak</strong></td><td><code>new WeakReference&lt;&gt;(obj)</code></td><td>Ở <strong>lần GC tới</strong>, nếu không còn tham chiếu mạnh/soft nào khác</td></tr>
+</table>
+<p><code>BaLoai.java</code> tạo ba mảng 1 MB, giữ mỗi mảng theo một mức, rồi gọi GC:</p>
+<pre><code>cd lab/l0034
+javac *.java
+java BaLoai</code></pre>
+<div class="expect"><pre><code>strong: còn
+soft:   còn
+weak:   <span class="hl">mất</span></code></pre></div>
+<p>Weak mất ngay ở lần GC đầu tiên. Soft còn, vì heap chưa thiếu. Muốn thấy soft bị thu thì phải làm heap gần đầy.</p>
+
+<h3>2.1 · Soft: nhường chỗ trước khi OOM</h3>
+<p><code>CacheMem.java</code> nhét 200 "ảnh món" 1 MB vào một list, heap chỉ 64 MB. Một lần giữ mạnh, một lần giữ qua <code>SoftReference</code>:</p>
+<pre><code>java -Xmx64m CacheMem
+java -Xmx64m CacheMem soft</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" java.lang.OutOfMemoryError: Java heap space
+	at CacheMem.main(CacheMem.java:11)
+soft: thêm 200 ảnh, <span class="hl">còn giữ 20</span></code></pre></div>
+<p>Giữ mạnh thì chết như bài 33. Giữ soft thì không chết: khi heap gần đầy, GC xoá bớt ảnh, chỉ còn 20/200. Nghe như một cache "tự co giãn" hoàn hảo. Mục 4 giải thích vì sao thực tế không đẹp như vậy.</p>
+
+<div class="remember">strong: giữ sống. soft: giữ tới khi thiếu bộ nhớ (xoá hết trước khi OOM). weak: không giữ, mất ở lần GC tới. Weak/soft có thể trả về <code>null</code> bất cứ lúc nào: luôn kiểm tra <code>get()</code>.</div>
+
+<!-- ============================================================ -->
+<h2>3 · WeakHashMap: gắn thêm thông tin mà không giữ object lại</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một <code>Map</code> giữ <strong>khoá bằng weak reference</strong>. Khi không còn ai khác giữ mạnh object làm khoá, GC thu nó, và entry tự biến khỏi map.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/WeakHashMap.html">[Javadoc WeakHashMap]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Muốn gắn thêm dữ liệu phụ vào object của người khác (không sửa được class đó, không biết khi nào nó bị bỏ). <code>HashMap</code> thường sẽ giữ object làm khoá mãi: đúng lỗi của bài 33.</dd>
+  <dt>Dùng khi</dt><dd>Khoá là object có danh tính riêng, vòng đời do nơi khác quản lý: kết nối, request, class, listener.</dd>
+  <dt>Không dùng khi</dt><dd>Khoá là <code>String</code> hằng hay <code>Integer</code> nhỏ (nằm trong pool/cache, bài 4, gần như không bao giờ bị thu). Hoặc khi value có tham chiếu ngược về khoá (bẫy bên dưới).</dd>
+</dl>
+<p><code>BanDoYeu.java</code> gắn ghi chú vào đơn hàng. Phần 1 làm đúng; phần 2 rơi vào bẫy: value là một record <em>có trỏ ngược về chính đơn hàng</em>:</p>
+<pre><code>Map&lt;DonHang, String&gt; ghiChu = new WeakHashMap&lt;&gt;();
+ghiChu.put(d1, "ít đá"); ghiChu.put(d2, "không đường");
+d2 = null;                                   // D02 hết người dùng
+donRac();
+
+record GhiChu(String noiDung, DonHang don) { }
+bay.put(d3, new GhiChu("ít đá", d3));        // value giữ CHẶT key
+d3 = null;
+donRac();</code></pre>
+<pre><code>java BanDoYeu</code></pre>
+<div class="expect"><pre><code>đúng cách: còn 1 entry (D01 vẫn được giữ bởi biến d1)
+bẫy value trỏ key: còn <span class="hl">1</span> entry
+d1 còn dùng: D01</code></pre></div>
+<p>Phần 1: D02 biến mất khỏi map sau GC, D01 còn vì biến <code>d1</code> vẫn giữ mạnh. Phần 2: D03 <strong>không bao giờ</strong> biến mất. WeakHashMap giữ khoá yếu nhưng giữ <em>value</em> mạnh; value lại trỏ tới khoá, nên khoá luôn còn một đường tham chiếu mạnh, xuất phát từ chính cái map. Javadoc của WeakHashMap cảnh báo đúng điều này.</p>
+<p>Chi tiết nhỏ: <code>donRac()</code> gọi <code>System.gc()</code> rồi chờ 100 ms. Sau khi GC xoá weak reference, một thread nền (<em>Reference Handler</em>) mới đưa nó vào hàng đợi để map dọn entry. Không chờ thì có lúc map vẫn đếm cả entry cũ (lúc soạn bài, bản không chờ in ra "còn 2"). Weak/soft luôn có độ trễ như vậy, không "tức thì".</p>
+
+<h3>3.1 · Bạn đã gặp nó ở bài 30</h3>
+<pre><code>javap -p 'java.lang.ThreadLocal$ThreadLocalMap$Entry' | head -2</code></pre>
+<div class="expect"><pre><code>Compiled from "ThreadLocal.java"
+class java.lang.ThreadLocal$ThreadLocalMap$Entry extends <span class="hl">java.lang.ref.WeakReference&lt;java.lang.ThreadLocal&lt;?&gt;&gt;</span> {</code></pre></div>
+<p>Mỗi entry trong <code>threadLocals</code> giữ <strong>khoá</strong> (object ThreadLocal) bằng weak reference, nhưng giữ <strong>value</strong> mạnh. Đúng cái bẫy ở trên: khoá có thể bị thu, nhưng value (bộ đệm 20 MB ở bài 30) vẫn nằm đó tới khi thread chết hoặc map tình cờ dọn dẹp. Vì vậy weak key <em>không</em> thay được <code>remove()</code>.</p>
+
+<!-- ============================================================ -->
+<h2>4 · Vì sao cache bằng SoftReference thường là ý tồi</h2>
+<p>Kết quả "còn giữ 20" ở mục 2.1 trông hấp dẫn, nhưng trên server thật:</p>
+<ul>
+  <li><strong>Không đoán được</strong>: bao nhiêu phần tử bị xoá, lúc nào, tuỳ GC và tuỳ áp lực bộ nhớ. Cache có thể bị xoá sạch đúng lúc tải cao nhất, khi bạn cần nó nhất.</li>
+  <li><strong>GC làm việc nặng hơn</strong>: heap luôn gần đầy (cache chiếm hết chỗ trống), GC chạy thường xuyên hơn và phải xử lý thêm hàng nghìn reference.</li>
+  <li><strong>Che giấu vấn đề</strong>: app chậm dần mà không có OOM để báo động.</li>
+</ul>
+<p>Caffeine, thư viện cache phổ biến nhất trong Java (Spring Boot hỗ trợ sẵn), có hỗ trợ soft value nhưng chính tài liệu của nó khuyên dùng giới hạn kích thước tối đa vì dễ đoán hơn.<a class="cite" href="https://github.com/ben-manes/caffeine/wiki/Eviction">[Caffeine wiki: Eviction]</a></p>
+<table>
+<tr><th>Nhu cầu</th><th>Dùng</th></tr>
+<tr><td>Cache dữ liệu (phiên, kết quả truy vấn, ảnh)</td><td>Cache giới hạn kích thước/thời gian: LRU tự viết (bài 25) hoặc Caffeine</td></tr>
+<tr><td>Gắn dữ liệu phụ vào object có vòng đời ở nơi khác</td><td><code>WeakHashMap</code> (value không được trỏ về key)</td></tr>
+<tr><td>Theo dõi object mà không giữ nó (listener, registry trong framework)</td><td><code>WeakReference</code></td></tr>
+<tr><td>Dọn tài nguyên ngoài heap khi object bị thu</td><td><code>java.lang.ref.Cleaner</code> (xem Đào sâu), nhưng ưu tiên <code>close()</code> + try-with-resources (bài 21)</td></tr>
+</table>
+
+<div class="remember">Cache: giới hạn theo kích thước/thời gian, đừng trông vào SoftReference. WeakHashMap: để gắn thông tin vào object do nơi khác quản lý, và value không được trỏ ngược về key.</div>
+
+<!-- ============================================================ -->
+<h2>5 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q34"></div>
+<script type="application/json" id="q34">[
+ {"q":"Object chỉ còn được giữ qua một <code>WeakReference</code>. Sau một lần GC, <code>ref.get()</code> trả về gì?",
+  "options":["Object vẫn còn nguyên vẹn","null, vì object đã bị thu","Ném lỗi NullPointerException","Bản sao của object ban đầu"],
+  "answer":1,
+  "why":"Weak không giữ object sống. Không còn tham chiếu mạnh/soft nào thì GC thu ở lần chạy tới, và <code>get()</code> trả về <code>null</code>."},
+ {"q":"JVM hứa gì về <code>SoftReference</code>?",
+  "options":["Không bao giờ bị GC thu hồi","Bị thu ngay ở lần GC đầu tiên","Bị xoá hết trước khi ném OOM","Chỉ bị thu khi gọi System.gc()"],
+  "answer":2,
+  "why":"Soft được giữ tới khi bộ nhớ căng; mọi soft reference tới object chỉ còn được giữ mềm đều bị xoá trước khi JVM ném <code>OutOfMemoryError</code>."},
+ {"q":"<code>WeakHashMap&lt;DonHang, GhiChu&gt;</code>, trong đó <code>GhiChu</code> có field trỏ về chính <code>DonHang</code> làm khoá. Bỏ mọi biến trỏ tới đơn hàng rồi GC. Entry thì sao?",
+  "options":["Còn mãi, vì value giữ mạnh key","Biến mất, vì key là weak","Map ném ConcurrentModification","Chỉ value bị xoá, key còn lại"],
+  "answer":0,
+  "why":"WeakHashMap giữ value mạnh. Value trỏ về key nên key luôn với tới được từ chính map, không bao giờ bị thu."},
+ {"q":"Vì sao không nên làm cache ứng dụng bằng <code>SoftReference</code>?",
+  "options":["SoftReference bị deprecated","Soft chậm hơn HashMap mười lần","Soft không dùng được với generic","Khó đoán và làm GC việc nặng hơn"],
+  "answer":3,
+  "why":"Bị xoá lúc nào, bao nhiêu, tuỳ GC; heap luôn gần đầy nên GC chạy nhiều. Giới hạn kích thước (LRU, Caffeine) dễ đoán hơn."},
+ {"q":"(Ôn bài 30) Entry của <code>ThreadLocalMap</code> giữ khoá bằng weak reference. Vậy có cần <code>remove()</code> nữa không?",
+  "options":["Không, GC tự dọn cả value","Có, vì value vẫn bị giữ mạnh","Không, vì thread pool tự dọn","Có, vì key là strong reference"],
+  "answer":1,
+  "why":"Chỉ khoá là weak; value (ví dụ bộ đệm 20 MB) vẫn được giữ mạnh tới khi thread chết. Và ThreadLocal thường là <code>static</code> nên khoá cũng không bị thu."},
+ {"q":"(Ôn bài 4) Dùng <code>WeakHashMap&lt;String, ...&gt;</code> với khoá là hằng chuỗi như <code>\"D01\"</code>. Entry có tự biến mất không?",
+  "options":["Có, sau lần GC đầu tiên","Có, khi map đầy một nửa","Không, chuỗi hằng nằm trong pool","Không, vì String là final class"],
+  "answer":2,
+  "why":"Chuỗi hằng nằm trong String pool, luôn được giữ, nên gần như không bao giờ bị thu. WeakHashMap chỉ có ích với khoá có vòng đời riêng."}
+]</script>
+
+<h2>6 · Thử thách: sổ theo dõi kết nối</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có <code>SoTheoDoi</code> ghi "thời điểm bắt đầu" của mỗi kết nối (mỗi kết nối 1 MB). Code mở 500 kết nối, dùng xong rồi bỏ, nhưng không ai gọi "xoá khỏi sổ". Với <code>-Xmx64m</code>:</p>
+<pre><code>java -Xmx64m Challenge</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" java.lang.OutOfMemoryError: Java heap space
+	at java.base/java.lang.Long.valueOf(Long.java:1207)</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa phần khai báo trong <code>SoTheoDoi</code></strong> (và import) để sổ không giữ kết nối sống, cho tới khi in ra dòng <code>ĐẠT</code>. Câu hỏi thêm: để ý dòng <code>at</code> của lỗi trên. Vì sao stack trace chỉ vào <code>Long.valueOf</code>, một chỗ vô can? (Gợi ý: bài 33.)</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>import java.util.WeakHashMap;
+
+private final Map&lt;KetNoi, Long&gt; batDau = new WeakHashMap&lt;&gt;();</code></pre>
+<div class="expect"><pre><code>ĐẠT       chạy hết 500 kết nối với -Xmx64m, sổ còn 0 mục</code></pre></div>
+<p>Value là <code>Long</code>, không trỏ về kết nối, nên không dính bẫy. Về <code>Long.valueOf</code>: OOM ném ra ở <em>lần cấp phát làm tràn</em>, bất kể ai đã chiếm chỗ trước đó. Một <code>Long</code> 16 byte là giọt nước tràn ly; 500 MB kết nối mới là nước trong ly. Vì vậy đừng sửa chỗ stack trace chỉ vào; hãy tìm ai đang <em>giữ</em> bộ nhớ (histogram, heap dump: bài 33).</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: PhantomReference, ReferenceQueue và Cleaner</summary>
+<p>Có mức thứ tư: <code>PhantomReference</code>. <code>get()</code> của nó luôn trả về <code>null</code>; nó chỉ dùng để <strong>được báo</strong> khi object đã bị thu, qua một <code>ReferenceQueue</code> (cũng là hàng đợi mà Reference Handler đẩy vào ở mục 3). Từ Java 9, cách dùng có sẵn là <code>java.lang.ref.Cleaner</code>: đăng ký một hành động dọn dẹp chạy sau khi object bị thu, thay cho <code>finalize()</code> (đã deprecated để loại bỏ, JEP 421).<a class="cite" href="https://openjdk.org/jeps/421">[JEP 421]</a> Trong code ứng dụng, <code>close()</code> + try-with-resources vẫn là cách đúng; Cleaner chỉ là lưới an toàn.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/package-summary.html">Javadoc package <code>java.lang.ref</code></a>, phần "Reachability" định nghĩa chính xác strongly/softly/weakly/phantom reachable. Sau đó: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/WeakHashMap.html">Javadoc WeakHashMap</a> (đọc đoạn "Implementation note" về value trỏ key) và <a href="https://github.com/ben-manes/caffeine/wiki/Eviction">Caffeine wiki: Eviction</a>.</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0035-java-flight-recorder.html">Bài 35: Java Flight Recorder</a>, tìm chỗ chậm bằng số đo thay vì đoán.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Spring có dùng WeakReference ở đâu không?", "Tại sao System.gc() không đảm bảo chạy GC?", "Caffeine có weakKeys thì dùng khi nào?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0033-outofmemoryerror.html">← Bài 33: OutOfMemoryError</a><a href="0035-java-flight-recorder.html">Bài 35: Java Flight Recorder →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

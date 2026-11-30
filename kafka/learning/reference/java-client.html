@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cheat sheet: Kafka Java client</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<h1>Cheat sheet: Kafka Java client</h1>
+<p class="subtitle"><code>kafka-clients 4.4.0</code> · project <code>lab/java</code> · chạy bằng <code>./chay.sh dev.lab.l05.GuiDon</code> (java thuần, không dùng <code>mvn exec:java</code>).</p>
+
+<h2>Producer</h2>
+<pre><code>Properties props = new Properties();
+props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+
+try (KafkaProducer&lt;String, String&gt; producer = new KafkaProducer&lt;&gt;(props)) {   // close() khi ra khỏi try
+    RecordMetadata meta = producer.send(new ProducerRecord&lt;&gt;("don-hang", "don-1", "don #1 da dat")).get();
+    // hoặc callback:
+    producer.send(record, (m, ex) -&gt; { if (ex != null) ...; else ... m.partition(), m.offset() });
+}</code></pre>
+<table>
+  <tr><th>Nhớ</th><th></th></tr>
+  <tr><td><code>send()</code></td><td>Bất đồng bộ: vào bộ đệm, trả <code>Future&lt;RecordMetadata&gt;</code> ngay</td></tr>
+  <tr><td>Không <code>close()</code>/<code>flush()</code></td><td>Event trong bộ đệm <strong>mất im lặng</strong> khi JVM tắt</td></tr>
+  <tr><td>Thread</td><td>Producer an toàn đa luồng: tạo một cái, dùng chung</td></tr>
+  <tr><td><code>max.block.ms</code></td><td>Mặc định 60s: <code>send()</code> có thể chặn chừng đó khi không có broker</td></tr>
+</table>
+
+<h2>Consumer: vòng poll + tắt êm</h2>
+<pre><code>props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+props.put(ConsumerConfig.GROUP_ID_CONFIG, "kho");               // = --group kho
+props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"); // = --from-beginning (khi chưa có offset)
+props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+
+KafkaConsumer&lt;String, String&gt; consumer = new KafkaConsumer&lt;&gt;(props);
+Thread main = Thread.currentThread();
+Runtime.getRuntime().addShutdownHook(new Thread(() -&gt; {
+    consumer.wakeup();                       // duy nhất được gọi từ thread khác
+    try { main.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+}));
+try {
+    consumer.subscribe(List.of("don-hang"));
+    while (true) {
+        for (ConsumerRecord&lt;String, String&gt; r : consumer.poll(Duration.ofSeconds(1))) {
+            // r.partition(), r.offset(), r.key(), r.value()
+        }
+    }
+} catch (WakeupException e) {
+    // thoát vòng poll
+} finally {
+    consumer.close();                        // commit lần cuối + rời group ngay
+}</code></pre>
+<table>
+  <tr><th>Cấu hình / sự thật</th><th>Mặc định / ý nghĩa</th></tr>
+  <tr><td><code>max.poll.records</code></td><td>500 event mỗi lô tối đa</td></tr>
+  <tr><td><code>enable.auto.commit</code></td><td><code>true</code>: commit định kỳ trong <code>poll</code></td></tr>
+  <tr><td><code>auto.commit.interval.ms</code></td><td>5000: tắt ngang trước lần commit → xử lý lại</td></tr>
+  <tr><td><code>session.timeout.ms</code></td><td>45000: consumer chết không báo → group chờ chừng đó</td></tr>
+  <tr><td>Thread</td><td>Consumer <strong>không</strong> an toàn đa luồng; song song = nhiều consumer cùng group</td></tr>
+</table>
+
+<h2>Commit tay + xử lý idempotent (bài 8–9)</h2>
+<pre><code>props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+for (ConsumerRecord&lt;String, String&gt; r : consumer.poll(Duration.ofSeconds(1))) {
+    if (!daXuLy(eventId(r))) xuLyVaGhiId(r);        // một lần ghi / một transaction
+    consumer.commitSync(Map.of(new TopicPartition(r.topic(), r.partition()),
+                               new OffsetAndMetadata(r.offset() + 1)));   // SAU khi xử lý = at-least-once
+}</code></pre>
+<table>
+  <tr><th>Thứ tự</th><th>Crash ở giữa</th></tr>
+  <tr><td>xử lý → commit</td><td>at-least-once: trùng, không mất</td></tr>
+  <tr><td>commit → xử lý</td><td>at-most-once: mất, không trùng</td></tr>
+  <tr><td>thiếu +1</td><td>event cuối mỗi partition bị đọc lại mãi, LAG luôn 1</td></tr>
+</table>
+
+<h2>Producer an toàn: acks + min.insync.replicas (bài 11)</h2>
+<pre><code>props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092,localhost:9093,localhost:9094");
+props.put(ProducerConfig.ACKS_CONFIG, "all");     // mặc định; idempotence (mặc định) cần all
+// topic: replication factor 3, min.insync.replicas=2</code></pre>
+<table>
+  <tr><th>ISR còn</th><th><code>acks=all</code>, min ISR 2</th><th><code>acks=1</code></th></tr>
+  <tr><td>3 hoặc 2</td><td>ghi được, ≥ 2 bản</td><td>ghi được</td></tr>
+  <tr><td>1</td><td><code>NOT_ENOUGH_REPLICAS</code>, thử lại tới hết <code>delivery.timeout.ms</code> → exception</td><td>"ghi được" với 1 bản; consumer chưa thấy tới khi ISR đủ</td></tr>
+</table>
+
+<div class="footer-nav"><a href="cli.html">← Lệnh CLI</a><a href="spring-kafka.html">Spring Kafka →</a></div>
+</body>
+</html>

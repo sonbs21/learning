@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 27 · Test controller</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Test controller với <code>@WebMvcTest</code> và MockMvc</h1>
+<p class="subtitle">Bài 27 · Gửi request giả vào controller, kiểm tra status và JSON, thay service thật bằng một "diễn viên đóng thế"</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0026-unit-test-dau-tien.html">bài 26</a>, <a href="0022-tra-loi-validation-tung-field.html">bài 22</a></span><span>Thư mục thực hành: <code>lab/l0027</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 26:</strong> Trong output của Maven, <code>Failures</code> và <code>Errors</code> khác nhau thế nào?
+<details><summary>Xem lại</summary><p><code>Failures</code>: một câu khẳng định sai ("expected … but was …"). <code>Errors</code>: test nổ vì một exception không ai chờ đợi. Bước 1 bài này sẽ cho bạn thấy một <code>Errors</code> thật.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Hiểu vì sao unit test của bài 26 không kiểm tra được status code, JSON, <code>@Valid</code> hay advice.</li>
+  <li>Dùng <code>@WebMvcTest</code> + <code>MockMvc</code> gửi request mà không bật server.</li>
+  <li>Dùng <code>@MockitoBean</code> để thay service bằng mock, và dặn mock trả gì.</li>
+  <li>Kiểm tra rằng dữ liệu sai bị chặn <em>trước</em> khi tới service.</li>
+</ul>
+
+<h2>1 · Unit test chưa đủ</h2>
+<p>Test bài 26 gọi thẳng <code>service.create(...)</code>. Nó không hề đi qua những thứ bạn đã xây ở bài 9–22: đường dẫn <code>/products/{id}</code>, đổi JSON, <code>@Valid</code>, <code>@RestControllerAdvice</code>. Nếu bạn lỡ xoá <code>@Valid</code>, test bài 26 vẫn xanh. Ta cần test ở <em>tầng web</em>.</p>
+
+<div class="analogy"><p>Muốn diễn tập một cảnh phim có diễn viên chính (controller) và một diễn viên phụ đắt tiền (service, rồi sau lưng nó là cả database). Đạo diễn không cần gọi diễn viên phụ thật tới: thuê một <strong>người đóng thế</strong>, dặn trước <em>"khi được hỏi 'sản phẩm 1 đâu?' thì đưa ra cái áo thun này"</em>. Cảnh quay chỉ kiểm tra diễn viên chính: đứng đúng chỗ, nói đúng câu.</p></div>
+<table>
+  <tr><th>Câu chuyện</th><th>Spring</th></tr>
+  <tr><td>Chỉ dựng phần sân khấu cần cho cảnh</td><td><code>@WebMvcTest(ProductController.class)</code></td></tr>
+  <tr><td>Khán giả giả gửi câu hỏi tới diễn viên</td><td><code>MockMvc</code></td></tr>
+  <tr><td>Người đóng thế diễn viên phụ</td><td><code>@MockitoBean ProductService</code></td></tr>
+  <tr><td>Dặn người đóng thế trả lời gì</td><td><code>given(...).willReturn(...)</code></td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@WebMvcTest</code> dựng một Spring context <em>chỉ có tầng web</em>: controller, <code>@ControllerAdvice</code>, Jackson, validation. Nó <strong>không</strong> tạo <code>@Service</code>, <code>@Repository</code> hay <code>@Component</code> thường.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.spring-mvc-tests">[Spring Boot: Auto-configured Spring MVC Tests]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để test đúng phần HTTP (đường dẫn, status, JSON, validation, advice) mà nhanh, không kéo cả database theo.</dd>
+  <dt>Dùng khi</dt><dd>Kiểm tra hành vi HTTP của một controller: request này phải ra status này, body này.</dd>
+  <dt>Không dùng khi</dt><dd>Muốn kiểm tra service và repository thật chạy cùng nhau. Việc đó là của <code>@SpringBootTest</code> (<a href="0028-test-ca-ung-dung-springboottest.html">bài 28</a>).</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>MockMvc</code>: gửi request HTTP "giả" thẳng vào Spring MVC, <em>không</em> qua mạng, không cần cổng 8080. Request vẫn đi qua đúng con đường thật: tìm controller, đổi JSON, validation, advice.<a class="cite" href="https://docs.spring.io/spring-framework/reference/testing/mockmvc.html">[Spring Framework: MockMvc]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Bật Tomcat thật rồi gửi HTTP qua mạng chậm hơn và rườm rà hơn mà phần lớn trường hợp không cần.</dd>
+  <dt>Dùng khi</dt><dd>Gần như mọi test tầng web trong Spring MVC.</dd>
+  <dt>Không dùng khi</dt><dd>Cần kiểm tra chính Tomcat (cổng, HTTPS, header ở tầng server…).</dd>
+</dl>
+
+<h2>2 · Bước 1: test đầu tiên, và một lỗi đáng học</h2>
+<p><code>lab/l0027</code> là kết quả cuối bài 22 (có <code>handleValidation</code> trả <code>fields</code>), thêm <code>spring-boot-starter-test</code> và một test:</p>
+<pre><code>@WebMvcTest(ProductController.class)                     // chỉ dựng tầng web, cho 1 controller
+class ProductControllerTest {
+
+    @Autowired
+    MockMvc mockMvc;                                       // Spring tạo sẵn, ta chỉ việc nhận
+
+    @Test
+    void findByIdReturnsProduct() throws Exception {
+        mockMvc.perform(<span class="hl">get("/products/1")</span>)                // gửi GET /products/1
+                .andExpect(<span class="hl">status().isOk()</span>)                  // khẳng định status 200
+                .andExpect(<span class="hl">jsonPath("$.name").value("Áo thun")</span>); // và field name trong JSON
+    }
+}</code></pre>
+<p><code>jsonPath("$.name")</code> đọc field <code>name</code> trong body JSON (<code>$</code> là gốc của JSON). Chạy:</p>
+<pre><code>cd lab/l0027
+mvn -o test</code></pre>
+<p><strong>Đoán trước:</strong> test đạt, trượt (Failures), hay nổ (Errors)? Gợi ý: đọc lại dòng "không tạo <code>@Service</code>" ở trên.</p>
+<div class="expect"><pre><code>***************************
+APPLICATION FAILED TO START
+***************************
+
+Description:
+
+<span class="bad-hl">Parameter 0 of constructor in dev.lab.ProductController required a bean of type 'dev.lab.ProductService' that could not be found.</span>
+...
+[ERROR] Tests run: 1, Failures: 0, <span class="bad-hl">Errors: 1</span>, Skipped: 0
+[ERROR] dev.lab.ProductControllerTest.findByIdReturnsProduct ... &lt;&lt;&lt; ERROR!
+java.lang.IllegalStateException: Failed to load ApplicationContext for [WebMergedContextConfiguration ... (rất dài)
+Caused by: org.springframework.beans.factory.NoSuchBeanDefinitionException: No qualifying bean of type 'dev.lab.ProductService' available</code></pre></div>
+<p>Đây là <code>Errors</code>, không phải <code>Failures</code>: test chưa kịp chạy tới câu khẳng định nào. Spring không dựng được context vì <code>ProductController</code> cần một <code>ProductService</code> qua constructor, mà <code>@WebMvcTest</code> cố ý không tạo service. Bạn đã gặp đúng lỗi này ở bài 2 khi quên <code>@Component</code>. Đọc khối <code>APPLICATION FAILED TO START</code> trước, đừng đọc dòng <code>Failed to load ApplicationContext</code> dài dằng dặc.</p>
+
+<h2>3 · Bước 2: thuê người đóng thế bằng <code>@MockitoBean</code></h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Mock</span>: một object giả có cùng kiểu với class thật (ở đây là <code>ProductService</code>), do thư viện Mockito tạo ra. Mặc định mọi method của nó không làm gì và trả giá trị "rỗng" (<code>null</code>, 0, <code>Optional.empty()</code>, list rỗng). Bạn dặn nó trả gì cho từng lời gọi. <code>@MockitoBean</code> đặt mock đó vào Spring context như một bean.<a class="cite" href="https://docs.spring.io/spring-framework/reference/testing/annotations/integration-spring/annotation-mockitobean.html">[Spring Framework: @MockitoBean]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để test một tầng mà không cần các tầng phía sau, và để tạo tình huống khó dựng (ví dụ "service ném lỗi").</dd>
+  <dt>Dùng khi</dt><dd>Test controller với <code>@WebMvcTest</code>: service gần như luôn là mock.</dd>
+  <dt>Không dùng khi</dt><dd>Chính thứ bạn đang muốn kiểm tra. Mock service rồi kết luận "luật giá đúng" là tự lừa mình: luật nằm trong service thật.</dd>
+</dl>
+<p>Sửa test thành:</p>
+<pre><code>@WebMvcTest(ProductController.class)
+class ProductControllerTest {
+
+    @Autowired
+    MockMvc mockMvc;
+
+    <span class="hl">@MockitoBean
+    ProductService productService;</span>                       // Spring đưa mock này cho controller
+
+    @Test
+    void findByIdReturnsProduct() throws Exception {
+        <span class="hl">given(productService.findById(1L))
+                .willReturn(Optional.of(new Product(1L, "Áo thun", 150000)));</span>   // dặn mock
+
+        mockMvc.perform(get("/products/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Áo thun"));
+    }
+}</code></pre>
+<p>Import cần thêm:</p>
+<pre><code>import static org.mockito.BDDMockito.given;
+import java.util.Optional;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;</code></pre>
+<p><code>given(...).willReturn(...)</code> đọc như một câu: <em>"giả sử có ai gọi <code>findById(1L)</code>, thì trả về cái áo thun này"</em>. Chạy lại:</p>
+<div class="expect"><pre><code>Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. ...
+WARNING: A Java agent has been loaded dynamically (.../byte-buddy-agent-1.17.8.jar)
+...
+[INFO] <span class="hl">Tests run: 1, Failures: 0, Errors: 0, Skipped: 0</span>
+[INFO] BUILD SUCCESS</code></pre></div>
+<p>Xanh. Mấy dòng <code>WARNING</code> về "agent" là Mockito cảnh báo cách nó tự gắn vào JVM sẽ không còn được Java cho phép trong tương lai. Test vẫn chạy đúng; trong khoá này bạn có thể bỏ qua.</p>
+<p>Request đã đi qua: MockMvc → <code>ProductController.findById</code> → mock trả áo thun → Jackson đổi sang JSON → khẳng định <code>$.name</code>. Mọi thứ trừ service đều là thật.</p>
+
+<h2>4 · Bước 3: 404 và advice, không cần dặn gì</h2>
+<p>Thêm test thứ hai. Lần này <strong>không</strong> dặn mock gì cả:</p>
+<pre><code>@Test
+void findByIdReturns404WhenMissing() throws Exception {
+    mockMvc.perform(get("/products/99"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error").value("Không có sản phẩm 99"));
+}</code></pre>
+<p><strong>Đoán trước:</strong> mock chưa được dặn thì <code>findById(99L)</code> trả gì? Test có đạt không?</p>
+<div class="expect"><pre><code>[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>Đạt. Method trả <code>Optional</code> mà chưa được dặn thì mock trả <code>Optional.empty()</code>. Controller ném <code>NotFoundException</code>, <code>GlobalExceptionHandler</code> của bài 21 đổi nó thành 404 với body <code>{"error":"Không có sản phẩm 99"}</code>. Vậy là <code>@WebMvcTest</code> đã tự đưa advice vào context: bạn đang test cả "lỗi chuyên nghiệp" của Mốc 3.</p>
+
+<h2>5 · Bước 4: dữ liệu sai bị chặn ở cửa</h2>
+<p>Test thứ ba: gửi JSON sai, khẳng định 400 có <code>fields.price</code>, và khẳng định service <strong>không bao giờ</strong> bị gọi.</p>
+<pre><code>@Test
+void createRejectsInvalidBody() throws Exception {
+    mockMvc.perform(post("/products")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"name":"","price":-5}
+                            """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.fields.price").value("Giá phải lớn hơn 0"));
+
+    <span class="hl">then(productService).should(never()).create(anyString(), anyLong());</span>
+}</code></pre>
+<p>Import thêm: <code>MockMvcRequestBuilders.post</code>, <code>org.springframework.http.MediaType</code>, <code>BDDMockito.then</code>, <code>Mockito.never</code>, <code>ArgumentMatchers.anyString</code>, <code>ArgumentMatchers.anyLong</code> (các import <code>static</code> giống <code>get</code> và <code>given</code>).</p>
+<p>Dòng tô sáng đọc là: <em>"rồi thì <code>productService</code> phải chưa từng được gọi <code>create</code> với bất kỳ tên và giá nào"</em>. Mock nhớ mọi lời gọi tới nó, nên ta hỏi lại được. Chạy: <code>Tests run: 3, Failures: 0</code>.</p>
+<p>Bây giờ thử phá: xoá <code>@Valid</code> trong <code>ProductController.create</code> (lỗi của bài 20). <strong>Đoán trước:</strong> status nào?</p>
+<div class="expect"><pre><code>[ERROR] dev.lab.ProductControllerTest.createRejectsInvalidBody -- Time elapsed: 0.038 s &lt;&lt;&lt; FAILURE!
+java.lang.AssertionError: <span class="bad-hl">Status expected:&lt;400&gt; but was:&lt;201&gt;</span></code></pre></div>
+<p>201. Không có <code>@Valid</code>, body sai đi thẳng vào service. Mà service là mock chưa được dặn, nên <code>create</code> trả <code>null</code> và controller vui vẻ trả 201 với body rỗng. Test bài 26 không bắt được lỗi này; test này bắt được ngay. Gắn lại <code>@Valid</code> trước khi đi tiếp.</p>
+<div class="remember">Test với mock kiểm tra <strong>tầng đang test</strong> (controller: HTTP, JSON, validation, advice), không kiểm tra tầng bị mock. Câu hỏi đúng cho test này là "controller có xử lý đúng không?", không phải "sản phẩm có được lưu không?".</div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@WebMvcTest(XController.class)</code>: chỉ dựng tầng web (controller, advice, Jackson, validation). Không có service/repository.</li>
+  <li>Thiếu bean service → <code>Errors</code> với "required a bean of type … could not be found". Sửa bằng <code>@MockitoBean</code>.</li>
+  <li><code>mockMvc.perform(get(...))</code> + <code>.andExpect(status()…)</code> + <code>.andExpect(jsonPath("$.field")…)</code>.</li>
+  <li><code>given(mock.method(...)).willReturn(...)</code> để dặn; không dặn thì mock trả giá trị rỗng (<code>Optional.empty()</code>, <code>null</code>…).</li>
+  <li><code>then(mock).should(never()).method(...)</code> để khẳng định một method không bị gọi.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q27"></div>
+<script type="application/json" id="q27">[
+ {"q":"Vì sao test ở bước 1 báo <code>Errors: 1</code> chứ không phải <code>Failures: 1</code>?",
+  "options":["Vì đường dẫn /products/1 sai","Vì JSON thiếu field name","Vì context không dựng được","Vì status trả về là 500"],
+  "answer":2,"why":"<code>@WebMvcTest</code> không tạo service, controller thiếu phụ thuộc nên Spring không khởi động được. Không câu khẳng định nào kịp chạy."},
+ {"q":"Mock <code>ProductService</code> chưa được dặn gì. Gọi <code>findById(99L)</code> nhận được gì?",
+  "options":["Giá trị Optional.empty()","Giá trị null thông thường","Ném ra NotFoundException","Một Product có tên rỗng"],
+  "answer":0,"why":"Mock trả giá trị \"rỗng\" theo kiểu trả về; với <code>Optional</code> là <code>Optional.empty()</code>. Nhờ đó bước 3 ra 404 mà không cần dặn."},
+ {"q":"Test <code>@WebMvcTest</code> với service bị mock có kiểm tra được luật \"giá phải lớn hơn 0\" trong <code>ProductService</code> không?",
+  "options":["Có, vì request đi qua controller","Có, nếu có thêm annotation @Valid","Không, vì không bật server thật","Không, vì service thật không chạy"],
+  "answer":3,"why":"Mock thay hẳn service thật. Luật ở service phải được test bằng unit test (bài 26) hoặc <code>@SpringBootTest</code> (bài 28). Còn <code>@Positive</code> trên DTO thì test này có kiểm tra."},
+ {"q":"Xoá <code>@Valid</code> rồi gửi <code>{\"name\":\"\",\"price\":-5}</code>. Vì sao nhận 201?",
+  "options":["Vì Spring tự sửa giá thành số dương","Vì mock trả null và controller trả 201","Vì advice đổi lỗi 400 thành 201","Vì MockMvc bỏ qua phần body gửi lên"],
+  "answer":1,"why":"Không có <code>@Valid</code> thì không ai chặn. Mock <code>create</code> trả <code>null</code>, method có <code>@ResponseStatus(CREATED)</code> nên ra 201, body rỗng."},
+ {"q":"<em>(Ôn bài 21)</em> Ai biến <code>NotFoundException</code> thành status 404 kèm <code>{\"error\":…}</code>?",
+  "options":["Chính controller qua try/catch","Mockito khi mock trả Optional rỗng","Method @ExceptionHandler trong advice","Tomcat khi không tìm thấy đường dẫn"],
+  "answer":2,"why":"<code>GlobalExceptionHandler</code> (<code>@RestControllerAdvice</code>) có handler cho <code>NotFoundException</code>, và <code>@WebMvcTest</code> có nạp advice."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Viết test <code>findByIdRejectsNonNumericId</code>: gửi <code>GET /products/abc</code>, khẳng định status 400, <code>$.error</code> là <code>"Tham số 'id' không đúng kiểu"</code>, và service <strong>không</strong> bị gọi bất kỳ method nào. (Gợi ý: <code>then(productService).shouldHaveNoInteractions()</code>.)</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>@Test
+void findByIdRejectsNonNumericId() throws Exception {
+    mockMvc.perform(get("/products/abc"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("Tham số 'id' không đúng kiểu"));
+
+    then(productService).shouldHaveNoInteractions();
+}</code></pre>
+<div class="expect"><pre><code>[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>Lab vẫn còn handler <code>IllegalArgumentException</code> từ bài 21. Nó <em>có thể</em> bắt lỗi "abc" (cause là <code>NumberFormatException</code>), nhưng handler <code>MethodArgumentTypeMismatchException</code> khớp trực tiếp nên thắng. Test này khoá điều đó lại: ai lỡ xoá handler kia sẽ thấy test trượt.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Khi nào bạn dùng unit test thuần (bài 26), khi nào dùng <code>@WebMvcTest</code>? Cho mỗi loại một ví dụ trong <code>shop/</code>."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.spring-mvc-tests">Spring Boot Reference: Auto-configured Spring MVC Tests</a>. Đọc mục này và mục "Mocking and Spying Beans" cùng trang. Về cú pháp mock: <a href="https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html">Mockito javadoc</a> (mục 1–4 là đủ cho bây giờ).</p>
+<p>Tra nhanh: <a href="../reference/testing.html">Cheat sheet test</a> · <a href="../reference/errors.html">Cheat sheet lỗi</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@MockBean</code> trong các bài trên mạng khác gì <code>@MockitoBean</code>?", "làm sao in toàn bộ request/response trong test?", "mock ném exception thế nào?"</p>
+
+<div class="footer-nav"><a href="0026-unit-test-dau-tien.html">← Bài 26: Unit test đầu tiên</a><a href="0028-test-ca-ung-dung-springboottest.html">Bài 28: Test cả ứng dụng →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

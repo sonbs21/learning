@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 4 · Committed offset và lag</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Group nhớ mình đọc tới đâu: committed offset và lag</h1>
+<p class="subtitle">Bài 4 · Service tắt rồi bật lại thì đọc tiếp từ đâu, và làm sao biết nó đang chậm bao nhiêu</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0003-consumer-group.html">bài 3</a> (consumer group)</span><span>Thư mục thực hành: <code>lab/</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Hai consumer cùng group <code>kho</code> đọc topic 3 partition: event được chia thế nào? Group <code>thong-bao</code> thì nhận những event nào?</p>
+<details><summary>Xem lại</summary><p>Trong group <code>kho</code>, mỗi partition chỉ giao cho một consumer, nên hai consumer chia nhau event, không trùng. Group <code>thong-bao</code> đọc độc lập và nhận đủ mọi event. Xem <a href="0003-consumer-group.html">bài 3</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <em>committed offset</em> là gì và vì sao group cần nó.</li>
+  <li>Giải thích được vì sao <code>--from-beginning</code> có lúc "không ăn".</li>
+  <li>Đọc được cột <code>LAG</code>, và biết cách cho một group đọc lại từ đầu (replay).</li>
+</ul>
+
+<h2>1 · Vấn đề: deploy service kho</h2>
+<p>Service kho đã xử lý 6 event. Giờ bạn deploy bản mới: tắt service, chờ một phút, bật lại. Trong phút đó có thêm 2 đơn mới. Khi bật lại, bạn muốn service:</p>
+<ul>
+  <li><strong>Không</strong> xử lý lại 6 event cũ (giữ hàng hai lần là sai).</li>
+  <li><strong>Không</strong> bỏ qua 2 event mới (bỏ qua là mất đơn).</li>
+</ul>
+<p>Muốn vậy, ai đó phải <em>nhớ hộ</em> group <code>kho</code> đã đọc tới đâu, kể cả khi mọi consumer của nó đã tắt.</p>
+
+<h2>2 · Câu chuyện: bookmark của tổ, cất ở quầy</h2>
+<div class="analogy">
+<p>Ở bài 3, mỗi tổ có bookmark riêng. Nhưng bookmark kẹp trong túi người đọc thì người đó nghỉ là mất. Nên cửa hàng làm thế này: đọc xong một đoạn, người trong tổ ra quầy <strong>ghi vào sổ bookmark</strong> của cửa hàng: "tổ kho, quyển 2: đã xong tới dòng 3".</p>
+<p>Hôm sau tổ kho đi làm, chỉ cần ra quầy hỏi "tổ mình tới đâu rồi?" là đọc tiếp đúng chỗ. Quản lý nhìn sổ bookmark và sổ ghi chép là biết ngay tổ kho đang <strong>chậm bao nhiêu dòng</strong>.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Ghi bookmark vào sổ ở quầy</td><td><span class="term">commit</span> offset</td></tr>
+  <tr><td>Dòng đã ghi trong sổ bookmark</td><td><span class="term">committed offset</span> (cột <code>CURRENT-OFFSET</code>)</td></tr>
+  <tr><td>Sổ bookmark của cửa hàng</td><td>topic nội bộ <code>__consumer_offsets</code></td></tr>
+  <tr><td>Dòng cuối của quyển sổ</td><td><code>LOG-END-OFFSET</code></td></tr>
+  <tr><td>Số dòng tổ còn chưa đọc</td><td><span class="term">lag</span></td></tr>
+</table>
+
+<h2>3 · Hai khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Committed offset</strong>: với mỗi partition, offset của event <em>tiếp theo</em> mà group sẽ đọc, được lưu trong Kafka (topic nội bộ <code>__consumer_offsets</code>). Lưu theo cặp <em>(group, partition)</em>, nên mỗi group có vị trí riêng.</dd>
+  <dt>Sinh ra vì</dt><dd>Consumer có thể tắt, crash, hay bị rebalance bất cứ lúc nào. Vị trí phải nằm ngoài consumer thì consumer khác (hoặc chính nó sau khi bật lại) mới đọc tiếp đúng chỗ.</dd>
+  <dt>Dùng khi</dt><dd>Mọi consumer có <code>--group</code>. Mặc định consumer tự commit định kỳ ở nền (<code>enable.auto.commit=true</code>).<a class="cite" href="https://kafka.apache.org/44/configuration/consumer-configs/#consumerconfigs_enable.auto.commit">[enable.auto.commit]</a></dd>
+  <dt>Không dùng khi</dt><dd>Consumer không có group (như bài 1): mỗi lần là một group ngẫu nhiên mới, vị trí cũ không ai dùng lại.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Lag</strong>: số event group còn chưa đọc trong một partition, bằng <code>LOG-END-OFFSET − CURRENT-OFFSET</code>. Công cụ <code>kafka-consumer-groups.sh</code> cho biết group đang "chậm hơn cuối log bao xa".<a class="cite" href="https://kafka.apache.org/44/operations/basic-kafka-operations/#checking-consumer-position">[Checking consumer position]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để biết service có theo kịp không. Lag cứ tăng mãi nghĩa là service xử lý chậm hơn tốc độ đơn đổ về, hoặc đã chết.</dd>
+  <dt>Dùng khi</dt><dd>Theo dõi sức khoẻ consumer, quyết định có cần chạy thêm bản (bài 3) hay không.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng hiểu lag là "số event bị mất". Event vẫn nằm trong topic, chỉ là chưa được đọc.</dd>
+</dl>
+
+<h2>4 · Chuẩn bị</h2>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3
+docker exec -it kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic don-hang \
+  --reader-property parse.key=true --reader-property key.separator=:</code></pre>
+<p>Gõ 6 dòng quen thuộc rồi <kbd>Ctrl+C</kbd>:</p>
+<pre><code>&gt;don-1:don #1 da dat
+&gt;don-2:don #2 da dat
+&gt;don-3:don #3 da dat
+&gt;don-1:don #1 da thanh toan
+&gt;don-2:don #2 da thanh toan
+&gt;don-1:don #1 da giao</code></pre>
+
+<h2>5 · Bước 1: group <code>kho</code> đọc lần đầu</h2>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --group kho --from-beginning \
+  --formatter-property print.partition=true --formatter-property print.offset=true</code></pre>
+<p>Đợi 6 event hiện ra rồi <kbd>Ctrl+C</kbd>:</p>
+<div class="expect"><pre><code>Partition:2	Offset:0	don #1 da dat
+Partition:2	Offset:1	don #1 da thanh toan
+Partition:2	Offset:2	don #1 da giao
+Partition:1	Offset:0	don #2 da dat
+Partition:1	Offset:1	don #3 da dat
+Partition:1	Offset:2	don #2 da thanh toan
+Processed a total of 6 messages</code></pre></div>
+
+<h2>6 · Bước 2: xem Kafka đã nhớ gì</h2>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho</code></pre>
+<div class="expect"><pre><code>Consumer group 'kho' has no active members.
+
+GROUP  TOPIC     PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID  HOST  CLIENT-ID
+kho    don-hang  0          0               0               0    -            -     -
+kho    don-hang  1          3               3               0    -            -     -
+kho    don-hang  2          3               3               0    -            -     -</code></pre></div>
+<ul>
+  <li><code>has no active members</code>: không consumer nào của <code>kho</code> đang chạy. Vậy mà Kafka <strong>vẫn nhớ</strong> vị trí của group.</li>
+  <li><code>CURRENT-OFFSET 3</code> ở partition 1 và 2: lần sau group <code>kho</code> sẽ đọc từ offset 3, tức event <em>chưa có</em>. Nói cách khác: đã đọc xong hết.</li>
+  <li><code>LAG 0</code>: không còn gì để đọc.</li>
+</ul>
+
+<h2>7 · Bước 3: chạy lại <em>đúng</em> lệnh ở bước 1</h2>
+<p><strong>Đoán trước:</strong> lệnh có <code>--from-beginning</code>. Bài 1 dạy rằng nó đọc từ đầu. Vậy lần này in ra mấy event?</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --group kho --from-beginning \
+  --formatter-property print.partition=true --formatter-property print.offset=true</code></pre>
+<div class="expect"><pre><code>Processed a total of 0 messages</code></pre></div>
+<p><strong>Không event nào</strong>, dù có <code>--from-beginning</code>. Lý do: <code>--from-beginning</code> thực chất là đặt <code>auto.offset.reset=earliest</code>. Cấu hình này chỉ áp dụng <em>"khi không có offset ban đầu trong Kafka"</em>.<a class="cite" href="https://kafka.apache.org/44/configuration/consumer-configs/#consumerconfigs_auto.offset.reset">[auto.offset.reset]</a> Group <code>kho</code> đã có committed offset, nên Kafka dùng nó và bỏ qua <code>--from-beginning</code>.</p>
+<div class="remember">Thứ tự ưu tiên khi một group bắt đầu đọc một partition: <strong>có committed offset → dùng nó</strong>. Chưa có → mới xét <code>auto.offset.reset</code>: <code>earliest</code> (= <code>--from-beginning</code>) đọc từ đầu, <code>latest</code> (mặc định) đọc từ cuối.</div>
+<p>Giờ bạn giải thích được cả bài 1: consumer không có <code>--group</code> nhận một group ngẫu nhiên <em>mới tinh</em> (bài 3), chưa có committed offset, nên <code>--from-beginning</code> luôn có tác dụng. Còn khi bỏ <code>--from-beginning</code> thì mặc định <code>latest</code> đặt consumer ở cuối log.</p>
+
+<h2>8 · Bước 4: có đơn mới trong lúc service tắt</h2>
+<p>Group <code>kho</code> đang không chạy (giống lúc deploy). Ghi thêm 2 event:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic don-hang \
+  --reader-property parse.key=true --reader-property key.separator=:
+&gt;don-4:don #4 da dat
+&gt;don-1:don #1 da hoan tien</code></pre>
+<p>Xem lại group:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho</code></pre>
+<div class="expect"><pre><code>GROUP  TOPIC     PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  ...
+kho    don-hang  0          0               0               0    ...
+kho    don-hang  1          3               4               1    ...
+kho    don-hang  2          3               4               1    ...</code></pre></div>
+<div class="log">
+  <div class="p"><b>Partition 1</b><span><small>0</small>don-2</span><span><small>1</small>don-3</span><span><small>2</small>don-2</span><span class="hl"><small>3</small>don-4 đặt</span><em>← kho dừng ở 3, lag 1</em></div>
+  <div class="p"><b>Partition 2</b><span><small>0</small>don-1</span><span><small>1</small>don-1</span><span><small>2</small>don-1</span><span class="hl"><small>3</small>don-1 hoàn tiền</span><em>← kho dừng ở 3, lag 1</em></div>
+</div>
+<p><code>LOG-END-OFFSET</code> tăng lên 4 (có event mới), <code>CURRENT-OFFSET</code> vẫn 3 (chưa ai trong <code>kho</code> đọc). <code>LAG = 4 − 3 = 1</code> ở mỗi partition: tổng cộng group <code>kho</code> còn nợ 2 event.</p>
+
+<h2>9 · Bước 5: bật lại service kho</h2>
+<p><strong>Đoán trước:</strong> chạy consumer group <code>kho</code> (lần này không cần <code>--from-beginning</code>). Nó in ra những event nào?</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --group kho \
+  --formatter-property print.partition=true --formatter-property print.offset=true</code></pre>
+<div class="expect"><pre><code>Partition:2	Offset:3	don #1 da hoan tien
+Partition:1	Offset:3	don #4 da dat
+Processed a total of 2 messages</code></pre></div>
+<p>Đúng 2 event mới. Không lặp 6 event cũ, không sót event nào. Đây chính là điều ta muốn khi deploy ở mục 1.</p>
+
+<h2>10 · Bước 6: cố ý đọc lại từ đầu (replay)</h2>
+<p>Giả sử service kho có bug, bạn sửa xong và muốn nó <em>xử lý lại toàn bộ</em>. Bạn dời committed offset của group về đầu. Đầu tiên chạy thử (<code>--dry-run</code> chỉ in ra, không đổi gì):</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+  --group kho --topic don-hang --reset-offsets --to-earliest --dry-run</code></pre>
+<div class="expect"><pre><code>GROUP  TOPIC     PARTITION  NEW-OFFSET
+kho    don-hang  2          0
+kho    don-hang  0          0
+kho    don-hang  1          0</code></pre></div>
+<p>Thấy đúng ý rồi thì thay <code>--dry-run</code> bằng <code>--execute</code> để áp dụng thật. Sau đó chạy lại consumer ở bước 5 sẽ thấy đủ <strong>8 event</strong> (offset 0–3 ở partition 1 và 2).</p>
+<p>Lưu ý: chỉ reset được khi group <strong>không có consumer nào đang chạy</strong>.<a class="cite" href="https://kafka.apache.org/44/operations/basic-kafka-operations/#managing-consumer-groups">[Managing consumer groups]</a> Lab thật khi thử reset một group đang chạy:</p>
+<div class="expect"><pre><code>Error: Assignments can only be reset if the group 'g4' is inactive, but the current state is Stable.</code></pre></div>
+
+<h2>11 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Mỗi group có <strong>committed offset</strong> riêng cho từng partition, lưu trong Kafka (<code>__consumer_offsets</code>), còn nguyên khi consumer tắt.</li>
+  <li>Bắt đầu đọc: có committed offset → đọc tiếp từ đó. Chưa có → <code>auto.offset.reset</code> (<code>earliest</code>/<code>latest</code>, mặc định <code>latest</code>). Vì vậy <code>--from-beginning</code> không ăn với group đã có offset.</li>
+  <li><strong>Lag</strong> = <code>LOG-END-OFFSET − CURRENT-OFFSET</code>: số event group chưa đọc. Lag tăng mãi = service không theo kịp.</li>
+  <li>Replay: <code>--reset-offsets --to-earliest --execute</code>, khi group không chạy.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Consumer restart thì đọc tiếp từ đâu?"</strong>
+<p><em>"Từ committed offset của group cho từng partition, lưu trong topic nội bộ __consumer_offsets. Nếu group chưa có committed offset cho partition đó, consumer dùng auto.offset.reset: earliest đọc từ đầu, latest (mặc định) đọc từ cuối. Muốn xử lý lại thì dùng kafka-consumer-groups --reset-offsets khi group không có consumer nào chạy."</em></p></div>
+
+<h2>12 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q4"></div>
+<script type="application/json" id="q4">[
+ {"q":"Group <code>kho</code> đã có committed offset 3 ở partition 2. Chạy consumer <code>--group kho --from-beginning</code> thì đọc partition 2 từ đâu?",
+  "options":["Từ offset 0 vì có from-beginning","Từ offset 3 theo committed offset","Từ cuối log, chỉ event mới","Lỗi vì cấu hình xung đột"],
+  "answer":1,"why":"Committed offset được ưu tiên. <code>--from-beginning</code> (= <code>auto.offset.reset=earliest</code>) chỉ dùng khi group chưa có offset. Bước 3 in ra 0 event."},
+ {"q":"<code>describe</code> cho thấy một partition có <code>CURRENT-OFFSET 120</code>, <code>LOG-END-OFFSET 150</code>. Lag bằng bao nhiêu và nghĩa là gì?",
+  "options":["Lag 120: đã mất 120 event cũ","Lag 270: tổng số event trong partition","Lag 150: partition đang có 150 event","Lag 30: còn 30 event chưa đọc"],
+  "answer":3,"why":"Lag = 150 − 120 = 30. Đó là số event group chưa đọc, không phải số event bị mất."},
+ {"q":"Committed offset được lưu ở đâu?",
+  "options":["Trong topic nội bộ Kafka","Trong bộ nhớ của consumer","Trong file trên máy producer","Trong chính event được đọc"],
+  "answer":0,"why":"Lưu trong topic nội bộ <code>__consumer_offsets</code> của Kafka, nên vẫn còn khi mọi consumer của group đã tắt (bước 2: <code>has no active members</code> mà vẫn có offset)."},
+ {"q":"Muốn group <code>kho</code> xử lý lại mọi event từ đầu. Cách đúng là gì?",
+  "options":["Thêm from-beginning vào lệnh khi chạy lại","Xoá topic rồi tạo lại topic mới","Reset offset về earliest khi group dừng","Tăng thêm số partition của topic lên"],
+  "answer":2,"why":"<code>--reset-offsets --to-earliest --execute</code>, khi group không có consumer nào chạy. Thêm <code>--from-beginning</code> không có tác dụng vì group đã có committed offset."},
+ {"q":"(Ôn bài 3) Topic có 3 partition, group có 4 consumer. Chuyện gì xảy ra?",
+  "options":["Một consumer ngồi không, không có partition","Kafka tự tạo thêm partition thứ tư","Hai consumer cùng chia đôi một partition","Consumer thứ tư bị Kafka từ chối"],
+  "answer":0,"why":"Mỗi partition chỉ có một chủ trong group, nên consumer thứ tư nhận 0 partition. Số partition là trần số consumer làm việc được."}
+]</script>
+
+<h2>13 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Group <code>kho</code> đã đọc hết. Giờ chạy một group <strong>mới</strong> tên <code>ke-toan</code>, <em>không</em> có <code>--from-beginning</code>, đợi vài giây rồi Ctrl+C. Sau đó <code>describe</code> group <code>ke-toan</code>.</p>
+<p><strong>Trước khi làm, hãy đoán:</strong> (a) consumer in ra mấy event? (b) <code>CURRENT-OFFSET</code> của <code>ke-toan</code> ở partition 1 và 2 là bao nhiêu?</p>
+<details><summary>Xem đáp án</summary>
+<p>(a) <strong>0 event.</strong> Group mới chưa có committed offset, nên dùng <code>auto.offset.reset</code> mặc định là <code>latest</code>: bắt đầu ở cuối log.</p>
+<p>(b) Lab thật:</p>
+<div class="expect"><pre><code>GROUP    TOPIC     PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG
+ke-toan  don-hang  0          0               0               0
+ke-toan  don-hang  1          4               4               0
+ke-toan  don-hang  2          4               4               0</code></pre></div>
+<p>Group <code>ke-toan</code> đã được ghi vị trí <strong>ở cuối log</strong> (4). Hệ quả đáng sợ: dù sau này bạn chạy lại với <code>--from-beginning</code>, nó cũng <em>không bao giờ</em> thấy 8 event cũ, vì giờ nó đã có committed offset. Một service mới lỡ khởi động với <code>latest</code> là "mất" lịch sử, chỉ cứu được bằng reset offset.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude), không nhìn lại bài: <em>"Vì sao ở bài 1, nhiều dịch vụ có thể cùng đọc một topic mà không 'giành' event của nhau?"</em> Câu hỏi này đã có ở bài 1, giờ hãy trả lời bằng cả ba ý: đọc không xoá, group, committed offset.</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: commit tự động có an toàn không?</summary>
+<p>Mặc định consumer tự commit <em>định kỳ ở nền</em> (<code>enable.auto.commit=true</code>, mỗi <code>auto.commit.interval.ms</code>).<a class="cite" href="https://kafka.apache.org/44/configuration/consumer-configs/#consumerconfigs_enable.auto.commit">[enable.auto.commit]</a> Thử nghĩ hai tình huống: (1) consumer xử lý xong event nhưng crash <em>trước</em> lần commit kế tiếp, thì bật lại nó xử lý <strong>lại</strong> event đó; (2) offset được commit <em>trước</em> khi xử lý xong, rồi crash, thì event đó bị <strong>bỏ qua</strong>. Đây là gốc của chuyện "trùng event" và "mất event". Ta sẽ tự gây ra và xử lý cả hai khi viết consumer bằng Java ở Phần 2.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/operations/basic-kafka-operations/#checking-consumer-position">Apache Kafka Operations — Checking consumer position</a> và mục ngay sau đó <em>Managing Consumer Groups</em>: đúng các lệnh <code>--describe</code> và <code>--reset-offsets</code> bạn vừa chạy, kèm các kiểu reset khác (<code>--to-datetime</code>, <code>--shift-by</code>…). Đọc thêm mô tả <a href="https://kafka.apache.org/44/configuration/consumer-configs/#consumerconfigs_auto.offset.reset"><code>auto.offset.reset</code></a>.</p>
+<p>Tra nhanh: <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/cli.html">Cheat sheet lệnh CLI</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "sao CURRENT-OFFSET là 3 mà không phải 2?", "<code>__consumer_offsets</code> có xem được không?", hay "service thật nên để earliest hay latest?"</p>
+
+<div class="footer-nav"><a href="0003-consumer-group.html">← Bài 3: Consumer group</a><a href="0005-producer-java.html">Bài 5: Producer Java →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

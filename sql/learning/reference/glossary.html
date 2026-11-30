@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../assets/style.css"><title>Thuật ngữ PostgreSQL</title></head><body>
+<h1>Thuật ngữ</h1>
+<p class="subtitle">Mọi bài dùng đúng các từ này. Thêm mục mới mỗi khi bài học giới thiệu khái niệm mới.</p>
+<table>
+<tr><th>Thuật ngữ</th><th>Nghĩa trong khoá này</th><th>Bài</th></tr>
+<tr><td>server (PostgreSQL)</td><td>Tiến trình giữ dữ liệu, nhận và thực thi SQL. Ở lab: container <code>pg-learn</code>, cổng 5433.</td><td><a href="../lessons/0001-psql-noi-chuyen-voi-server.html">1</a></td></tr>
+<tr><td>client</td><td>Chương trình gửi SQL tới server: psql, DBeaver, app Spring qua JDBC.</td><td>1</td></tr>
+<tr><td>psql</td><td>Client dòng lệnh chính thức của PostgreSQL.</td><td>1</td></tr>
+<tr><td>meta-command</td><td>Dòng bắt đầu bằng <code>\</code>, do psql tự xử lý; nhiều lệnh tự sinh SQL đọc catalog.</td><td>1</td></tr>
+<tr><td>database</td><td>Tập dữ liệu độc lập trên một server; một kết nối chỉ thuộc về một database (lab: <code>shop</code>).</td><td>1</td></tr>
+<tr><td>schema</td><td>"Thư mục" chứa bảng bên trong database; mặc định <code>public</code>.</td><td>1</td></tr>
+<tr><td>role</td><td>Danh tính đăng nhập và sở hữu đối tượng (lab: <code>postgres</code>, superuser).</td><td>1</td></tr>
+<tr><td>system catalog</td><td>Các bảng <code>pg_*</code> trong schema <code>pg_catalog</code>, nơi Postgres mô tả chính nó (<code>pg_class</code>, <code>pg_namespace</code>, <code>pg_constraint</code>…).</td><td>1</td></tr>
+<tr><td>constraint (ràng buộc)</td><td>Luật server tự kiểm tra khi ghi: PRIMARY KEY, FOREIGN KEY, CHECK, UNIQUE, NOT NULL.</td><td>1</td></tr>
+<tr><td>identity column</td><td>Cột tự tăng chuẩn SQL: <code>GENERATED ALWAYS AS IDENTITY</code>, thay cho <code>serial</code>.</td><td>1</td></tr>
+<tr><td>libpq</td><td>Thư viện C kết nối của PostgreSQL; psql, pg_dump dùng nó và đọc biến <code>PGHOST</code>, <code>PGPORT</code>…</td><td>1</td></tr>
+<tr><td>NULL</td><td>Dấu hiệu "không biết / không có". Không bằng gì, kể cả NULL; kiểm tra bằng <code>IS NULL</code>.</td><td><a href="../lessons/0002-null-va-logic-ba-gia-tri.html">2</a></td></tr>
+<tr><td>logic ba giá trị</td><td>Điều kiện ra true / false / NULL. WHERE, ON, HAVING chỉ giữ true.</td><td>2</td></tr>
+<tr><td>anti-join</td><td>"Dòng bảng A không có dòng tương ứng ở B": <code>NOT EXISTS</code> hoặc <code>LEFT JOIN … WHERE b.id IS NULL</code>; tránh <code>NOT IN</code>.</td><td>2, 3</td></tr>
+<tr><td>outer join (LEFT JOIN)</td><td>Join giữ cả dòng không ghép được của bảng trái, cột bảng phải là NULL.</td><td><a href="../lessons/0003-left-join-on-hay-where.html">3</a></td></tr>
+<tr><td>CTE</td><td>Kết quả trung gian có tên, viết bằng <code>WITH ten AS (…)</code>.</td><td><a href="../lessons/0004-top-n-moi-nhom-window-function.html">4</a></td></tr>
+<tr><td>window function</td><td>Hàm tính trên một "cửa sổ" dòng liên quan mà không gộp dòng: <code>row_number()</code>, <code>rank()</code>, <code>dense_rank()</code>, <code>lag()</code>…</td><td>4</td></tr>
+<tr><td>partition (trong OVER)</td><td>Nhóm dòng mà window function tính riêng: <code>OVER (PARTITION BY …)</code>. Khác với table partitioning ở phần 7.</td><td>4</td></tr>
+<tr><td>cột phá hoà (tie-breaker)</td><td>Cột duy nhất thêm vào cuối ORDER BY để thứ tự luôn xác định, thường là <code>id</code>.</td><td>4</td></tr>
+<tr><td>aggregate (hàm gộp)</td><td>Hàm biến nhiều dòng thành một giá trị: <code>count</code>, <code>sum</code>, <code>avg</code>, <code>max</code>…</td><td><a href="../lessons/0005-filter-va-having.html">5</a></td></tr>
+<tr><td>FILTER</td><td><code>agg(…) FILTER (WHERE …)</code>: aggregate chỉ nhận các dòng thoả điều kiện.</td><td>5</td></tr>
+<tr><td>HAVING</td><td>Lọc nhóm sau GROUP BY, dựa trên aggregate.</td><td>5</td></tr>
+<tr><td>numeric(p, s)</td><td>Số thập phân chính xác; p tổng chữ số, s chữ số sau dấu phẩy. Dùng cho tiền.</td><td><a href="../lessons/0006-tien-numeric-hay-float.html">6</a></td></tr>
+<tr><td>float (real, double precision)</td><td>Số dấu phẩy động IEEE 754, lưu gần đúng. real ~6 chữ số, double ~15.</td><td>6</td></tr>
+<tr><td>timestamptz</td><td>Thời điểm tuyệt đối, lưu UTC, hiển thị theo TimeZone của phiên.</td><td><a href="../lessons/0007-timestamptz-va-mui-gio.html">7</a></td></tr>
+<tr><td>TimeZone (tham số phiên)</td><td>Múi giờ server dùng để hiển thị timestamptz và tính <code>::date</code>, <code>date_trunc</code>. Lab: Etc/UTC.</td><td>7</td></tr>
+<tr><td>khoảng nửa mở</td><td>Lọc <code>&gt;= đầu AND &lt; cuối</code>: không trùng, không sót ở ranh giới.</td><td>7</td></tr>
+<tr><td>SQLSTATE</td><td>Mã lỗi 5 ký tự chuẩn SQL: 23514 CHECK, 23505 UNIQUE, 23503 FK, 23502 NOT NULL, 40001 serialization_failure.</td><td><a href="../lessons/0008-constraint-database-tu-chan.html">8</a></td></tr>
+<tr><td>sequence</td><td>Bộ sinh số tăng dần đứng sau cột identity; số đã cấp không trả lại khi lệnh thất bại.</td><td>8</td></tr>
+<tr><td>transaction</td><td>Nhóm câu lệnh "tất cả hoặc không"; <code>BEGIN</code> … <code>COMMIT</code>/<code>ROLLBACK</code>.</td><td><a href="../lessons/0009-transaction-tat-ca-hoac-khong.html">9</a></td></tr>
+<tr><td>autocommit</td><td>Không có BEGIN thì mỗi câu lệnh là một transaction tự commit (mặc định của psql và JDBC).</td><td>9</td></tr>
+<tr><td>transaction bị huỷ (aborted)</td><td>Sau một lỗi trong transaction: mọi lệnh bị từ chối, chỉ ROLLBACK được. psql: <code>shop=!#</code>.</td><td>9</td></tr>
+<tr><td>isolation level (mức cô lập)</td><td>Mức một transaction bị ảnh hưởng bởi transaction đồng thời. PostgreSQL mặc định Read Committed.</td><td>9, 10</td></tr>
+<tr><td>lost update</td><td>Hai transaction cùng đọc rồi ghi giá trị tính từ bản đọc cũ; bản ghi sau đè bản trước.</td><td><a href="../lessons/0010-lost-update-hai-nguoi-cung-tru-kho.html">10</a></td></tr>
+<tr><td>khoá dòng (row lock)</td><td>Khoá do UPDATE/DELETE/<code>SELECT … FOR UPDATE</code> đặt lên dòng, giữ tới hết transaction; người ghi khác phải chờ.</td><td>10</td></tr>
+<tr><td>index (B-tree)</td><td>Cấu trúc riêng lưu giá trị cột đã sắp xếp kèm vị trí dòng; loại mặc định của <code>CREATE INDEX</code>.</td><td><a href="../lessons/0011-index-dau-tien.html">11</a></td></tr>
+<tr><td>query plan (kế hoạch thực thi)</td><td>Cây các bước planner chọn để chạy câu SQL; xem bằng <code>EXPLAIN</code>.</td><td>11</td></tr>
+<tr><td>Seq Scan</td><td>Đọc tuần tự toàn bộ bảng.</td><td>11</td></tr>
+<tr><td>trang (page / buffer)</td><td>Đơn vị lưu trữ 8 kB; <code>Buffers</code> trong plan đếm số trang đụng tới.</td><td>11</td></tr>
+<tr><td>heap</td><td>Phần lưu các dòng của bảng (phân biệt với index).</td><td>11</td></tr>
+<tr><td>cost</td><td>Chi phí dự kiến của planner, đơn vị tuỳ ý (quy ước theo lần đọc trang); không phải thời gian.</td><td><a href="../lessons/0012-doc-explain-uoc-luong-va-thuc-te.html">12</a></td></tr>
+<tr><td>ước lượng số dòng</td><td><code>rows=</code> trong ngoặc thứ nhất của plan; dựa trên thống kê do <code>ANALYZE</code> thu thập.</td><td>12</td></tr>
+<tr><td>index nhiều cột (composite)</td><td>Index trên nhiều cột, sắp theo cột 1 rồi cột 2…; hiệu quả nhất khi lọc theo các cột đứng đầu.</td><td><a href="../lessons/0013-index-nhieu-cot-thu-tu-cot.html">13</a></td></tr>
+</table>
+</body></html>

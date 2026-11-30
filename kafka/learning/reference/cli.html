@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cheat sheet: lệnh Kafka CLI</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<h1>Cheat sheet: lệnh Kafka CLI</h1>
+<p class="subtitle">Kafka 4.4.0 trong Docker (<code>lab/docker-compose.yml</code>). Mọi script nằm trong container ở <code>/opt/kafka/bin/</code>. Viết tắt bên dưới: <code>K=docker exec -it kafka /opt/kafka/bin</code>, <code>BS=--bootstrap-server localhost:9092</code> — khi gõ thật hãy viết đầy đủ.</p>
+
+<h2>Bật / tắt Kafka</h2>
+<pre><code>cd lab
+docker compose up -d        # bật
+docker compose restart      # khởi động lại, GIỮ dữ liệu
+docker compose down         # tắt và XOÁ hết topic, event, group</code></pre>
+
+<h2>Topic &amp; partition</h2>
+<pre><code>K/kafka-topics.sh BS --create --topic don-hang --partitions 3
+K/kafka-topics.sh BS --list
+K/kafka-topics.sh BS --describe --topic don-hang
+K/kafka-topics.sh BS --alter --topic don-hang --partitions 4   # chỉ TĂNG được; key có thể đổi partition
+K/kafka-get-offsets.sh BS --topic don-hang                     # topic:partition:offset-cuối</code></pre>
+
+<h2>Ghi event (producer)</h2>
+<pre><code>K/kafka-console-producer.sh BS --topic don-hang
+&gt;mỗi dòng là một event                (Ctrl+C để thoát)
+
+# có key: phần trước ":" là key
+K/kafka-console-producer.sh BS --topic don-hang --reader-property parse.key=true --reader-property key.separator=:
+&gt;don-1:don #1 da dat</code></pre>
+
+<h2>Đọc event (consumer)</h2>
+<table>
+  <tr><th>Thêm vào lệnh</th><th>Tác dụng</th></tr>
+  <tr><td>(không thêm gì)</td><td>Group ngẫu nhiên mới; <code>latest</code> → chỉ đọc event mới</td></tr>
+  <tr><td><code>--from-beginning</code></td><td><code>auto.offset.reset=earliest</code>: đọc từ đầu <em>nếu group chưa có committed offset</em></td></tr>
+  <tr><td><code>--group kho</code></td><td>Tham gia group <code>kho</code>: chia partition, đọc tiếp từ committed offset</td></tr>
+  <tr><td><code>--formatter-property print.offset=true</code></td><td>In offset</td></tr>
+  <tr><td><code>--formatter-property print.partition=true</code></td><td>In partition</td></tr>
+  <tr><td><code>--formatter-property print.key=true</code></td><td>In key</td></tr>
+  <tr><td><code>--partition 0 --offset earliest</code></td><td>Đọc riêng một partition, từ một offset</td></tr>
+</table>
+<pre><code>K/kafka-console-consumer.sh BS --topic don-hang --group kho --formatter-property print.partition=true
+# Ctrl+C để thoát → in "Processed a total of N messages"</code></pre>
+
+<h2>Consumer group</h2>
+<pre><code>K/kafka-consumer-groups.sh BS --list
+K/kafka-consumer-groups.sh BS --describe --group kho            # CURRENT-OFFSET, LOG-END-OFFSET, LAG, CONSUMER-ID
+K/kafka-consumer-groups.sh BS --describe --group kho --members  # mỗi consumer giữ mấy partition
+K/kafka-consumer-groups.sh BS --group kho --topic don-hang --reset-offsets --to-earliest --dry-run
+K/kafka-consumer-groups.sh BS --group kho --topic don-hang --reset-offsets --to-earliest --execute   # group phải đang dừng</code></pre>
+<p><code>LAG = LOG-END-OFFSET − CURRENT-OFFSET</code>. Các kiểu reset khác: <code>--to-latest</code>, <code>--to-offset N</code>, <code>--shift-by -N</code>, <code>--to-datetime</code>.</p>
+
+<h2>Xem cấu hình topic</h2>
+<pre><code>docker exec kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 --entity-type topics --entity-name don-hang --describe --all | grep ' retention.ms='</code></pre>
+
+<h2>Cụm 3 broker (bài 10–11, <code>lab/cluster</code>)</h2>
+<pre><code>cd lab/cluster
+docker compose up -d                       # controller + kafka-1/2/3 (localhost:9092/9093/9094)
+./kafka.sh kafka-topics --create --topic don-hang --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+./kafka.sh kafka-topics --describe --topic don-hang      # Leader, Replicas, Isr
+docker stop kafka-2 / docker start kafka-2               # giả lập broker chết / sống lại
+./kafka.sh kafka-configs --alter --entity-type topics --entity-name don-hang --add-config min.insync.replicas=2</code></pre>
+<p><code>./kafka.sh X ...</code> = <code>docker exec -it controller /opt/kafka/bin/X.sh --bootstrap-server kafka-1:19092,kafka-2:19092,kafka-3:19092 ...</code>. Dòng <code>WARN Couldn't resolve server kafka-N</code> = broker đó đang tắt.</p>
+
+<div class="footer-nav"><a href="glossary.html">← Thuật ngữ</a><a href="lo-trinh.html">Lộ trình →</a></div>
+</body>
+</html>

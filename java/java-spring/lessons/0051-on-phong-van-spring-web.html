@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 51 · Ôn phỏng vấn 1</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Ôn phỏng vấn (1/2): Spring core, Web và Test</h1>
+<p class="subtitle">Bài 51 · 14 câu "vì sao / như thế nào" hay gặp, mỗi câu dẫn về bài đã học. Tự trả lời thành tiếng trước, rồi mới xem đáp án</p>
+<div class="meta"><span>~40 phút mỗi lượt</span><span>Ôn lại: bài 1–13, 20–22, 26–28, 31, 37–40, 48</span><span>Không cần lab</span></div>
+
+<div class="callout"><strong>Vì sao học theo kiểu thẻ?</strong> Đọc lại bài cho cảm giác "hiểu rồi", nhưng phỏng vấn đòi bạn <em>tự lấy ra</em> câu trả lời từ trí nhớ. Mỗi lần cố nhớ (kể cả nhớ sai rồi xem đáp án) làm kiến thức bám lâu hơn nhiều so với đọc lại. Vì vậy: <strong>che đáp án, nói to câu trả lời, rồi mới mở</strong>.</div>
+
+<h2>1 · Cách luyện</h2>
+<ol>
+  <li>Đọc câu hỏi. Nói to câu trả lời trong khoảng một phút, như đang trả lời người phỏng vấn. Không nhìn tài liệu.</li>
+  <li>Bấm <em>"Tôi đã tự trả lời. Hiện đáp án"</em>. So từng ý.</li>
+  <li>Tự chấm thật lòng: <strong>Nhớ rõ</strong> (đủ ý, nói trôi chảy), <strong>Lơ mơ</strong> (thiếu ý hoặc ấp úng), <strong>Quên</strong>.</li>
+  <li>Câu Lơ mơ / Quên: mở link "Học lại", đọc phần tóm tắt của bài đó. Vài ngày sau bấm <em>"Chỉ ôn câu Lơ mơ / Quên / chưa chấm"</em> và làm lại.</li>
+</ol>
+<p>Kết quả tự chấm được lưu trong trình duyệt của bạn (chỉ trên máy này).</p>
+
+<div class="remember"><strong>Khung một câu trả lời tốt</strong> (gợi ý của teacher): <em>Định nghĩa một câu</em> → <em>vì sao nó tồn tại</em> (vấn đề nó giải quyết) → <em>ví dụ thật bạn đã chạy</em> (trong <code>shop/</code> hoặc lab) → <em>bẫy hoặc giới hạn</em>. Phần "ví dụ thật" và "bẫy" là thứ phân biệt người đã làm với người chỉ đọc.</div>
+
+<h2>2 · Bộ thẻ</h2>
+<div class="cards" data-cards="pv-spring-web"></div>
+<script type="application/json" id="pv-spring-web">[
+ {"q":"Dependency Injection là gì? Vì sao không để class tự <code>new</code> thứ nó cần?",
+  "a":"<p>Dependency là thứ một class cần để làm việc. <strong>DI</strong>: class khai báo dependency qua <strong>constructor</strong> (kiểu là interface), bên ngoài tạo rồi truyền vào. Tự <code>new</code> thì khó đổi cài đặt, khó test (không thay được bằng bản giả), và phải tự lo cả chuỗi object phía sau.</p><p>Ví dụ: service nhận phụ thuộc qua constructor nên unit test (bài 26) tự <code>new</code> được, không cần Spring.</p>",
+  "src":"0001-vi-sao-can-dependency-injection.html","label":"bài 1"},
+ {"q":"IoC container và bean là gì? Lỗi <code>required a bean of type … that could not be found</code> thường do đâu?",
+  "a":"<p><strong>Container</strong> (<code>ApplicationContext</code>) quét các class có <code>@Component</code>, tạo object, tiêm dependency, giữ lại. Object đó là <strong>bean</strong>. Container quyết định thay code của bạn: <em>Inversion of Control</em>; DI là cách thực hiện IoC.</p><p>Lỗi trên: thiếu <code>@Component</code> (hoặc <code>@Service</code>…), hoặc class nằm ngoài package được quét (package của class <code>@SpringBootApplication</code> và các package con).</p>",
+  "src":"0002-container-va-component.html","label":"bài 2"},
+ {"q":"Có hai bean cùng kiểu mà chỗ nhận cần một. Chuyện gì xảy ra, sửa bằng mấy cách?",
+  "a":"<p>Spring không đoán: lỗi <code>required a single bean, but 2 were found</code> (hoặc <code>NoUniqueBeanDefinitionException</code>).</p><ul><li><code>@Primary</code>: mặc định chung.</li><li><code>@Qualifier(\"tên\")</code>: chỉ định cụ thể, <strong>thắng</strong> <code>@Primary</code>. Tên bean mặc định là tên class, chữ đầu viết thường.</li><li><code>List&lt;Kiểu&gt;</code>: nhận tất cả.</li><li><code>@ConditionalOnProperty</code>: chọn bằng cấu hình, không sửa code (bài 38).</li></ul>",
+  "src":"0003-nhieu-ung-vien-primary-qualifier.html","label":"bài 3, 38"},
+ {"q":"<code>@Component</code> khác <code>@Bean</code> thế nào? Còn <code>@Service</code>, <code>@Repository</code>?",
+  "a":"<p><code>@Component</code> gắn lên <strong>class của bạn</strong>, Spring quét và tự tạo. <code>@Bean</code> là <strong>method</strong> trong class <code>@Configuration</code>, trả về object: dùng khi bạn cần tự quyết cách tạo, hoặc class không phải của bạn (thư viện). Spring gọi method đó một lần; tên bean = tên method.</p><p><code>@Service</code>, <code>@Repository</code>, <code>@Controller</code> đều là <code>@Component</code>, chỉ khác tên để chỉ tầng.</p>",
+  "src":"0004-configuration-va-bean.html","label":"bài 4"},
+ {"q":"Scope mặc định của bean là gì? Vì sao bean singleton nên stateless?",
+  "a":"<p><strong>singleton</strong>: một object, tạo lúc khởi động, mọi nơi dùng chung. <strong>prototype</strong>: mỗi lần xin là một object mới.</p><p>Singleton được mọi request (nhiều luồng) dùng chung. Field thay đổi theo người dùng → lộ dữ liệu giữa người dùng + race condition. Trạng thái dùng chung thật sự (bộ đếm id, map trong RAM) thì dùng <code>ConcurrentHashMap</code>, <code>AtomicLong</code> (bài 10).</p>",
+  "src":"0005-singleton-va-prototype.html","label":"bài 5"},
+ {"q":"Kể vòng đời một bean singleton. <code>@PostConstruct</code> ném lỗi thì sao?",
+  "a":"<p>Constructor → tiêm dependency → <code>@PostConstruct</code> (lúc khởi động) → dùng → <code>@PreDestroy</code> (lúc tắt app). Bean prototype có <code>@PostConstruct</code> nhưng <strong>không</strong> có <code>@PreDestroy</code>.</p><p><code>@PostConstruct</code> ném lỗi → app không khởi động được; đọc dòng <code>Caused by:</code> cuối cùng. Ví dụ đã dùng: nạp 3 sản phẩm mẫu khi bảng trống (Mốc 2).</p>",
+  "src":"0006-vong-doi-bean.html","label":"bài 6"},
+ {"q":"Cấu hình đến từ đâu và cái nào thắng? <code>@Value</code> khác <code>@ConfigurationProperties</code> khi thiếu key?",
+  "a":"<p><code>application.properties</code> &lt; biến môi trường (<code>SHOP_NAME</code>, relaxed binding) &lt; tham số dòng lệnh (<code>--shop.name=…</code>). Profile: <code>application-dev.properties</code>, bật bằng <code>spring.profiles.active</code>.</p><p>Thiếu key: <code>@Value(\"${key}\")</code> → app dừng (<code>Could not resolve placeholder</code>), trừ khi có <code>${key:mặc_định}</code>. <code>@ConfigurationProperties</code> → field <code>null</code>, app vẫn chạy.</p><p>Ví dụ thật: máy chấm Mốc 6–7 đặt <code>SHOP_JWT_SECRET</code>, <code>SPRING_DATASOURCE_URL</code> và chúng ghi đè file properties.</p>",
+  "src":"0007-application-properties-va-value.html","label":"bài 7, 8, 45"},
+ {"q":"Auto-configuration hoạt động thế nào? \"Back off\" là gì, xem quyết định của Boot ở đâu?",
+  "a":"<p>Boot có danh sách ứng viên trong file <code>AutoConfiguration.imports</code> (156 dòng ở 3.5.16). Mỗi ứng viên có điều kiện <code>@ConditionalOnClass</code> (có jar chưa), <code>@ConditionalOnMissingBean</code> (bạn đã tự khai báo chưa), <code>@ConditionalOnProperty</code>… Đạt thì tạo bean.</p><p><strong>Back off</strong>: bạn tự khai báo bean cùng loại → Boot không tạo của nó (ví dụ <code>ObjectMapper</code>; <code>SecurityFilterChain</code>, <code>UserDetailsService</code> ở bài 42). Xem bằng <code>--debug</code>: <em>Conditions Evaluation Report</em>, Positive/Negative matches kèm lý do.</p>",
+  "src":"0037-auto-configuration.html","label":"bài 37"},
+ {"q":"Chọn status code: tạo mới, xóa thành công, không tìm thấy, JSON sai, thiếu <code>Content-Type</code>, sai method. PUT khác POST ở đâu?",
+  "a":"<p>201 Created · 204 No Content · 404 · 400 · 415 · 405. 2xx thành công, 4xx client sai, 5xx server lỗi.</p><p>PUT <strong>thay toàn bộ</strong> tài nguyên ở <code>/products/{id}</code> và <strong>idempotent</strong> (gửi lại an toàn); POST tạo mới, gửi lại là tạo thêm. GET, PUT, DELETE idempotent; POST không.</p>",
+  "src":"0012-put-delete-response-entity.html","label":"bài 10, 12"},
+ {"q":"Chia tầng Controller / Service / Repository: mỗi tầng làm gì? Luật nghiệp vụ đặt ở đâu, vì sao?",
+  "a":"<p>Controller: HTTP (đọc request, chọn status). Service: luật. Repository: cất/lấy dữ liệu. Tầng trên chỉ gọi tầng ngay dưới; service không biết HTTP.</p><p>Luật ở service vì mọi cửa vào (HTTP, job, test…) đều đi qua đó, và service unit test được không cần web. Ví dụ: trừ kho + lưu đơn trong <code>OrderService.place</code> có <code>@Transactional</code>.</p>",
+  "src":"0013-chia-tang-controller-service-repository.html","label":"bài 13"},
+ {"q":"Validation trong Spring hoạt động thế nào? Khác gì luật nghiệp vụ?",
+  "a":"<p>Thêm <code>spring-boot-starter-validation</code>, gắn ràng buộc lên DTO (<code>@NotBlank</code>, <code>@Positive</code>, <code>@Min</code>/<code>@Max</code>…) và <strong><code>@Valid</code> trước <code>@RequestBody</code></strong>. Thiếu <code>@Valid</code> thì annotation không làm gì. Sai → <code>MethodArgumentNotValidException</code> → 400, method không chạy. Danh sách: <code>List&lt;@Valid Item&gt;</code> → tên field <code>items[0].quantity</code>.</p><p>Validation = đúng <em>dạng</em> (nhìn từng field). Luật cần database/trạng thái (đủ hàng không?) ở service → 409.</p>",
+  "src":"0020-validation-voi-valid.html","label":"bài 20, 22"},
+ {"q":"Xử lý lỗi tập trung bằng gì? Vì sao không nên có handler cho <code>Exception</code> chung?",
+  "a":"<p><code>@RestControllerAdvice</code> + mỗi <code>@ExceptionHandler(X.class)</code> + <code>@ResponseStatus</code>: lỗi loại X → status nào, body gì. Controller không cần try/catch; mọi lỗi cùng hình dạng (<code>{\"error\":…}</code>, <code>{\"error\":…,\"fields\":{…}}</code>).</p><p>Handler khớp cả class con: bắt <code>Exception</code>/<code>RuntimeException</code> dễ bắt nhầm lỗi khác, biến lỗi server thành trả lời sai. Dùng exception riêng của cửa hàng (<code>NotFoundException</code>, <code>ConflictException</code>).</p>",
+  "src":"0021-rest-controller-advice.html","label":"bài 21"},
+ {"q":"Vì sao <code>@Transactional</code>, <code>@Async</code>, <code>@Cacheable</code> đôi khi \"không chạy\" mà không báo lỗi?",
+  "a":"<p>Cả ba hoạt động bằng <strong>proxy</strong>: Spring bọc bean bằng class con (<code>…$$SpringCGLIB$$0</code>); chỉ lời gọi <em>đi qua proxy</em> mới được xử lý.</p><ul><li><strong>Self-invocation</strong>: <code>this.x()</code> trong cùng class đi thẳng vào object gốc → mất tác dụng. Đã thấy thật: kho bị trừ dở dang (bài 31), \"báo kho\" chạy trên <code>main</code> 3004 ms (bài 39), tra DB hai lần (bài 40).</li><li>Thiếu <code>@EnableAsync</code> / <code>@EnableCaching</code> → annotation bị lờ đi.</li></ul><p>Sửa: tách method sang bean khác.</p>",
+  "src":"0031-bay-self-invocation.html","label":"bài 31, 39, 40"},
+ {"q":"Có những loại test nào trong Spring Boot? Chọn cái nào khi nào?",
+  "a":"<ul><li><strong>Unit test</strong>: tự <code>new</code> class, không Spring: luật trong service.</li><li><strong><code>@WebMvcTest</code></strong>: chỉ tầng web, service giả bằng <code>@MockitoBean</code>: status, JSON, validation, security (nhớ <code>@Import(SecurityConfig.class)</code>, bài 44).</li><li><strong><code>@DataJpaTest</code></strong>: entity + repository, rollback mỗi test: câu truy vấn (bài 48).</li><li><strong><code>@SpringBootTest</code></strong>: cả app: luồng xuyên tầng như rollback khi thiếu hàng. Không chạy <code>main</code>; context dùng lại giữa các test.</li></ul><p>Bẫy: test \"xanh nhầm\" (403 vì CSRF chứ không vì quyền) → phá thử code để chắc test đỏ (bài 44).</p>",
+  "src":"0027-test-controller-voi-webmvctest.html","label":"bài 26–28, 44, 48"}
+]</script>
+
+<h2>3 · Đi xa hơn</h2>
+<p>Thẻ chỉ kiểm tra bạn nhớ. Phỏng vấn thật còn hỏi tiếp "trong dự án của bạn thì sao?". Câu trả lời mạnh nhất luôn dựa trên thứ bạn đã tự làm: các mốc <code>shop/</code> (bài 14, 19, 23, 29, 36, 45, 50) là kho ví dụ đó. Muốn luyện với người thật: dán câu trả lời của bạn vào chat để teacher hỏi vặn, hoặc đăng câu hỏi lên các cộng đồng trong <code>RESOURCES.md</code> (Stack Overflow, r/SpringBoot).</p>
+
+<hr>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/introduction.html">Spring Framework Reference: The IoC Container</a>. Đọc phần giới thiệu và mục về dependency injection: phần lớn câu hỏi phỏng vấn về Spring core xoay quanh nó.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC/DI</a> · <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/testing.html">Cheat sheet Test</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Muốn được hỏi vặn như phỏng vấn thật? Nhắn teacher (Claude): "phỏng vấn thử tôi câu 13", rồi trả lời; teacher sẽ hỏi tiếp và chỉ chỗ thiếu.</p>
+
+<div class="footer-nav"><a href="0050-moc-7-postgresql.html">← Mốc 7: Shop trên PostgreSQL</a><a href="0052-on-phong-van-du-lieu-bao-mat.html">Bài 52: Ôn phỏng vấn 2 →</a></div>
+
+<script src="../assets/flashcards.js"></script>
+</body>
+</html>

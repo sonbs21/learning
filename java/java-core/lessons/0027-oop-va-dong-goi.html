@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OOP và Đóng gói (encapsulation)</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>OOP là gì, và Đóng gói (encapsulation)</h1>
+<p class="subtitle">Bài 27 · Phần 9: OOP tổng hợp · Bức tranh 4 trụ cột OOP, rồi đi sâu vào trụ cột chưa có bài riêng: đóng gói</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0007-overriding-overloading.html">Bài 7</a> (đa hình), <a href="0018-final.html">Bài 18</a> (final), <a href="0020-interface-abstract-access.html">Bài 20</a> (access modifier)</span><span>Thư mục thực hành: <code>lab/l0027</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>OOP là gì</strong> và 4 trụ cột của nó bằng lời của mình, biết mỗi trụ cột được học ở bài nào.</li>
+  <li>Giải thích được <strong>đóng gói</strong> là gì, và vì sao "field <code>private</code> + getter/setter cho mọi field" <em>chưa phải</em> là đóng gói.</li>
+  <li>Tự viết một class giữ được luật của nó (ví dụ: số dư không bao giờ âm), không ai bên ngoài phá được.</li>
+</ul>
+
+<h2>1 · Ôn bài 7 và bài 18 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) <code>DongVat a = new Cho(); a.keu();</code> chạy bản <code>keu()</code> của class nào? Ai quyết định, compiler hay JVM?</p>
+<p>(b) Field <code>private final List&lt;String&gt; mon</code>. Code bên ngoài có thêm phần tử vào list này được không, nếu class có method trả về <code>mon</code>?</p>
+<details><summary>Kiểm tra</summary>(a) Bản của <code>Cho</code>. JVM quyết định lúc chạy, theo object thật (<code>invokevirtual</code>). Đây chính là <strong>đa hình</strong>, một trụ cột OOP. (b) Được. <code>final</code> chỉ khoá biến, không khoá object list. Ý này quay lại ở mục 4.2.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · OOP là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Lập trình hướng đối tượng</strong> (Object-Oriented Programming): cách tổ chức chương trình thành các <strong>object</strong>. Mỗi object gói chung <em>dữ liệu</em> (field, còn gọi là trạng thái) và <em>các việc làm được với dữ liệu đó</em> (method, còn gọi là hành vi). Các object làm việc với nhau bằng cách gọi method của nhau.</dd>
+  <dt>Sinh ra vì</dt><dd>Trong cách viết kiểu thủ tục (procedural), dữ liệu nằm một nơi, hàm xử lý nằm rải rác khắp nơi, hàm nào cũng sửa được dữ liệu. Chương trình lớn lên thì không ai biết dữ liệu bị sửa ở đâu, sửa một chỗ thì vỡ chỗ khác.</dd>
+  <dt>Dùng khi</dt><dd>Chương trình có nhiều "thứ" với luật riêng (đơn hàng, thẻ thành viên, kho hàng), sẽ sống lâu và nhiều người cùng sửa. Đây là trường hợp của hầu hết backend Java.</dd>
+  <dt>Không dùng khi</dt><dd>Không phải mọi thứ đều cần là object có hành vi: một script ngắn, dữ liệu chỉ để chở qua lại (dùng <code>record</code>, bài 26), hay phép biến đổi dữ liệu (dùng Stream/lambda, bài 23). Java hiện đại trộn cả hai phong cách.</dd>
+</dl>
+<p>Định nghĩa của Oracle: object có <em>state</em> (trạng thái) và <em>behavior</em> (hành vi); giấu trạng thái bên trong và bắt mọi tương tác đi qua method của object gọi là <em>data encapsulation</em>.<a class="cite" href="https://docs.oracle.com/javase/tutorial/java/concepts/object.html">[Oracle: What Is an Object?]</a></p>
+
+<h3>2.1 · Bốn trụ cột, và bạn đã học chúng ở đâu</h3>
+<p>Người ta hay tóm OOP thành 4 ý. Ba ý bạn đã gặp ở các bài trước, chỉ là chưa được gọi tên:</p>
+<table>
+<tr><th>Trụ cột</th><th>Là gì (một câu)</th><th>Từ khoá Java</th><th>Học ở</th></tr>
+<tr><td><strong>Đóng gói</strong> (encapsulation)</td><td>Giấu dữ liệu bên trong, chỉ cho thay đổi qua method có kiểm tra.</td><td><code>private</code>, method</td><td><strong>Bài này</strong></td></tr>
+<tr><td><strong>Kế thừa</strong> (inheritance)</td><td>Class con nhận lại field và method của class cha, rồi thêm hoặc sửa.</td><td><code>extends</code>, <code>super</code></td><td><a href="0006-this-super.html">Bài 6</a> (một phần), <a href="0028-ke-thua-vs-composition.html">Bài 28</a></td></tr>
+<tr><td><strong>Đa hình</strong> (polymorphism)</td><td>Cùng một lời gọi, object khác nhau làm việc khác nhau.</td><td>override, <code>@Override</code></td><td><a href="0007-overriding-overloading.html">Bài 7</a></td></tr>
+<tr><td><strong>Trừu tượng</strong> (abstraction)</td><td>Chỉ cho người dùng thấy "làm được gì", giấu "làm thế nào".</td><td><code>interface</code>, <code>abstract</code></td><td><a href="0020-interface-abstract-access.html">Bài 20</a></td></tr>
+</table>
+<p>Đóng gói đứng đầu vì nó là nền: nếu dữ liệu ai cũng sửa được, thì kế thừa, đa hình, trừu tượng đều xây trên cát.</p>
+
+<div class="remember">OOP = gói dữ liệu + hành vi vào object. 4 trụ cột: đóng gói (bài 27), kế thừa (bài 6, <a href="0028-ke-thua-vs-composition.html">28</a>), đa hình (bài 7), trừu tượng (bài 20).</div>
+
+<!-- ============================================================ -->
+<h2>3 · Đóng gói</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Object <strong>tự giữ dữ liệu của mình</strong>: field để <code>private</code>, bên ngoài chỉ được thay đổi qua method do chính object cung cấp. Các method đó kiểm tra luật trước khi đổi dữ liệu, nên object <em>không bao giờ rơi vào trạng thái sai</em>.</dd>
+  <dt>Sinh ra vì</dt><dd>Khi field để mở, luật ("điểm không âm", "giỏ tối đa 3 món") phải được nhớ và kiểm tra ở <em>mọi chỗ</em> sửa field. Chỉ cần một chỗ quên là dữ liệu sai, và rất khó tìm ra chỗ đó.</dd>
+  <dt>Dùng khi</dt><dd>Object có <strong>luật</strong> phải luôn đúng (gọi là <em>bất biến</em>, invariant: điều kiện luôn đúng trong suốt đời object), hoặc có quy tắc tính toán chỉ nên nằm một chỗ. Gần như mọi class nghiệp vụ.</dd>
+  <dt>Không dùng khi</dt><dd>Dữ liệu không có luật gì và không đổi sau khi tạo: dùng <code>record</code> (bài 26), nó đã đóng gói sẵn (field <code>private final</code>). Không cần tự viết method cho những thứ như vậy.</dd>
+</dl>
+<p>Ví dụ xuyên suốt: <strong>thẻ thành viên</strong> của quán cà phê. Luật: 10.000đ được 1 điểm; điểm <strong>không bao giờ âm</strong>.</p>
+
+<h3>3.1 · Bệnh 1: field public</h3>
+<p><code>truoc/TheCu.java</code>. Field <code>diem</code> để <code>public</code>. Ba chỗ khác nhau trong project, do ba người viết, cùng sửa nó:</p>
+<pre><code>t.diem = 10;
+t.diem += 250_000 / 10_000;   // quầy thu ngân: tích điểm
+t.diem -= 50;                 // màn hình đổi quà: quên kiểm tra đủ điểm
+t.diem += 120_000 / 1_000;    // app khuyến mãi: chép nhầm quy đổi</code></pre>
+<pre><code>cd lab/l0027/truoc
+javac TheCu.java
+java TheCu</code></pre>
+<div class="expect"><pre><code>sau thu ngân:   35
+sau đổi quà:    <span class="hl">-15</span>
+sau khuyến mãi: <span class="hl">105</span></code></pre></div>
+<p>Hai lỗi, không lỗi nào bị chặn:</p>
+<ul>
+  <li>Đổi quà 50 điểm khi chỉ có 35: điểm thành <strong>-15</strong>. Luật "không âm" bị phá.</li>
+  <li>App khuyến mãi tự viết lại quy đổi và viết sai (1.000đ thay vì 10.000đ): cộng 120 điểm thay vì 12. Quy tắc nằm ở 2 chỗ, và 2 chỗ không khớp nhau.</li>
+</ul>
+<p>Con số cuối (105) trông bình thường, nên lỗi lọt qua. Muốn tìm ai làm sai, bạn phải tìm mọi chỗ có <code>.diem</code> trong cả project.</p>
+
+<h3>3.2 · Bệnh 2: private + getter/setter cho mọi field</h3>
+<p>Phản xạ hay gặp: "đóng gói là để field <code>private</code> rồi sinh getter/setter" (IDE hoặc Lombok làm trong một giây). <code>truoc/TheGetterSetter.java</code>:</p>
+<pre><code>private int diem;
+public int getDiem() { return diem; }
+public void setDiem(int diem) { this.diem = diem; }
+
+t.setDiem(10);
+t.setDiem(t.getDiem() - 50);   // vẫn quên kiểm tra đủ điểm</code></pre>
+<pre><code>javac TheGetterSetter.java
+java TheGetterSetter</code></pre>
+<div class="expect"><pre><code>còn <span class="hl">-40</span> điểm</code></pre></div>
+<p>Vẫn âm. <code>setDiem</code> cho gán <em>bất kỳ</em> số nào, nên nó chỉ là field public đổi tên. Luật vẫn nằm ở người gọi, và người gọi vẫn quên được. <strong>Getter/setter tự sinh cho mọi field không phải là đóng gói.</strong><a class="cite" href="https://martinfowler.com/bliki/AnemicDomainModel.html">[Fowler: Anemic Domain Model]</a></p>
+
+<h3>3.3 · Thuốc: method nghiệp vụ thay cho setter</h3>
+<p>Thay vì hỏi "cho tôi đặt điểm thành X", bên ngoài phải nói <em>việc muốn làm</em>: "tích điểm cho hoá đơn này", "đổi quà tốn chừng này điểm". Object tự kiểm tra rồi tự sửa dữ liệu của mình. <code>DongGoi.java</code>:</p>
+<pre><code>static class TheThanhVien {
+    private static final int DONG_MOI_DIEM = 10_000;   // quy tắc nằm ở MỘT chỗ
+    private final String chuThe;
+    private int diem;                                  // luật: không bao giờ âm
+
+    void tichDiem(int soTien) {
+        if (soTien &lt;= 0) throw new IllegalArgumentException("số tiền phải &gt; 0: " + soTien);
+        diem += soTien / DONG_MOI_DIEM;
+    }
+    void doiQua(int diemCan) {
+        if (diemCan &gt; diem)
+            throw new IllegalStateException("không đủ điểm: có " + diem + ", cần " + diemCan);
+        diem -= diemCan;
+    }
+    int diem() { return diem; }   // chỉ cho đọc, không có setDiem
+}</code></pre>
+<pre><code>cd ..
+javac DongGoi.java
+java DongGoi</code></pre>
+<div class="expect"><pre><code>sau khi tích: 25
+sau khi đổi 10: 15
+Ném: <span class="hl">không đủ điểm: có 15, cần 50</span>
+cuối cùng: 15</code></pre></div>
+<p>So với hai "bệnh":</p>
+<table>
+<tr><th>Vấn đề</th><th>Field public / setter</th><th>Method nghiệp vụ</th></tr>
+<tr><td>Đổi quà khi không đủ điểm</td><td>Điểm âm, không ai biết</td><td>Ném lỗi ngay tại chỗ gọi sai, điểm giữ nguyên 15</td></tr>
+<tr><td>Quy tắc 10.000đ = 1 điểm</td><td>Mỗi nơi tự viết, có thể viết sai</td><td>Nằm đúng một chỗ: <code>DONG_MOI_DIEM</code></td></tr>
+<tr><td>Đổi quy tắc thành 20.000đ = 1 điểm</td><td>Sửa mọi nơi, sót là sai</td><td>Sửa một dòng</td></tr>
+<tr><td>Ai làm điểm sai?</td><td>Tìm mọi chỗ có <code>.diem</code></td><td>Chỉ có 2 method sửa được <code>diem</code></td></tr>
+</table>
+<p>Lỗi bị chặn <strong>đúng chỗ gọi sai</strong> (stack trace chỉ thẳng vào dòng đó, bài 21), thay vì để dữ liệu sai đi tiếp vào database rồi vài ngày sau mới lộ. Nguyên tắc này có tên là <em>Tell, Don't Ask</em>: bảo object làm việc, đừng lấy dữ liệu của nó ra rồi tự làm hộ.<a class="cite" href="https://martinfowler.com/bliki/TellDontAsk.html">[Fowler: Tell Don't Ask]</a></p>
+
+<div class="remember">Đóng gói = field <code>private</code> + chỉ cho đổi qua <strong>method nghiệp vụ có kiểm tra luật</strong> (<code>tichDiem</code>, <code>doiQua</code>). Setter "gán gì cũng được" thì không phải đóng gói. Getter chỉ đọc thì không sao.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Thêm một lợi ích, và một cái bẫy</h2>
+
+<h3>4.1 · Đổi bên trong, bên ngoài không phải sửa</h3>
+<p>Giả sử sau này quán muốn lưu <em>lịch sử</em> từng lần tích/đổi, và tính điểm bằng tổng lịch sử. Vì bên ngoài chỉ biết <code>tichDiem</code>, <code>doiQua</code>, <code>diem()</code>, bạn thay ruột thoải mái:</p>
+<pre><code>private final List&lt;Integer&gt; lichSu = new ArrayList&lt;&gt;();   // thay cho int diem
+
+int diem() { return lichSu.stream().mapToInt(Integer::intValue).sum(); }</code></pre>
+<p>Mọi chỗ gọi <code>t.diem()</code> trong project không phải sửa một ký tự. Nếu trước đó field <code>diem</code> để public và có 40 chỗ đọc/ghi <code>t.diem</code>, bạn sẽ phải sửa cả 40 chỗ. Đây là lý do <em>Effective Java</em> khuyên: class public đừng để field public, hãy dùng method.<a class="cite" href="https://www.oreilly.com/library/view/effective-java-3rd/9780134686097/">[Effective Java, Item 16]</a></p>
+
+<h3>4.2 · Bẫy: field private nhưng lộ tham chiếu</h3>
+<p>Câu (b) phần Ôn. <code>LoThamChieu.java</code>: giỏ hàng có luật "tối đa 3 món", kiểm tra trong <code>them()</code>. Nhưng có một getter trả về <em>chính</em> list bên trong:</p>
+<pre><code>private final List&lt;String&gt; mon = new ArrayList&lt;&gt;();
+
+List&lt;String&gt; monLo()  { return mon; }               // lộ tham chiếu
+List&lt;String&gt; monKin() { return List.copyOf(mon); }  // trả bản sao không sửa được</code></pre>
+<pre><code>javac LoThamChieu.java
+java LoThamChieu</code></pre>
+<div class="expect"><pre><code>monLo:  [cà phê, trà, bánh, <span class="hl">nước cam</span>]
+monKin().add → java.lang.UnsupportedOperationException</code></pre></div>
+<p>Người gọi lấy được tham chiếu tới list thật (bài 2: getter trả về <em>bản sao của tham chiếu</em>, vẫn trỏ cùng một object), rồi <code>add</code> thẳng vào, đi vòng qua <code>them()</code>. 4 món, luật bị phá. Field <code>private</code> chỉ giấu <em>biến</em>, không giấu <em>object</em> mà biến trỏ tới.</p>
+<p>Cách chữa: trả về bản không sửa được. <code>List.copyOf(mon)</code> tạo một bản chép mới (thay đổi sau này của giỏ không hiện trong bản chép); <code>Collections.unmodifiableList(mon)</code> là "cửa sổ chỉ đọc" nhìn vào list thật (thấy thay đổi, nhưng không sửa được qua nó). Cả hai đều ném <code>UnsupportedOperationException</code> khi bị sửa. Đây là <em>defensive copy</em> (bản sao phòng thủ), giống cách làm với record ở bài 26.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/List.html#copyOf(java.util.Collection)">[Javadoc List.copyOf]</a></p>
+
+<div class="remember">Getter trả về object sửa được (List, Map, mảng) = mở cửa sau. Trả về <code>List.copyOf(...)</code> hoặc <code>Collections.unmodifiableList(...)</code>.</div>
+
+<h3>4.3 · Liên hệ Spring và JPA</h3>
+<p>Entity JPA hay được viết bằng Lombok <code>@Data</code> (sinh setter cho mọi field), rồi service gọi <code>don.setTrangThai(...)</code>, <code>don.setTongTien(...)</code> ở khắp nơi. Đó đúng là "bệnh 2". JPA <em>không bắt buộc</em> phải có setter: khi đặt annotation mapping lên field (field access), provider đọc/ghi thẳng vào field.<a class="cite" href="https://jakarta.ee/specifications/persistence/3.1/jakarta-persistence-spec-3.1">[Jakarta Persistence §2.3]</a> Nên bạn có thể viết entity có method nghiệp vụ như <code>don.thanhToan()</code>, <code>don.huy()</code> để giữ luật trong entity. Đây là gợi ý thiết kế, không phải luật bắt buộc: nhiều team vẫn chọn entity đơn giản và để logic trong service.</p>
+
+<!-- ============================================================ -->
+<h2>5 · Gặp tình huống nào, làm gì?</h2>
+<table>
+<tr><th>Tình huống</th><th>Làm gì</th></tr>
+<tr><td>Field có luật (không âm, tối đa N, đúng định dạng)</td><td><code>private</code>, sửa qua method nghiệp vụ có kiểm tra. Không có setter.</td></tr>
+<tr><td>Field chỉ cần cho bên ngoài đọc</td><td>Getter chỉ đọc. Nếu là collection: trả bản không sửa được.</td></tr>
+<tr><td>Field không bao giờ đổi sau khi tạo</td><td><code>private final</code>, kiểm tra trong constructor (như <code>chuThe</code>).</td></tr>
+<tr><td>Cả object chỉ là dữ liệu chở qua lại, không có luật</td><td><code>record</code> (bài 26).</td></tr>
+<tr><td>Quy tắc tính toán (quy đổi điểm, thuế, phí ship) dùng ở nhiều nơi</td><td>Đưa vào object sở hữu dữ liệu đó, đặt thành hằng/method ở một chỗ.</td></tr>
+</table>
+
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q27"></div>
+<script type="application/json" id="q27">[
+ {"q":"Câu nào mô tả đúng nhất <strong>đóng gói</strong>?",
+  "options":["Mọi field đều có getter và setter","Đổi dữ liệu qua method có kiểm tra","Class con nhận lại method của cha","Một lời gọi chạy nhiều bản khác nhau"],
+  "answer":1,
+  "why":"Đóng gói = giấu field, chỉ cho đổi qua method do object cung cấp, method đó giữ luật. Câu 3 là kế thừa, câu 4 là đa hình. Câu 1 là \"bệnh 2\"."},
+ {"q":"Class có <code>private int diem</code> và <code>public void setDiem(int d) { diem = d; }</code>. Luật \"điểm không âm\" đã được giữ chưa?",
+  "options":["Rồi, vì field đã để private","Rồi, vì phải gọi qua method","Chưa, vì thiếu từ khoá final","Chưa, setter nhận mọi giá trị"],
+  "answer":3,
+  "why":"<code>setDiem(-40)</code> vẫn chạy. Private + setter không kiểm tra = field public đổi tên."},
+ {"q":"Class giữ <code>private final List&lt;String&gt; mon</code> và có <code>List&lt;String&gt; mon() { return mon; }</code>. Bên ngoài gọi <code>x.mon().add(\"trà\")</code>. Kết quả?",
+  "options":["List bên trong bị thêm, không lỗi","Lỗi biên dịch vì field là private","Ném lỗi vì field được khai final","Chỉ bản sao bị thêm, gốc giữ nguyên"],
+  "answer":0,
+  "why":"Getter trả về tham chiếu tới chính list bên trong. <code>private</code> và <code>final</code> đều chỉ khoá biến, không khoá object. Chữa: <code>List.copyOf(mon)</code>."},
+ {"q":"Lợi ích nào <strong>không</strong> đến từ đóng gói?",
+  "options":["Lỗi bị chặn đúng chỗ gọi sai","Quy tắc tính chỉ nằm một nơi","Code tự động chạy nhanh hơn","Đổi ruột class không sửa nơi gọi"],
+  "answer":2,
+  "why":"Đóng gói là để giữ dữ liệu đúng và dễ sửa code, không phải để tăng hiệu năng. (JIT thường inline getter nhỏ nên cũng không chậm đi, bài 8.)"},
+ {"q":"(Ôn bài 19) Field <code>private int diem</code>. Code ngoài dùng <code>getDeclaredField(\"diem\")</code> + <code>setAccessible(true)</code> + <code>setInt(t, -999)</code>. Kết quả?",
+  "options":["Lỗi biên dịch vì diem là private","Gán thành công, điểm thành -999","Ném IllegalAccessError lúc chạy","JVM tự bỏ qua lệnh gán"],
+  "answer":1,
+  "why":"Trong cùng module, reflection mở được private (xem Đào sâu, <code>PhaDongGoi.java</code>). Đóng gói chống <em>viết nhầm</em>, không phải cơ chế bảo mật."},
+ {"q":"Object chỉ chở dữ liệu từ API về (tên, giá), không có luật, không đổi sau khi tạo. Nên viết thế nào?",
+  "options":["Class có setter cho mọi field","Class có các field để public","Record với các component","Abstract class có getter"],
+  "answer":2,
+  "why":"Không có luật thì không cần method nghiệp vụ. Record có sẵn field <code>private final</code> + accessor (bài 26)."}
+]</script>
+
+<h2>7 · Thử thách: ví trả trước</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có class <code>ViTien</code> (ví trả trước của khách) đang viết sai. <code>main</code> tự kiểm tra 6 điều và in <code>ĐẠT</code>/<code>CHƯA ĐẠT</code>. Chạy thử trước:</p>
+<pre><code>javac Challenge.java
+java Challenge</code></pre>
+<div class="expect"><pre><code>CHƯA ĐẠT  soDu là private
+CHƯA ĐẠT  nạp số âm bị chặn
+CHƯA ĐẠT  trả quá số dư bị chặn
+CHƯA ĐẠT  sau 2 lần bị chặn, số dư vẫn 100000
+CHƯA ĐẠT  không sửa được lịch sử từ bên ngoài
+CHƯA ĐẠT  lịch sử đúng [+100000]</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa bên trong <code>ViTien</code></strong> (4 chỗ có <code>TODO</code>), không sửa <code>main</code>, cho tới khi cả 6 dòng là <code>ĐẠT</code>. Gợi ý: dòng 4 và 6 sẽ tự đạt khi bạn chặn lỗi <em>trước</em> khi sửa dữ liệu. Sau đó viết 1–2 câu: vì sao thứ tự "kiểm tra rồi mới sửa" lại quan trọng?</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>private long soDu;
+
+void napTien(long soTien) {
+    if (soTien &lt;= 0) throw new IllegalArgumentException("số tiền phải &gt; 0: " + soTien);
+    soDu += soTien;
+    lichSu.add("+" + soTien);
+}
+
+void thanhToan(long soTien) {
+    if (soTien &lt;= 0) throw new IllegalArgumentException("số tiền phải &gt; 0: " + soTien);
+    if (soTien &gt; soDu) throw new IllegalStateException("không đủ tiền: có " + soDu + ", cần " + soTien);
+    soDu -= soTien;
+    lichSu.add("-" + soTien);
+}
+
+List&lt;String&gt; lichSu() { return List.copyOf(lichSu); }</code></pre>
+<p>Thứ tự: nếu sửa <code>soDu</code> rồi mới kiểm tra và ném lỗi, thì lỗi có được ném nhưng dữ liệu <em>đã sai rồi</em>, object rơi vào trạng thái nửa vời. Kiểm tra hết trước, chỉ sửa khi chắc chắn hợp lệ, thì lần gọi bị chặn không để lại dấu vết gì.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: private trong class file, và reflection phá được nó</summary>
+<pre><code>javap -p 'DongGoi$TheThanhVien'</code></pre>
+<div class="expect"><pre><code>class DongGoi$TheThanhVien {
+  private static final int DONG_MOI_DIEM;
+  private final java.lang.String chuThe;
+  private int diem;
+  DongGoi$TheThanhVien(java.lang.String);
+  void tichDiem(int);
+  void doiQua(int);
+  int diem();
+}</code></pre></div>
+<p><code>private</code> được ghi thành một cờ (<code>ACC_PRIVATE</code>) trên field trong class file. <code>javac</code> kiểm tra lúc biên dịch; JVM kiểm tra lại khi liên kết (linking), truy cập sai thì ném <code>IllegalAccessError</code>.<a class="cite" href="https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.4.4">[JVMS §5.4.4]</a> Nhưng reflection có cửa riêng (<code>PhaDongGoi.java</code>, bài 19):</p>
+<pre><code>Field f = The.class.getDeclaredField("diem");
+f.setAccessible(true);
+f.setInt(t, -999);</code></pre>
+<pre><code>javac PhaDongGoi.java
+java PhaDongGoi</code></pre>
+<div class="expect"><pre><code>diem = -999</code></pre></div>
+<p>Vì vậy đóng gói bảo vệ bạn khỏi <em>viết nhầm</em>, không chống được người cố tình. Từ Java 9, module system chặn <code>setAccessible</code> vào package <em>không mở</em> của module khác (đó là lý do bài 11 phải dùng <code>--add-opens</code> để soi bên trong <code>HashMap</code>). Spring, Hibernate, Jackson đều dùng chính cửa reflection này để gán vào field private.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <em>Effective Java</em> (3rd ed.), <strong>Item 15</strong> (giảm tối đa khả năng truy cập), <strong>Item 16</strong> (class public dùng method, không dùng field public), <strong>Item 50</strong> (defensive copy). Ngắn hơn: <a href="https://docs.oracle.com/javase/tutorial/java/concepts/object.html">Oracle: What Is an Object?</a> và hai bài một trang của Martin Fowler: <a href="https://martinfowler.com/bliki/TellDontAsk.html">Tell Don't Ask</a>, <a href="https://martinfowler.com/bliki/AnemicDomainModel.html">Anemic Domain Model</a>.</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0028-ke-thua-vs-composition.html">Bài 28: Kế thừa vs composition</a>: khi nào <code>extends</code>, khi nào "chứa một object khác", và vì sao <em>Effective Java</em> Item 18 khuyên ưu tiên composition (đây cũng là nền của Dependency Injection trong Spring).</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Có nên dùng Lombok <code>@Getter</code> không?", "Entity JPA có cần constructor không tham số không?", "Validation nên để trong entity hay dùng <code>@Valid</code>?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0026-java-hien-dai.html">← Bài 26: Java hiện đại</a><a href="0028-ke-thua-vs-composition.html">Bài 28: Kế thừa vs composition →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 8 · Profile và @ConfigurationProperties</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Mỗi môi trường một bộ cấu hình, gom cấu hình vào một object</h1>
+<p class="subtitle">Bài 8 · Profile (<code>application-dev.properties</code>) và <code>@ConfigurationProperties</code></p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0007-application-properties-va-value.html">bài 7</a></span><span>Thư mục thực hành: <code>lab/l0008</code></span></div>
+
+<div class="callout"><strong>Ôn bài 7:</strong> Key <code>shop.name</code> ứng với biến môi trường nào? Giữa file, biến môi trường và dòng lệnh, nguồn nào mạnh nhất?
+<details><summary>Xem lại</summary><p><code>SHOP_NAME</code>. Dòng lệnh mạnh nhất, rồi tới biến môi trường, file yếu nhất.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Tạo một <em>profile</em> và bật nó lúc chạy.</li>
+  <li>Gom cả nhóm key <code>shop.*</code> vào một <code>record</code> bằng <code>@ConfigurationProperties</code>.</li>
+  <li>Biết khác biệt quan trọng giữa <code>@Value</code> và <code>@ConfigurationProperties</code> khi thiếu key.</li>
+</ul>
+
+<h2>Phần A · Profile</h2>
+
+<h3>A1 · Vấn đề</h3>
+<p>Ở bài 7, muốn đổi cấu hình thì gõ biến môi trường hoặc tham số dòng lệnh. Với 1–2 key thì được. Nhưng môi trường dev có thể khác production ở <strong>hàng chục</strong> key: database, mức log, URL của dịch vụ thanh toán (bản thử nghiệm/bản thật)… Gõ tay từng key mỗi lần chạy thì không ai làm nổi.</p>
+<div class="analogy"><p>Máy giặt có nút chọn <strong>chế độ</strong>: "Đồ len", "Đồ jean", "Giặt nhanh". Mỗi chế độ là một <em>bộ</em> núm vặn đã chỉnh sẵn (nhiệt độ, số vòng, thời gian). Bấm một nút là đổi cả bộ.</p></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Profile</strong> là một cái tên (<code>dev</code>, <code>test</code>, <code>prod</code>…) gắn với một bộ cấu hình riêng. File <code>application-{tên}.properties</code> chỉ được đọc khi profile đó đang <em>bật</em>, và key trong đó <strong>ghi đè</strong> key cùng tên ở file chung.<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/profiles.html">[Spring Boot docs: Profiles]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để đổi cả một bộ cấu hình theo môi trường chỉ bằng một công tắc, thay vì truyền từng key.</dd>
+  <dt>Dùng khi</dt><dd>Các môi trường khác nhau ở nhiều key mà không chứa bí mật: mức log, URL dịch vụ bản thử nghiệm, bật/tắt dữ liệu mẫu cho dev.</dd>
+  <dt>Không dùng khi</dt><dd>Mật khẩu production: đừng ghi vào <code>application-prod.properties</code> rồi commit. Bí mật vẫn đi qua biến môi trường hoặc secret manager (bài 7).</dd>
+</dl>
+
+<h3>A2 · Xem cấu hình trong lab</h3>
+<p><code>lab/l0008/src/main/resources/</code> có <strong>hai</strong> file:</p>
+<pre><code># application.properties (file chung, luôn được đọc)
+shop.name=Son Shop
+shop.hotline=1900-1234
+
+# application-dev.properties (chỉ đọc khi profile "dev" bật)
+shop.name=Son Shop (DEV)</code></pre>
+<p>Để ý: file dev chỉ có <code>shop.name</code>, <strong>không có</strong> <code>shop.hotline</code>. <code>OrderService</code> dùng <code>@Value</code> để đọc cả hai key, giống bài 7:</p>
+<pre><code>public OrderService(@Value("${shop.name}") String shopName,
+                    @Value("${shop.hotline}") String hotline) { ... }</code></pre>
+
+<h3>A3 · Chạy không có profile, rồi bật profile <code>dev</code></h3>
+<pre><code>cd lab/l0008
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Son Shop! Hotline: 1900-1234</code></pre></div>
+<p>Profile được bật bằng chính một key cấu hình: <code>spring.profiles.active</code>. Vì là key cấu hình nên nó đặt được bằng mọi cách của bài 7. Dùng dòng lệnh:</p>
+<pre><code>mvn -o -q spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=dev</code></pre>
+<p><strong>Đoán trước:</strong> tên cửa hàng là gì? Hotline là gì, hay bị <code>null</code>, vì file dev không có hotline?</p>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại <span class="hl">Son Shop (DEV)</span>! Hotline: 1900-1234</code></pre></div>
+<ul>
+  <li><code>shop.name</code>: file dev <strong>ghi đè</strong> file chung.</li>
+  <li><code>shop.hotline</code>: file dev không có, nên vẫn lấy từ file chung. Profile chỉ ghi đè những key nó khai báo, phần còn lại giữ nguyên.</li>
+</ul>
+<p>Cách bật bằng biến môi trường, hay dùng trên server (<code>spring.profiles.active</code> → <code>SPRING_PROFILES_ACTIVE</code>):</p>
+<pre><code>SPRING_PROFILES_ACTIVE=dev mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Son Shop (DEV)! Hotline: 1900-1234</code></pre></div>
+
+<h2>Phần B · <code>@ConfigurationProperties</code></h2>
+
+<h3>B1 · Vấn đề</h3>
+<p>Nhìn lại constructor ở trên: mỗi key một <code>@Value("${shop....}")</code>. Cửa hàng thật có thêm email, địa chỉ, phí ship, giờ mở cửa… Constructor sẽ dài như một tờ sớ, tên key là chuỗi gõ tay lặp lại ở nhiều class, gõ sai một chữ là lỗi.</p>
+<div class="analogy"><p>Thay vì mỗi lần cần thông tin cửa hàng lại đi hỏi từng câu ("tên gì?", "hotline số mấy?"…), bạn cầm luôn <strong>tấm danh thiếp</strong> của cửa hàng, trên đó có đủ mọi thông tin.</p></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@ConfigurationProperties(prefix = "shop")</code> đặt trên một class (thường là <code>record</code>): Spring đọc <em>mọi</em> key bắt đầu bằng <code>shop.</code> và gán vào các field cùng tên. Object đó trở thành một bean, tiêm vào chỗ nào cũng được.<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties">[Spring Boot docs: Type-safe Configuration Properties]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để gom cả nhóm cấu hình vào <strong>một</strong> object có kiểu rõ ràng, thay vì rải chuỗi <code>"${...}"</code> khắp nơi.</dd>
+  <dt>Dùng khi</dt><dd>Có từ 2–3 key cùng tiền tố trở lên, hoặc nhiều class cùng dùng một nhóm cấu hình. Đây là cách Spring Boot khuyên dùng cho cấu hình của chính bạn.</dd>
+  <dt>Không dùng khi</dt><dd>Chỉ cần đúng một giá trị lẻ ở một chỗ: <code>@Value</code> gọn hơn.</dd>
+</dl>
+
+<h3>B2 · Bước 1: tạo record</h3>
+<p>Tạo file <code>src/main/java/dev/lab/ShopProperties.java</code>:</p>
+<pre><code>package dev.lab;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+<span class="hl">@ConfigurationProperties(prefix = "shop")</span>
+public record ShopProperties(String name, String hotline) {
+}</code></pre>
+<p>Field <code>name</code> nhận <code>shop.name</code>, field <code>hotline</code> nhận <code>shop.hotline</code>. (<code>record</code> là class chỉ chứa dữ liệu, đã học ở <a href="../../java-core/lessons/0026-java-hien-dai.html">java-core bài 26</a>.)</p>
+<p>Sửa <code>OrderService.java</code> để nhận cả tấm danh thiếp:</p>
+<pre><code>@Service
+public class OrderService {
+    private final ShopProperties shop;
+
+    public OrderService(<span class="hl">ShopProperties shop</span>) {
+        this.shop = shop;
+    }
+
+    public void placeOrder(String customer) {
+        System.out.println("Gửi tới " + customer + ": Cảm ơn bạn đã đặt hàng tại "
+                + shop.name() + "! Hotline: " + shop.hotline());
+    }
+}</code></pre>
+<p><strong>Đoán trước</strong> rồi chạy:</p>
+<div class="expect"><pre><code>Description:
+
+<span class="bad-hl">Parameter 0 of constructor in dev.lab.OrderService required a bean of type 'dev.lab.ShopProperties' that could not be found.</span></code></pre></div>
+<p>Lỗi quen thuộc từ bài 2! <code>@ConfigurationProperties</code> chỉ mô tả <em>cách đọc cấu hình vào object</em>. Bản thân nó <strong>không</strong> phải tem <code>@Component</code>, nên Spring không tự tạo bean.</p>
+
+<h3>B3 · Bước 2: bật việc quét</h3>
+<p>Mở <code>App.java</code>, thêm <code>@ConfigurationPropertiesScan</code> ngay dưới <code>@SpringBootApplication</code>:</p>
+<pre><code>import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+...
+@SpringBootApplication
+<span class="hl">@ConfigurationPropertiesScan</span>
+public class App {</code></pre>
+<p><code>@ConfigurationPropertiesScan</code> bảo Spring đi tìm mọi class có <code>@ConfigurationProperties</code> (giống component scan tìm <code>@Component</code>) và biến chúng thành bean.<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties.enabling-annotated-types">[docs: Enabling @ConfigurationProperties-annotated Types]</a> Chạy lại, lần thường rồi lần bật profile dev:</p>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Son Shop! Hotline: 1900-1234
+Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Son Shop (DEV)! Hotline: 1900-1234</code></pre></div>
+<p>Profile vẫn hoạt động bình thường: <code>@ConfigurationProperties</code> chỉ là một cách <em>đọc</em> khác, các nguồn và thứ tự ưu tiên giữ nguyên.</p>
+
+<h3>B4 · Bước 3: thiếu key thì sao?</h3>
+<p>Trong <code>application.properties</code>, thêm dấu <code>#</code> trước dòng <code>shop.hotline=...</code> để tắt nó. Ở bài 7, <code>@Value</code> thiếu key thì app dừng. <strong>Đoán trước:</strong> lần này thì sao?</p>
+<div class="expect"><pre><code>Gửi tới an@example.com: Cảm ơn bạn đã đặt hàng tại Son Shop! Hotline: <span class="bad-hl">null</span></code></pre></div>
+<p>App <strong>vẫn chạy</strong>, và <code>hotline</code> là <code>null</code>. Đây là khác biệt quan trọng:</p>
+<table>
+  <tr><th></th><th><code>@Value("${key}")</code></th><th><code>@ConfigurationProperties</code></th></tr>
+  <tr><td>Đọc</td><td>Một giá trị</td><td>Cả nhóm key cùng tiền tố</td></tr>
+  <tr><td>Thiếu key</td><td>App dừng lúc khởi động</td><td>Field là <code>null</code> (hoặc 0 / false), app vẫn chạy</td></tr>
+  <tr><td>Cần đăng ký</td><td>Không</td><td><code>@ConfigurationPropertiesScan</code></td></tr>
+</table>
+<p>Muốn <code>@ConfigurationProperties</code> cũng báo lỗi khi thiếu key, người ta thêm <em>validation</em> (<code>@Validated</code> + <code>@NotBlank</code>). Ta sẽ học validation trong mốc dự án về xử lý dữ liệu đầu vào. Nhớ bỏ dấu <code>#</code> sau khi thử.</p>
+
+<h2>Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Profile</strong>: file <code>application-{tên}.properties</code>, chỉ đọc khi bật. Bật bằng <code>spring.profiles.active=dev</code> (dòng lệnh hoặc <code>SPRING_PROFILES_ACTIVE</code>). Chỉ ghi đè những key có trong file đó.</li>
+  <li><code>@ConfigurationProperties(prefix = "shop")</code> trên một <code>record</code>: gom mọi key <code>shop.*</code> vào một object.</li>
+  <li>Cần <code>@ConfigurationPropertiesScan</code> thì mới thành bean.</li>
+  <li>Thiếu key: <code>@Value</code> → app dừng. <code>@ConfigurationProperties</code> → <code>null</code>, app vẫn chạy.</li>
+</ol>
+</div>
+
+<h2>Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q8"></div>
+<script type="application/json" id="q8">[
+ {"q":"File chung có <code>shop.name</code> và <code>shop.hotline</code>. File <code>application-dev.properties</code> chỉ có <code>shop.name</code>. Bật profile dev thì hotline lấy ở đâu?",
+  "options":["Bị null vì file dev không có","Lấy từ file chung application.properties","App dừng vì thiếu key trong dev","Lấy từ biến môi trường SHOP_HOTLINE"],
+  "answer":1,"why":"Profile chỉ ghi đè những key nó khai báo. Các key còn lại vẫn lấy từ file chung."},
+ {"q":"Bật profile <code>dev</code> bằng biến môi trường thì đặt biến nào?",
+  "options":["SPRING_PROFILES_ACTIVE=dev","PROFILE=dev","SPRING_PROFILE=dev","APP_ENV=dev"],
+  "answer":0,"why":"Key là <code>spring.profiles.active</code>, đổi theo quy tắc bài 7: viết hoa, chấm thành gạch dưới."},
+ {"q":"Có record <code>@ConfigurationProperties(prefix=\"shop\")</code> nhưng chưa có <code>@ConfigurationPropertiesScan</code>. Kết quả?",
+  "options":["Spring tự tìm vì record là bean","Field nhận null, app vẫn chạy","Spring đọc file và in cảnh báo","Lỗi: không tìm thấy bean ShopProperties"],
+  "answer":3,"why":"<code>@ConfigurationProperties</code> không phải tem <code>@Component</code>. Phải bật việc quét thì nó mới thành bean."},
+ {"q":"Key <code>shop.hotline</code> bị thiếu. Với <code>@ConfigurationProperties</code>, chuyện gì xảy ra?",
+  "options":["App dừng lúc khởi động như @Value","Field hotline là null, app vẫn chạy","Spring tự điền giá trị chuỗi rỗng","Spring lấy hotline từ profile dev"],
+  "answer":1,"why":"Khác với <code>@Value</code>: không báo lỗi, field nhận <code>null</code>. Muốn bắt buộc thì phải thêm validation."},
+ {"q":"<em>(Ôn bài 4)</em> <code>@ConfigurationProperties</code> giống <code>@Bean</code> ở điểm nào?",
+  "options":["Cả hai đều đặt trên một method","Cả hai tạo bean, không cần @Component","Cả hai chỉ đọc được file properties","Cả hai đều có scope là prototype"],
+  "answer":1,"why":"Cả hai đều là những cách tạo bean khác với gắn tem <code>@Component</code>. (<code>@Bean</code> đặt trên method, <code>@ConfigurationProperties</code> đặt trên class và cần được quét.)"}
+]</script>
+
+<h2>Thử thách</h2>
+<div class="lab">
+<p>Thêm key <code>shop.free-shipping-from=500000</code> vào file chung và một field <code>long freeShippingFrom</code> vào <code>ShopProperties</code>. In ra "Miễn phí ship cho đơn từ N đ". Sau đó tạo profile <code>sale</code> (file <code>application-sale.properties</code>) hạ mức này xuống <code>200000</code>, rồi chạy với profile đó.</p>
+<p><strong>Đoán trước:</strong> tên field trong record viết thế nào để khớp với key có dấu gạch ngang <code>free-shipping-from</code>?</p>
+<details><summary>Xem đáp án</summary>
+<p><code>freeShippingFrom</code> (camelCase). Spring Boot tự khớp <code>free-shipping-from</code> ↔ <code>freeShippingFrom</code>. Quy tắc này gọi là <em>relaxed binding</em>.<a class="cite" href="https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties.relaxed-binding">[docs: Relaxed Binding]</a> Với profile <code>sale</code> sẽ in ra 200000. Thử thêm: bật hai profile cùng lúc <code>--spring.profiles.active=dev,sale</code>.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Khi nào bạn chọn <code>@ConfigurationProperties</code> thay vì <code>@Value</code>?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties">Spring Boot Reference: Type-safe Configuration Properties</a>, đặc biệt mục cuối "@ConfigurationProperties vs. @Value". Thêm <a href="https://docs.spring.io/spring-boot/reference/features/profiles.html">Profiles</a> (ngắn).</p>
+<p>Tra nhanh: <a href="../reference/config.html">Cheat sheet cấu hình</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "dùng class thường thay record được không?", "<code>@Profile</code> trên một bean là gì?"</p>
+
+<div class="footer-nav"><a href="0007-application-properties-va-value.html">← Bài 7: application.properties</a><a href="0009-rest-api-get.html">Bài 9: REST API đầu tiên (GET) →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

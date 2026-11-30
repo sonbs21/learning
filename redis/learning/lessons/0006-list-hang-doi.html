@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 6 · List và hàng đợi</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>List: hàng đợi việc nền và "5 món vừa xem"</h1>
+<p class="subtitle">Bài 6 · Phần 2: kiểu dữ liệu · <code>LPUSH</code>, <code>RPOP</code>, <code>LRANGE</code>, <code>LTRIM</code>, <code>BRPOP</code></p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: bài 1–5</span><span>Redis 8.12</span></div>
+
+<div class="callout"><strong>Ôn bài trước:</strong> <code>HSET</code> trả về con số gì? Xoá field cuối cùng của hash thì sao? <code>WRONGTYPE</code> báo điều gì?
+<details><summary>Xem lại</summary><p>Số field được <em>thêm mới</em>. Key tự biến mất. Lệnh không hợp với kiểu value của key (thường do trùng tên key). List cũng tự tạo khi thêm phần tử đầu và tự biến mất khi rỗng, y như hash.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Dùng list làm <strong>hàng đợi</strong>: app đẩy việc vào, worker lấy ra xử lý theo đúng thứ tự.</li>
+  <li>Hiểu vì sao worker nên chờ bằng <code>BRPOP</code> thay vì hỏi liên tục.</li>
+  <li>Giữ một danh sách có giới hạn ("5 sản phẩm xem gần nhất") bằng <code>LPUSH</code> + <code>LTRIM</code>.</li>
+</ul>
+
+<h2>1 · Câu chuyện</h2>
+<div class="analogy">
+<p>Quán phở có một <strong>cái móc treo phiếu order</strong>. Thu ngân ghi phiếu, treo vào <em>đầu bên trái</em>. Đầu bếp lấy phiếu từ <em>đầu bên phải</em>: phiếu treo trước được nấu trước. Thu ngân không cần đứng chờ bếp nấu xong; bếp nấu lúc nào rảnh.</p>
+<p>Khi móc trống, đầu bếp có hai cách: cứ 1 giây ra ngó móc một lần (mệt và tốn công), hoặc <strong>ngồi chờ, có phiếu thì được gọi</strong>.</p>
+</div>
+<table>
+  <tr><th>Câu chuyện</th><th>Redis</th></tr>
+  <tr><td>Cái móc treo phiếu</td><td>Một <strong>list</strong>, ví dụ <code>queue:email</code></td></tr>
+  <tr><td>Thu ngân treo phiếu bên trái</td><td>App gọi <code>LPUSH</code></td></tr>
+  <tr><td>Bếp lấy phiếu bên phải</td><td>Worker gọi <code>RPOP</code></td></tr>
+  <tr><td>Ngồi chờ, có phiếu thì được gọi</td><td><code>BRPOP</code> (B = blocking)</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>List</strong> là danh sách string có thứ tự: <em>"Redis lists are linked lists of string values."</em> Thêm và lấy ở <em>hai đầu</em> rất nhanh.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/lists/">[Redis lists]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Nhiều bài toán là "xếp hàng": việc đến trước làm trước, hoặc giữ những thứ mới nhất. Docs liệt kê: <em>"Implement stacks and queues"</em>, <em>"Build queue management for background worker systems"</em>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/lists/">[Redis lists]</a></dd>
+  <dt>Dùng khi</dt><dd>Hàng đợi việc nền đơn giản (gửi email, gửi SMS), lịch sử gần đây có giới hạn, timeline ngắn.</dd>
+  <dt>Không dùng khi</dt><dd>Cần lấy phần tử ở <em>giữa</em> theo vị trí thường xuyên (chậm theo độ dài list), cần tìm "phần tử X có trong list không" (dùng set, bài 7), hoặc cần hàng đợi bền bỉ có xác nhận đã xử lý, nhiều nhóm consumer (Redis có kiểu stream cho việc đó, học sau).</dd>
+</dl>
+
+<h2>2 · Hàng đợi: <code>LPUSH</code> vào, <code>RPOP</code> ra</h2>
+<pre><code>LPUSH queue:email job1
+LPUSH queue:email job2 job3
+LRANGE queue:email 0 -1
+LLEN queue:email</code></pre>
+<div class="expect"><pre><code>(integer) 1
+(integer) 3
+1) "job3"
+2) "job2"
+3) "job1"
+(integer) 3</code></pre></div>
+<ul>
+  <li><code>LPUSH</code> thêm vào <em>đầu trái</em> (L = left), trả về độ dài list mới. Key chưa có thì tự tạo list.</li>
+  <li><code>LPUSH … job2 job3</code> thêm lần lượt từng cái vào bên trái, nên <code>job3</code> đứng ngoài cùng.</li>
+  <li><code>LRANGE key 0 -1</code> xem toàn bộ, từ trái sang phải. <code>LLEN</code> đếm số phần tử.</li>
+</ul>
+<p><strong>Đoán trước:</strong> worker gọi <code>RPOP</code> (lấy từ đầu phải) hai lần. Ra job nào?</p>
+<pre><code>RPOP queue:email
+RPOP queue:email
+LRANGE queue:email 0 -1</code></pre>
+<div class="expect"><pre><code>"job1"
+"job2"
+1) "job3"</code></pre></div>
+<p><code>job1</code> vào trước, ra trước: <strong>FIFO</strong> (first in, first out), đúng như docs: <em>"Use LPUSH to add items and RPOP to remove them in FIFO order"</em>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/lists/">[Redis lists]</a></p>
+<pre><code>RPOP queue:email
+RPOP queue:email
+EXISTS queue:email</code></pre>
+<div class="expect"><pre><code>"job3"
+(nil)
+(integer) 0</code></pre></div>
+<p>Hết việc thì <code>RPOP</code> trả <code>(nil)</code>, và list rỗng tự biến mất như hash rỗng ở bài 5.</p>
+<p>Nếu lấy cùng phía với phía thêm (<code>LPUSH</code> + <code>LPOP</code>) thì thành <strong>stack</strong> (vào sau ra trước): <code>LPUSH s a b c</code> rồi <code>LPOP s</code> cho ra <code>"c"</code>.</p>
+
+<h2>3 · Worker chờ việc: vì sao cần <code>BRPOP</code></h2>
+<p>Worker chạy mãi. Hàng đợi trống thì làm gì? Cách ngây thơ: lặp <code>RPOP</code> mỗi 100 ms. Có 20 worker là 200 lệnh vô ích mỗi giây gửi tới Redis, và việc mới vẫn có thể phải chờ tới 100 ms mới được nhặt.</p>
+<p><code>BRPOP</code> là bản <em>chờ</em> của <code>RPOP</code>: <em>"it blocks the connection when there are no elements to pop"</em>. Tham số cuối là số giây tối đa chờ; <em>"A timeout of 0 blocks indefinitely"</em>.<a class="cite" href="https://redis.io/docs/latest/commands/brpop/">[BRPOP]</a></p>
+<p><strong>Đoán trước:</strong> <code>BRPOP</code> trên list trống, chờ tối đa 2 giây. Ra gì, sau bao lâu?</p>
+<pre><code>BRPOP queue:sms 2</code></pre>
+<div class="expect"><pre><code>(nil)
+(2.02s)</code></pre></div>
+<p>Chờ đủ 2 giây, không có gì thì trả <code>(nil)</code>. <code>redis-cli</code> in thêm thời gian lệnh đã chạy (số của bạn có thể lệch vài phần trăm giây).</p>
+<p>Giờ thử với hai terminal. <strong>Terminal 1</strong> (worker) chờ vô hạn:</p>
+<pre><code>BRPOP queue:sms 0</code></pre>
+<p>Terminal 1 đứng im. Trong <strong>terminal 2</strong> (app), đẩy một việc vào:</p>
+<pre><code>docker exec redis-hoc redis-cli LPUSH queue:sms otp:0901</code></pre>
+<p>Terminal 1 lập tức nhận được:</p>
+<div class="expect"><pre><code>1) "queue:sms"
+2) "otp:0901"</code></pre></div>
+<p>Mình đo bằng script: đẩy việc vào sau 2 giây, worker nhận sau 2050 ms, tức là gần như ngay khi có việc. Kết quả là một <em>cặp</em>: tên list và phần tử, vì <code>BRPOP</code> chờ được trên nhiều list cùng lúc và cần nói phần tử đến từ list nào.<a class="cite" href="https://redis.io/docs/latest/commands/brpop/">[BRPOP]</a></p>
+<div class="remember">Worker: <code>BRPOP queue timeout</code> trong vòng lặp. Không việc thì ngồi chờ, không tốn lệnh nào; có việc thì nhận ngay.</div>
+<p>Nối với bài 4: <code>BRPOP</code> "chờ" nhưng <strong>không chặn Redis</strong>. Chỉ kết nối của worker đó đứng chờ; server vẫn phục vụ client khác bình thường (chính terminal 2 vẫn <code>LPUSH</code> được). Khác hẳn <code>DEBUG SLEEP</code>, thứ bắt cả server đứng im.</p>
+
+<h2>4 · Danh sách có giới hạn: <code>LRANGE</code> và <code>LTRIM</code></h2>
+<p>Bài toán: trang cá nhân hiện "5 sản phẩm bạn vừa xem", mới nhất đứng đầu. Mỗi lần xem, thêm vào đầu trái rồi cắt chỉ giữ 5 phần tử đầu:</p>
+<pre><code>LPUSH recent:u1 p1
+LTRIM recent:u1 0 4
+… (làm tương tự với p2, p3, p4, p5, p6)
+LRANGE recent:u1 0 -1</code></pre>
+<div class="expect"><pre><code>1) "p6"
+2) "p5"
+3) "p4"
+4) "p3"
+5) "p2"</code></pre></div>
+<p><code>p1</code>, món cũ nhất, đã bị đẩy ra. <code>LTRIM key start stop</code> <em>"keep only a specific range of elements"</em>: chỉ giữ đoạn từ start tới stop, bỏ hết phần còn lại.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/lists/">[Redis lists]</a> List không bao giờ dài quá 5, nên RAM không phình theo thời gian.</p>
+
+<h3>Đọc chỉ số của <code>LRANGE</code></h3>
+<p>Chỉ số bắt đầu từ 0, <strong>stop được tính cả vào</strong>, số âm đếm từ cuối (<code>-1</code> là phần tử cuối).<a class="cite" href="https://redis.io/docs/latest/commands/lrange/">[LRANGE]</a> Với list <code>p1 p2 p3 p4 p5</code>:</p>
+<table>
+  <tr><th>Lệnh</th><th>Kết quả (chạy thật)</th><th>Ghi chú</th></tr>
+  <tr><td><code>LRANGE l 0 2</code></td><td><code>p1 p2 p3</code></td><td>3 phần tử: 0, 1, 2 (stop tính cả)</td></tr>
+  <tr><td><code>LRANGE l -2 -1</code></td><td><code>p4 p5</code></td><td>2 phần tử cuối</td></tr>
+  <tr><td><code>LRANGE l 3 100</code></td><td><code>p4 p5</code></td><td>stop vượt cuối thì coi như phần tử cuối, không lỗi</td></tr>
+  <tr><td><code>LRANGE l 10 20</code></td><td><code>(empty array)</code></td><td>start vượt cuối: danh sách rỗng</td></tr>
+</table>
+<div class="callout"><strong>Về tốc độ:</strong> thêm/lấy ở hai đầu là O(1) mỗi phần tử; truy cập theo chỉ số ở giữa (<code>LINDEX</code>) là O(N), phải đi dần từ một đầu.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/lists/">[Redis lists]</a> List ngắn (như 5 món vừa xem) thì không sao. Một list hàng triệu phần tử mà <code>LRANGE 0 -1</code> liên tục là một "lệnh chậm" kiểu bài 4.</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Làm hàng đợi việc nền bằng Redis thế nào? Có rủi ro gì?"</strong>
+<p><em>"Dùng list: producer LPUSH, worker BRPOP để chờ việc mà không phải hỏi liên tục, ra đúng thứ tự FIFO. Rủi ro là worker lấy việc ra rồi chết trước khi xử lý xong thì việc đó mất, vì nó đã rời khỏi list. Cách giảm rủi ro là chuyển việc sang một list 'đang xử lý' bằng một lệnh nguyên tử như BLMOVE, xong mới xoá; hoặc dùng Redis Streams nếu cần xác nhận và nhiều nhóm consumer."</em></p></div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>List</strong> = danh sách string có thứ tự, nhanh ở hai đầu. Tự tạo khi thêm, tự xoá khi rỗng.</li>
+  <li>Hàng đợi FIFO: <code>LPUSH</code> vào, <code>RPOP</code> ra. Stack: <code>LPUSH</code> + <code>LPOP</code>.</li>
+  <li>Worker chờ bằng <code>BRPOP key timeout</code> (0 = chờ mãi); trả về cặp <code>[tên list, phần tử]</code>. Chỉ kết nối đó chờ, server không bị chặn.</li>
+  <li>Danh sách giới hạn: <code>LPUSH</code> + <code>LTRIM key 0 N-1</code>. <code>LRANGE</code>: từ 0, stop tính cả, <code>-1</code> = cuối.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q6"></div>
+<script type="application/json" id="q6">[
+ {"q":"<code>LPUSH q a</code>, <code>LPUSH q b</code>, <code>LPUSH q c</code>, rồi <code>RPOP q</code>. Ra gì?",
+  "options":["\"c\" vì c được thêm vào sau cùng","\"a\" vì a được thêm vào trước tiên","\"b\" vì b nằm ở giữa của danh sách","(nil) vì RPOP chỉ dùng cho stack"],
+  "answer":1,"why":"LPUSH thêm bên trái, RPOP lấy bên phải: vào trước ra trước (FIFO)."},
+ {"q":"Vì sao worker nên dùng <code>BRPOP</code> thay vì lặp <code>RPOP</code> mỗi 100 ms?",
+  "options":["RPOP không dùng được với list dài","BRPOP lấy nhiều phần tử một lúc","Không tốn lệnh khi trống, có việc nhận ngay","BRPOP tự xử lý lại việc bị thất bại"],
+  "answer":2,"why":"BRPOP chờ trên kết nối: không gửi lệnh vô ích khi hàng trống và nhận việc ngay khi có."},
+ {"q":"List <code>l</code> có 10 phần tử. <code>LRANGE l 0 3</code> trả về mấy phần tử?",
+  "options":["4 phần tử, vì stop được tính cả","3 phần tử, vì stop không được tính","10 phần tử, vì 3 nhỏ hơn độ dài","0 phần tử, vì phải dùng số âm -1"],
+  "answer":0,"why":"Chỉ số từ 0 và stop tính cả: 0, 1, 2, 3."},
+ {"q":"(Ôn bài 5) Lưu hồ sơ user hay sửa lẻ điểm thưởng, nên chọn gì?",
+  "options":["List, mỗi field là một phần tử","String JSON, ghi lại cả object","Set, mỗi field là một member","Hash, sửa field bằng HINCRBY"],
+  "answer":3,"why":"Hash cho phép sửa từng field nguyên tử ngay trên Redis, không phải đọc-sửa-ghi cả object."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p><strong>Viết ra giấy</strong> kết quả từng dòng, rồi chạy để chấm (list <code>q</code> đang trống):</p>
+<pre><code>LPUSH q a
+LPUSH q b c
+RPOP q
+LRANGE q 0 -1
+LLEN q
+BRPOP q 1
+BRPOP q 1
+BRPOP q 1</code></pre>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>(integer) 1
+(integer) 3
+"a"
+1) "c"
+2) "b"
+(integer) 2
+1) "q"
+2) "b"
+1) "q"
+2) "c"
+(nil)          ← chờ hết 1 giây (redis-cli in thêm thời gian, vd (1.09s))</code></pre>
+</details>
+<p>Rồi trả lời trong chat với teacher (Claude): <em>"Worker gửi email dùng <code>BRPOP</code>. Nó lấy job ra, rồi server bị tắt đột ngột trước khi gửi xong. Chuyện gì xảy ra với job đó? Khách có nhận được email không?"</em> Gợi ý: phần tử còn nằm trong list không?</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: làm sao để không mất việc khi worker chết?</summary>
+<p>Ý tưởng: thay vì lấy việc <em>ra khỏi</em> Redis, hãy <em>chuyển</em> nó sang một list "đang xử lý" bằng một lệnh nguyên tử, xử lý xong mới xoá khỏi list đó. Worker chết giữa chừng thì việc vẫn nằm trong list "đang xử lý" để một tiến trình khác kiểm tra và đưa lại vào hàng. Lệnh làm việc này là <code>LMOVE</code> / bản chờ <code>BLMOVE</code>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/lists/">[Redis lists]</a> Mình chưa dạy chi tiết vì cần thêm một bài; khi tới phần hàng đợi tin cậy sẽ so sánh với Redis Streams.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://redis.io/docs/latest/develop/data-types/lists/">Redis docs: Redis lists</a>. Đọc phần mở đầu và các ví dụ về hàng đợi, giới hạn độ dài bằng LTRIM, và lệnh blocking. Bản dịch: <code>../docs/5 - Data types/7 - Redis lists.md</code>.</p>
+<p>Tra nhanh: <a href="../reference/lenh-co-ban.html">Cheat sheet lệnh</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Có gì chưa rõ cứ hỏi teacher (Claude). Ví dụ: "Sao không dùng Kafka hay RabbitMQ cho hàng đợi?", "Nhiều worker cùng <code>BRPOP</code> một list thì một job có bị hai worker lấy không?".</p>
+
+<div class="footer-nav"><a href="0005-hash-luu-object.html">← Bài 5: Hash</a><a href="0007-set-tap-hop-duy-nhat.html">Bài 7: Set →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

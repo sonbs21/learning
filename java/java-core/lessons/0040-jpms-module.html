@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JPMS: module trong Java</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>JPMS: module trong Java</h1>
+<p class="subtitle">Bài 40 · Ưu tiên 3 · Đọc hiểu <code>module-info.java</code>, và sửa đúng cách lỗi "does not opens java.lang to unnamed module" hay gặp khi nâng lên JDK 17</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0019-proxy-va-reflection.html">Bài 19</a> (reflection), <a href="0020-interface-abstract-access.html">Bài 20</a> (access modifier), <a href="0029-classloader.html">Bài 29</a> (classpath)</span><span>Thư mục thực hành: <code>lab/l0040</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Đọc được một file <code>module-info.java</code>: <code>requires</code>, <code>exports</code>, <code>opens</code>.</li>
+  <li>Phân biệt <code>exports</code> (cho dùng lúc biên dịch) với <code>opens</code> (cho reflection vào field private lúc chạy).</li>
+  <li>Biết vì sao thư viện cũ chết khi nâng JDK, và cách xử lý tạm thời bằng <code>--add-opens</code>.</li>
+</ul>
+
+<h2>1 · Ôn bài 19 và bài 20 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Một class <code>public</code> trong package <code>com.tien.noibo</code>: code ở package khác có dùng được không?</p>
+<p>(b) Với reflection, gọi gì để đọc được một field <code>private</code>?</p>
+<details><summary>Kiểm tra</summary>(a) Trước Java 9: được, <code>public</code> là ai cũng dùng được, không có cách nào nói "public nhưng chỉ trong thư viện của tôi". (b) <code>field.setAccessible(true)</code>. Trước Java 9 thì gần như luôn thành công, kể cả với class bên trong JDK. Module thay đổi cả hai điều này.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Module là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một nhóm package có tên, kèm file <code>module-info.java</code> khai báo nó <strong>cần</strong> module nào (<code>requires</code>) và <strong>cho phép</strong> module khác dùng package nào (<code>exports</code>). Gọi là JPMS (Java Platform Module System), có từ Java 9.<a class="cite" href="https://openjdk.org/jeps/261">[JEP 261: Module System]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Hai vấn đề của classpath (bài 29): (1) <code>public</code> là lộ cho tất cả, nên code ngoài dựa vào class nội bộ của thư viện (kể cả của JDK, như <code>sun.misc.Unsafe</code>), và không ai sửa được bên trong nữa; (2) thiếu jar chỉ biết lúc chạy (<code>NoClassDefFoundError</code>). Chính JDK cũng được chia thành module: máy này có 69 module (<code>java --list-modules</code>).</dd>
+  <dt>Dùng khi</dt><dd>Viết thư viện muốn giấu phần nội bộ thật sự; muốn đóng gói runtime nhỏ gọn bằng <code>jlink</code>.</dd>
+  <dt>Không dùng khi</dt><dd>Phần lớn ứng dụng Spring Boot <strong>không</strong> khai báo module: chúng chạy trên classpath, nghĩa là cả app nằm trong một "unnamed module". Bạn gặp JPMS chủ yếu qua lỗi ở mục 4.</dd>
+</dl>
+
+<!-- ============================================================ -->
+<h2>3 · exports: public chưa đủ</h2>
+<p>Module <code>com.tien</code> có hai package, nhưng chỉ cho dùng một:</p>
+<pre><code>module com.tien {
+    exports com.tien.api;          // com.tien.noibo không được exports
+}
+module com.shop {
+    requires com.tien;
+}</code></pre>
+<pre><code>cd lab/l0040
+javac -d out --module-source-path src -m com.tien,com.shop
+java -p out -m com.shop/com.shop.Main</code></pre>
+<div class="expect"><pre><code>Tien[dong=500000] = 20.0 USD
+module của tôi: com.shop</code></pre></div>
+<p>Giờ một module khác thử dùng class <code>public BangTyGia</code> trong package nội bộ:</p>
+<pre><code>javac -p out -d outloi $(find loi -name '*.java')</code></pre>
+<div class="expect"><pre><code>error: <span class="hl">package com.tien.noibo is not visible</span>
+  (package com.tien.noibo is declared in module com.tien, which does not export it)</code></pre></div>
+<p>Lỗi <strong>lúc biên dịch</strong>. Từ Java 9, "ai dùng được class này" có hai tầng: modifier (<code>public</code>, bài 20) <em>và</em> package đó có được <code>exports</code> không. <code>-p</code> là <em>module path</em>, chỗ tương đương classpath cho module.</p>
+
+<!-- ============================================================ -->
+<h2>4 · Lỗi thật khi nâng JDK: reflection bị chặn</h2>
+<p><code>MoRuot.java</code> là code bình thường (chạy trên classpath), dùng reflection đọc field private <code>value</code> bên trong <code>String</code>, kiểu nhiều thư viện cũ từng làm:</p>
+<pre><code>javac -d . MoRuot.java
+java MoRuot</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" <span class="hl">java.lang.reflect.InaccessibleObjectException</span>: Unable to make field private final byte[] java.lang.String.value accessible: <span class="hl">module java.base does not "opens java.lang" to unnamed module</span> @15db9742</code></pre></div>
+<p>Đọc thông báo từng phần: <strong>java.base</strong> là module chứa <code>String</code>; <strong>unnamed module</strong> là code của bạn (mọi thứ trên classpath); <strong>"opens"</strong> là thứ còn thiếu. Từ <strong>JDK 17</strong>, nội bộ của JDK bị đóng hẳn, không còn cờ <code>--illegal-access</code> để nới lỏng như JDK 9–16.<a class="cite" href="https://openjdk.org/jeps/403">[JEP 403: Strongly Encapsulate JDK Internals]</a> Đây là lỗi bạn sẽ gặp khi nâng một app cũ lên JDK 17 mà vẫn dùng phiên bản thư viện cũ (Lombok, các thư viện mock hay serialize đời cũ...).</p>
+<p>Cách xử lý <strong>tạm thời</strong>: mở đúng package đó cho classpath bằng cờ JVM:</p>
+<pre><code>java --add-opens java.base/java.lang=ALL-UNNAMED MoRuot</code></pre>
+<div class="expect"><pre><code>mở được! mảng bên trong dài 12 byte</code></pre></div>
+<p>(12 byte cho "Hà Nội" có 6 ký tự: vì có chữ ngoài Latin-1 nên String lưu 2 byte mỗi ký tự.<a class="cite" href="https://openjdk.org/jeps/254">[JEP 254: Compact Strings]</a>) Cách xử lý <strong>đúng</strong> là nâng thư viện lên bản hỗ trợ JDK mới. <code>--add-opens</code> chỉ để chạy được trong lúc chờ, và nên ghi chú lý do ngay cạnh cờ.</p>
+
+<div class="remember"><code>exports</code> = cho module khác <strong>dùng</strong> các kiểu public lúc biên dịch và lúc chạy. <code>opens</code> = cho module khác <strong>reflection sâu</strong> (field/method private) lúc chạy. Framework như Hibernate, Jackson, Spring cần cái thứ hai.</div>
+
+<!-- ============================================================ -->
+<h2>5 · Đọc một module-info.java</h2>
+<table>
+<tr><th>Dòng</th><th>Nghĩa</th></tr>
+<tr><td><code>requires com.tien;</code></td><td>Tôi cần module đó, cả lúc biên dịch và lúc chạy. Thiếu thì JVM báo ngay khi khởi động, không đợi tới lúc dùng.</td></tr>
+<tr><td><code>requires transitive java.xml;</code></td><td>Ai requires tôi thì cũng tự đọc được <code>java.xml</code> (vì API của tôi trả về kiểu của nó). Thấy trong <code>java --describe-module java.sql</code>.</td></tr>
+<tr><td><code>exports com.tien.api;</code></td><td>Package này là API công khai.</td></tr>
+<tr><td><code>opens com.x.model to com.khung;</code></td><td>Chỉ module <code>com.khung</code> được reflection sâu vào package này. Bỏ <code>to ...</code> là mở cho tất cả.</td></tr>
+<tr><td><code>open module com.x { ... }</code></td><td>Mở mọi package cho reflection (cách lười, thường thấy ở app dùng nhiều framework).</td></tr>
+<tr><td><code>uses</code> / <code>provides ... with</code></td><td>ServiceLoader: khai báo "tôi cần một implementation" / "tôi cung cấp implementation". JDBC driver dùng cơ chế này.</td></tr>
+</table>
+<p><a class="cite" href="https://dev.java/learn/modules/">[dev.java: Modules]</a></p>
+
+<!-- ============================================================ -->
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q40"></div>
+<script type="application/json" id="q40">[
+ {"q":"Class <code>public</code> nằm trong package không được <code>exports</code>. Module khác import nó thì sao?",
+  "options":["Chạy bình thường vì class là public","Lỗi lúc biên dịch: package not visible","Chỉ lỗi khi chạy: ClassNotFoundException","Chỉ báo warning, không chặn lại"],
+  "answer":1,
+  "why":"Từ Java 9 có hai tầng: modifier và exports. Package không exports thì code ngoài module không thấy, dù class là public."},
+ {"q":"Thông báo: <em>module java.base does not \"opens java.lang\" to unnamed module</em>. \"unnamed module\" là gì?",
+  "options":["Module của JDK chưa được đặt tên","Một module bị lỗi trong module-info","Code chạy trên classpath, tức là app","Module tạm do --add-opens sinh ra"],
+  "answer":2,
+  "why":"Mọi thứ trên classpath gộp thành một unnamed module. App Spring Boot thông thường chính là unnamed module."},
+ {"q":"App chạy tốt trên JDK 11, nâng lên JDK 17 thì thư viện ném <code>InaccessibleObjectException</code>. Cách xử lý lâu dài?",
+  "options":["Nâng thư viện lên bản hỗ trợ JDK 17","Thêm --add-opens cho mọi package","Quay lại JDK 11 rồi để như cũ","Bọc mọi chỗ gọi bằng try-catch"],
+  "answer":0,
+  "why":"JDK 17 đóng hẳn nội bộ JDK (JEP 403). --add-opens chỉ là cách tạm thời; bản thư viện mới đã bỏ việc đục vào nội bộ JDK."},
+ {"q":"Framework cần đọc field private của entity lúc chạy. Trong module-info của app cần dòng nào?",
+  "options":["exports com.app.model;","requires com.app.model;","uses com.app.model;","opens com.app.model;"],
+  "answer":3,
+  "why":"exports chỉ cho dùng kiểu public. Reflection sâu (setAccessible trên field private) cần opens."},
+ {"q":"<code>requires transitive java.xml</code> trong module A có nghĩa là gì?",
+  "options":["A chỉ cần java.xml khi biên dịch","Ai requires A cũng đọc được java.xml","java.xml được mở cho reflection sâu","A nạp java.xml lười, khi dùng tới"],
+  "answer":1,
+  "why":"Dùng khi API của A trả về kiểu của java.xml: người dùng A cần đọc được kiểu đó mà không phải tự requires."},
+ {"q":"(Ôn bài 29) Thiếu một module mà <code>requires</code> đã khai báo. Lỗi xuất hiện lúc nào?",
+  "options":["Khi gọi tới class của module đó","Không bao giờ, JVM tự bỏ qua","Ngay lúc JVM khởi động","Khi GC chạy lần đầu tiên"],
+  "answer":2,
+  "why":"Module path được kiểm tra khi khởi động. Trên classpath thì khác: thiếu jar chỉ lộ ra khi chạy tới dòng dùng class (NoClassDefFoundError, bài 29)."}
+]</script>
+
+<h2>7 · Thử thách: cho framework đọc entity, nhưng chỉ framework</h2>
+<div class="lab">
+<p>Thư mục <code>challenge/</code> có module <code>com.khung</code> (một "framework" biến object thành JSON bằng reflection, giống Jackson) và app <code>com.donhang</code>:</p>
+<pre><code>cd challenge
+javac -d out --module-source-path src -m com.khung,com.donhang
+java -p out -m com.donhang/com.donhang.Main</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" java.lang.reflect.InaccessibleObjectException: Unable to make field private final java.lang.String com.donhang.model.DonHang.ma accessible: module com.donhang does not "opens com.donhang.model" to module com.khung</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>src/com.donhang/module-info.java</code></strong> để in ra JSON. Yêu cầu thêm: chỉ <code>com.khung</code> được đọc field private, và package <code>model</code> không thành API công khai. Thử <code>exports</code> trước và giải thích vì sao nó không đủ.</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>module com.donhang {
+    requires com.khung;
+    opens com.donhang.model to com.khung;
+}</code></pre>
+<div class="expect"><pre><code>{"ma": D1, "tien": 50000}</code></pre></div>
+<p>Đã thử: dùng <code>exports com.donhang.model;</code> thì vẫn ném <strong>đúng</strong> exception như cũ, vì exports chỉ cho dùng kiểu public, không cho <code>setAccessible</code> vào field private. <code>opens ... to com.khung</code> vừa đủ: chỉ framework đó được reflection sâu lúc chạy, và lúc biên dịch không module nào import được package <code>model</code>. Đây chính là dòng bạn sẽ viết khi một app có module dùng Hibernate hay Jackson.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: jlink, runtime nhỏ cho container</summary>
+<p>Vì JDK đã chia thành module, có thể ghép một runtime chỉ gồm module app cần: <code>jdeps --print-module-deps app.jar</code> liệt kê module cần dùng, rồi <code>jlink --add-modules java.base,java.sql,... --output runtime</code> tạo một thư mục runtime nhỏ hơn nhiều so với cả JDK. Docker image nhỏ hơn thì pull nhanh và ít lỗ hổng phải vá hơn.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/specs/man/jlink.html">[jlink man page]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://dev.java/learn/modules/">dev.java: Modules</a> (bài hướng dẫn chính thức, từ module đầu tiên tới <code>opens</code>, <code>jlink</code>). Về lỗi khi nâng JDK: <a href="https://openjdk.org/jeps/403">JEP 403</a>, phần "Description" giải thích <code>--add-opens</code>.</p>
+<p><strong>Ưu tiên 3 đã xong. Toàn bộ lộ trình Java core đã xong.</strong> Bài tiếp theo là <a href="0041-on-tap-tong-hop.html">bài 41: Ôn tập tổng hợp</a>. Đừng bỏ qua bài này.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Spring Boot có hỗ trợ module-info không?", "Lombok cần --add-opens gì?", "Maven multi-module có liên quan gì tới JPMS không?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0039-serialization.html">← Bài 39: Serialization</a><a href="0041-on-tap-tong-hop.html">Bài 41: Ôn tập tổng hợp →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

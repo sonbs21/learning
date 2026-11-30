@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 3 · Consumer group</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Consumer group: chia việc trong nhóm, đọc độc lập giữa các nhóm</h1>
+<p class="subtitle">Bài 3 · Chạy nhiều bản của cùng một service mà không xử lý trùng event</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0002-partition-va-key.html">bài 2</a> (partition, key)</span><span>Thư mục thực hành: <code>lab/</code> · cần <strong>4 cửa sổ terminal</strong></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Kafka đảm bảo thứ tự event trong phạm vi nào? Làm sao để mọi event của đơn #1 giữ đúng thứ tự?</p>
+<details><summary>Xem lại</summary><p>Chỉ trong một partition. Cho các event của đơn #1 cùng key (ví dụ <code>don-1</code>) thì chúng vào cùng partition. Xem <a href="0002-partition-va-key.html">bài 2</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <em>consumer group</em> là gì và vì sao nó cần thiết.</li>
+  <li>Thấy tận mắt: trong một group, mỗi partition chỉ giao cho đúng một consumer.</li>
+  <li>Thấy tận mắt: hai group khác nhau đều đọc đủ mọi event.</li>
+</ul>
+
+<h2>1 · Vấn đề: chạy hai bản service kho</h2>
+<p>Service kho đọc topic <code>don-hang</code> để giữ hàng cho mỗi đơn. Đơn nhiều lên, một bản chạy không kịp, nên bạn bật thêm bản thứ hai. Nếu cả hai bản đều đọc <em>mọi</em> event (như các consumer ở bài 1) thì đơn #1 bị <strong>giữ hàng hai lần</strong>.</p>
+<p>Ta cần hai điều cùng lúc:</p>
+<ol>
+  <li>Các bản của <strong>cùng một service</strong> phải <em>chia nhau</em> event, không trùng.</li>
+  <li><strong>Các service khác nhau</strong> (kho, thông báo) phải đọc <em>đủ</em> mọi event, độc lập với nhau.</li>
+</ol>
+
+<h2>2 · Câu chuyện: các tổ trong cửa hàng</h2>
+<div class="analogy">
+<p>Cửa hàng có ba quyển sổ (ba partition). Có hai <strong>tổ</strong> cần đọc sổ: <em>tổ kho</em> và <em>tổ thông báo</em>.</p>
+<p>Tổ kho có hai người là An và Bình. Tổ trưởng <strong>chia quyển</strong>: An giữ quyển 0 và 1, Bình giữ quyển 2. Mỗi quyển chỉ một người giữ, nên không ai làm trùng việc của ai. Bình nghỉ thì tổ trưởng giao lại quyển 2 cho An.</p>
+<p>Tổ thông báo chỉ có một người. Người này đọc <em>cả ba quyển</em>, kẹp bookmark riêng của tổ mình, không ảnh hưởng gì tới tổ kho.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Một tổ (kho, thông báo)</td><td><span class="term">consumer group</span>, đặt tên bằng <code>--group</code></td></tr>
+  <tr><td>Một người trong tổ</td><td>một consumer (một bản đang chạy của service)</td></tr>
+  <tr><td>Tổ trưởng chia quyển</td><td>Kafka giao partition cho các consumer trong group</td></tr>
+  <tr><td>Chia lại khi có người vào/ra</td><td><span class="term">rebalance</span></td></tr>
+</table>
+
+<h2>3 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Consumer group</strong>: một nhóm consumer có cùng tên group, cùng đọc một topic. Mỗi partition được giao cho <em>đúng một</em> consumer trong mỗi group tại một thời điểm.<a class="cite" href="https://kafka.apache.org/44/design/design/#consumer-position">[Kafka design]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để chạy nhiều bản của một service mà không xử lý trùng (chia việc trong group), đồng thời để nhiều service đọc cùng một topic mà không giành event của nhau (độc lập giữa các group).</dd>
+  <dt>Dùng khi</dt><dd>Luôn luôn, với service thật: mỗi service dùng <em>một</em> tên group cố định, ví dụ <code>kho</code>, <code>thong-bao</code>.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng cho hai service <em>khác nhau</em> chung một tên group: chúng sẽ chia nhau event, và mỗi service chỉ thấy một phần.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Rebalance</strong>: việc Kafka chia lại partition khi có consumer vào hoặc rời group.</dd>
+  <dt>Sinh ra vì</dt><dd>Để partition của consumer vừa tắt không bị bỏ rơi, và consumer mới bật có việc làm.</dd>
+  <dt>Dùng khi</dt><dd>Tự xảy ra, bạn không gọi. Bạn chỉ cần biết là nó có xảy ra (lúc deploy, lúc scale).</dd>
+  <dt>Không dùng khi</dt><dd>—. Nhưng nên biết: trong lúc rebalance, việc đọc của group có thể khựng lại một chút.</dd>
+</dl>
+
+<h2>4 · Chuẩn bị</h2>
+<p>Làm sạch, tạo lại topic 3 partition như bài 2:</p>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3</code></pre>
+<p>Mở <strong>4 cửa sổ terminal</strong>. Gọi tên chúng là <em>A</em>, <em>B</em>, <em>T</em> và <em>P</em>.</p>
+
+<h2>5 · Bước 1: hai consumer cùng group <code>kho</code></h2>
+<p>Ở cửa sổ <strong>A</strong>, chạy consumer có <code>--group kho</code> (in thêm partition và key để dễ nhìn):</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --group kho \
+  --formatter-property print.partition=true --formatter-property print.key=true</code></pre>
+<p>Ở cửa sổ <strong>B</strong>, chạy <em>đúng lệnh đó</em>. Giờ group <code>kho</code> có hai thành viên.</p>
+
+<h2>6 · Bước 2: một consumer ở group <code>thong-bao</code></h2>
+<p>Ở cửa sổ <strong>T</strong>, chạy cùng lệnh nhưng đổi tên group:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic don-hang --group thong-bao \
+  --formatter-property print.partition=true --formatter-property print.key=true</code></pre>
+
+<h2>7 · Bước 3: xem Kafka chia partition thế nào</h2>
+<p>Ở cửa sổ <strong>P</strong>:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho</code></pre>
+<div class="expect"><pre><code>GROUP  TOPIC     PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID                         ...
+kho    don-hang  0          0               0               0    console-consumer-277614b0-...       ...
+kho    don-hang  1          0               0               0    console-consumer-277614b0-...       ...
+kho    don-hang  2          0               0               0    console-consumer-a8d03272-...       ...</code></pre></div>
+<p>Nhìn cột <code>CONSUMER-ID</code>: partition 0 và 1 cùng giao cho một consumer (<code>277614b0…</code>), partition 2 cho consumer còn lại (<code>a8d03272…</code>). Mỗi partition có đúng một chủ. (Mã của bạn sẽ khác, và ai nhận partition nào có thể khác. Điều không đổi là mỗi partition chỉ có một chủ.) Ba cột offset ta để dành cho bài 4.</p>
+
+<h2>8 · Bước 4: ghi event và quan sát</h2>
+<p><strong>Đoán trước:</strong> ghi 6 event giống bài 2. Cửa sổ A, B, T mỗi cửa sổ in ra mấy event?</p>
+<p>Ở cửa sổ <strong>P</strong>, chạy producer có key và gõ 6 dòng quen thuộc:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic don-hang \
+  --reader-property parse.key=true --reader-property key.separator=:
+&gt;don-1:don #1 da dat
+&gt;don-2:don #2 da dat
+&gt;don-3:don #3 da dat
+&gt;don-1:don #1 da thanh toan
+&gt;don-2:don #2 da thanh toan
+&gt;don-1:don #1 da giao</code></pre>
+<p>Kết quả lab thật:</p>
+<table>
+  <tr><th>Cửa sổ A (kho)</th><th>Cửa sổ B (kho)</th><th>Cửa sổ T (thong-bao)</th></tr>
+  <tr>
+    <td><pre style="margin:0"><code>Partition:1  don-2  don #2 da dat
+Partition:1  don-3  don #3 da dat
+Partition:1  don-2  don #2 da thanh toan</code></pre></td>
+    <td><pre style="margin:0"><code>Partition:2  don-1  don #1 da dat
+Partition:2  don-1  don #1 da thanh toan
+Partition:2  don-1  don #1 da giao</code></pre></td>
+    <td><pre style="margin:0"><code>Partition:2  don-1  don #1 da dat
+Partition:2  don-1  don #1 da thanh toan
+Partition:2  don-1  don #1 da giao
+Partition:1  don-2  don #2 da dat
+Partition:1  don-3  don #3 da dat
+Partition:1  don-2  don #2 da thanh toan</code></pre></td>
+  </tr>
+</table>
+<div class="log">
+  <div class="p"><b>Partition 0</b><i>(trống)</i><em>← A (kho)</em></div>
+  <div class="p"><b>Partition 1</b><span>don-2 đặt</span><span>don-3 đặt</span><span>don-2 thanh toán</span><em>← A (kho)</em></div>
+  <div class="p"><b>Partition 2</b><span>don-1 đặt</span><span>don-1 thanh toán</span><span>don-1 giao</span><em>← B (kho)</em></div>
+  <div class="p"><b></b><i>cả 3 partition</i><em>← T (thong-bao)</em></div>
+</div>
+<ul>
+  <li><strong>A + B = 6 event, không trùng cái nào.</strong> Group <code>kho</code> chia việc theo partition. Không đơn nào bị giữ hàng hai lần.</li>
+  <li><strong>T một mình nhận đủ 6.</strong> Group <code>thong-bao</code> đọc độc lập, không bị group <code>kho</code> "giành" mất event.</li>
+  <li><strong>Mọi event của <code>don-1</code> do một mình B xử lý, đúng thứ tự.</strong> Key (bài 2) cộng với group (bài này) cho ta: xử lý song song <em>và</em> đúng thứ tự cho từng đơn.</li>
+</ul>
+<div class="remember"><strong>Trong một group</strong>: mỗi partition chỉ thuộc về một consumer → chia việc. <strong>Giữa các group</strong>: mỗi group đọc toàn bộ topic, độc lập → mọi service đều thấy đủ event.</div>
+
+<h2>9 · Bước 5: một người nghỉ thì sao?</h2>
+<p>Bấm <kbd>Ctrl+C</kbd> ở cửa sổ <strong>B</strong>, đợi vài giây, rồi xem danh sách thành viên ở cửa sổ <strong>P</strong>:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho --members</code></pre>
+<p>Trước khi B thoát, lab thật cho ra hai thành viên với <code>#PARTITIONS</code> là <code>2</code> và <code>1</code>. Sau khi B thoát:</p>
+<div class="expect"><pre><code>GROUP  CONSUMER-ID                       HOST        CLIENT-ID         #PARTITIONS
+kho    console-consumer-e1db3099-...     /127.0.0.1  console-consumer  3</code></pre></div>
+<p>Consumer còn lại nhận cả 3 partition. Đó là <strong>rebalance</strong>: không partition nào bị bỏ rơi. Ghi thêm một event <code>don-1:...</code> và bạn sẽ thấy nó hiện ở cửa sổ A.</p>
+
+<h2>10 · Vậy ở bài 1 consumer thuộc group nào?</h2>
+<p>Ở bài 1 ta không truyền <code>--group</code>. Khi đó console consumer tự đặt một tên group <em>ngẫu nhiên, dùng một lần</em>, ví dụ <code>console-consumer-40700</code> (lab thật đã in ra tên này trong một dòng cảnh báo). Mỗi lần chạy là một group mới, nên lần nào cũng như "một tổ mới tinh". Đó là lý do bài 1 đọc lại được nhiều lần. Bài 4 sẽ cho thấy chuyện gì xảy ra khi bạn chạy lại với <em>cùng</em> một tên group.</p>
+
+<h2>11 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Consumer group</strong> = các consumer cùng tên group. Mỗi service dùng một tên group riêng.</li>
+  <li>Trong group, mỗi partition giao cho <strong>đúng một</strong> consumer → nhiều bản chạy song song, không trùng việc.</li>
+  <li>Các group khác nhau đọc <strong>độc lập</strong>, mỗi group thấy đủ mọi event.</li>
+  <li>Consumer vào/ra → Kafka chia lại partition (<strong>rebalance</strong>).</li>
+  <li>Số partition là giới hạn số consumer <em>làm việc được</em> trong một group (xem thử thách).</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Consumer group hoạt động thế nào?"</strong>
+<p><em>"Các consumer cùng group.id tạo thành một group. Kafka giao mỗi partition cho đúng một consumer trong group, nên group chia nhau xử lý mà không trùng. Mỗi group đọc topic độc lập, nên nhiều service có thể cùng đọc một topic. Khi consumer vào hay ra, Kafka rebalance để chia lại partition. Số consumer hữu ích trong một group không vượt quá số partition."</em></p></div>
+
+<h2>12 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q3"></div>
+<script type="application/json" id="q3">[
+ {"q":"Hai consumer cùng <code>--group kho</code> đọc topic có 3 partition. Một event bất kỳ được group <code>kho</code> xử lý mấy lần?",
+  "options":["Hai lần, mỗi consumer một lần","Ba lần, mỗi partition một lần","Đúng một lần, bởi một consumer","Không lần nào, chờ tới rebalance"],
+  "answer":2,"why":"Trong group, mỗi partition chỉ giao cho một consumer, nên mỗi event chỉ một consumer trong group nhận."},
+ {"q":"Service kho (group <code>kho</code>) và service thông báo (group <code>thong-bao</code>) cùng đọc <code>don-hang</code>. Điều gì đúng?",
+  "options":["Mỗi group đều nhận đủ mọi event","Hai group chia đôi số event nhau","Group bật sau không nhận được gì","Chỉ group nhiều consumer nhất được nhận"],
+  "answer":0,"why":"Các group đọc độc lập. Bước 4: cửa sổ T (thong-bao) nhận đủ 6 event, dù A và B (kho) cũng đã nhận."},
+ {"q":"Lỡ cấu hình service kho và service thông báo <strong>chung</strong> một tên group. Hậu quả là gì?",
+  "options":["Kafka báo lỗi, từ chối kết nối","Mỗi service chỉ thấy một phần event","Cả hai service nhận gấp đôi event","Không sao, Kafka tự tách hai group"],
+  "answer":1,"why":"Chung group nghĩa là chia nhau partition. Mỗi service chỉ nhận event của những partition được giao, nên bỏ sót phần còn lại."},
+ {"q":"Group <code>kho</code> có 2 consumer, một consumer bị tắt. Partition của nó sẽ ra sao?",
+  "options":["Bỏ trống tới khi bật lại","Bị xoá khỏi topic cùng event","Chuyển sang cho group thong-bao giữ","Giao lại cho consumer còn lại"],
+  "answer":3,"why":"Rebalance: Kafka chia lại partition cho các consumer còn trong group. Bước 5: consumer còn lại nhận cả 3 partition."},
+ {"q":"(Ôn bài 2) Vì sao mọi event của <code>don-1</code> đều do cùng một consumer trong group xử lý?",
+  "options":["Vì consumer đó đã đăng ký key don-1","Vì cùng key luôn nằm chung một partition","Vì Kafka gửi event theo vòng lần lượt","Vì producer chỉ định sẵn consumer sẽ nhận"],
+  "answer":1,"why":"Cùng key → cùng partition (bài 2), và mỗi partition chỉ có một chủ trong group (bài 3). Ghép lại: một đơn luôn do một consumer xử lý, đúng thứ tự."}
+]</script>
+
+<h2>13 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Topic <code>don-hang</code> có 3 partition. Bật <strong>4</strong> consumer cùng <code>--group g4</code> (4 cửa sổ, hoặc tắt bớt các cửa sổ cũ rồi mở lại), rồi chạy:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group g4 --members</code></pre>
+<p><strong>Trước khi làm, hãy đoán:</strong> cột <code>#PARTITIONS</code> của 4 consumer sẽ là gì?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật:</p>
+<div class="expect"><pre><code>GROUP  CONSUMER-ID                    ...  #PARTITIONS
+g4     console-consumer-f05bb7ea-...  ...  0
+g4     console-consumer-8edbb7e7-...  ...  1
+g4     console-consumer-eb14d5fe-...  ...  1
+g4     console-consumer-15f40cf3-...  ...  1</code></pre></div>
+<p>Ba consumer mỗi người một partition, consumer thứ tư <strong>ngồi không</strong> (0 partition). Một partition không thể chia cho hai consumer cùng group, nên <em>số partition là trần của số consumer làm việc được</em> trong một group. Đây là lý do số partition quan trọng khi bạn muốn scale service.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Service kho cần chạy 6 bản cùng lúc để kịp xử lý. Topic <code>don-hang</code> nên có ít nhất bao nhiêu partition, và vì sao?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: dòng "KIP-848 is production-ready" mà consumer in ra mỗi lần</summary>
+<p>Việc chia partition trong group có hai "giao thức". Giao thức cũ (<em>classic</em>) do chính các consumer thương lượng với nhau. Giao thức mới (KIP-848) chuyển việc này sang broker để rebalance nhanh và êm hơn. Kafka 4.x đã sẵn sàng cho giao thức mới, nhưng console consumer vẫn mặc định dùng classic, nên nó in lời nhắc <code>Set group.protocol=consumer to try it out</code>.<a class="cite" href="https://kafka.apache.org/44/operations/consumer-rebalance-protocol/">[Consumer rebalance protocol]</a> Hành vi bạn quan sát trong bài (mỗi partition một chủ, tự chia lại) giống nhau ở cả hai giao thức.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/design/design/#consumer-position">Apache Kafka Design — Consumer Position</a>: đọc đoạn nói rằng topic gồm các partition có thứ tự, <em>"each of which is consumed by exactly one consumer within each subscribing consumer group at any given time"</em>. Câu đó tóm gọn cả bài này.</p>
+<p>Tra nhanh: <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/cli.html">Cheat sheet lệnh CLI</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "Kafka chọn consumer nào nhận partition nào theo quy tắc gì?", hay "rebalance có làm mất event không?"</p>
+
+<div class="footer-nav"><a href="0002-partition-va-key.html">← Bài 2: Partition và key</a><a href="0004-committed-offset-va-lag.html">Bài 4: Committed offset và lag →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

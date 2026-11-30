@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OutOfMemoryError: đọc lỗi và tìm thủ phạm</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>OutOfMemoryError: đọc lỗi và tìm thủ phạm</h1>
+<p class="subtitle">Bài 33 · Ưu tiên 2: debug production · Chữ sau dấu hai chấm cho biết vùng nhớ nào đầy; hai lần chụp class histogram cho biết ai làm đầy</p>
+<div class="meta"><span>~45 phút</span><span>Cần biết: <a href="0002-stack-heap-pass-by-value.html">Bài 2</a> (heap, Metaspace), <a href="0009-gc-don-rac.html">Bài 9</a> (GC, rò rỉ bộ nhớ), <a href="0015-deadlock-thread-dump.html">Bài 15</a> (jcmd), <a href="0025-comparator-treemap-cme.html">Bài 25</a> (LRU cache)</span><span>Thư mục thực hành: <code>lab/l0033</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Đọc thông báo <code>OutOfMemoryError</code> và nói được <strong>vùng nhớ nào</strong> bị đầy.</li>
+  <li>Dùng <code>jcmd GC.class_histogram</code> chụp hai lần để chỉ ra <strong>class nào đang phình ra</strong> và ai giữ nó.</li>
+  <li>Bật đúng các cờ JVM để lần OOM sau ngoài production còn để lại bằng chứng.</li>
+</ul>
+
+<h2>1 · Ôn bài 9 và bài 30 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Rò rỉ bộ nhớ trong Java là gì, khi Java đã có GC?</p>
+<p>(b) Bài 30: vì sao 4 bộ đệm 20 MB vẫn nằm trong heap dù request đã xong từ lâu?</p>
+<details><summary>Kiểm tra</summary>(a) Object không còn dùng nữa nhưng <strong>vẫn còn đường tham chiếu</strong> từ một gốc (static field, thread đang sống...), nên GC không được phép thu. (b) Thread của pool vẫn sống → <code>threadLocals</code> → mảng. Bài này dạy cách <em>tìm ra</em> những đường như vậy khi bạn không biết trước chúng ở đâu.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · OutOfMemoryError là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một <strong><code>Error</code></strong> (không phải <code>Exception</code>) mà JVM ném ra khi không cấp phát được bộ nhớ cho một yêu cầu, kể cả sau khi GC đã cố dọn. Phần chữ sau dấu hai chấm cho biết <strong>vùng nhớ nào</strong> hết chỗ.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/troubleshoot/troubleshooting-memory-leaks.html">[Oracle Troubleshooting Guide: Understand the OutOfMemoryError Exception]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Mỗi vùng nhớ của JVM đều có giới hạn (<code>-Xmx</code> cho heap, <code>-XX:MaxMetaspaceSize</code>, <code>-XX:MaxDirectMemorySize</code>...). Vượt giới hạn thì JVM phải báo, và báo rõ vùng nào để người sửa biết tìm ở đâu.</dd>
+  <dt>Gặp khi</dt><dd>(1) Rò rỉ: dữ liệu bị giữ mãi và tăng dần (cache không giới hạn, ThreadLocal, listener). (2) Một lần cấp phát quá lớn (đọc cả file 2 GB vào bộ nhớ, truy vấn không phân trang). (3) Giới hạn đặt quá nhỏ so với nhu cầu thật.</dd>
+  <dt>Đừng làm</dt><dd><code>catch (OutOfMemoryError e)</code> rồi chạy tiếp: JVM lúc đó có thể ở trạng thái hỏng (một thread chết giữa chừng, khoá chưa nhả). Cũng đừng tăng <code>-Xmx</code> ngay lập tức: nếu là rò rỉ thì tăng heap chỉ làm app chết chậm hơn.</dd>
+</dl>
+
+<h3>2.1 · Đọc chữ sau dấu hai chấm</h3>
+<p><code>BaKieuOom.java</code> gây ra ba kiểu OOM khác nhau với cùng giới hạn <code>-Xmx64m</code>:</p>
+<pre><code>cd lab/l0033
+javac BaKieuOom.java
+java -Xmx64m BaKieuOom heap
+java -Xmx64m BaKieuOom mang
+java -Xmx64m -XX:MaxDirectMemorySize=32m BaKieuOom direct</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" java.lang.OutOfMemoryError: <span class="hl">Java heap space</span>
+	at BaKieuOom.main(BaKieuOom.java:11)
+
+Exception in thread "main" java.lang.OutOfMemoryError: <span class="hl">Requested array size exceeds VM limit</span>
+	at BaKieuOom.main(BaKieuOom.java:14)
+
+Exception in thread "main" java.lang.OutOfMemoryError: <span class="hl">Cannot reserve 1048576 bytes of direct buffer memory</span> (allocated: 33554432, limit: 33554432)
+	at java.base/java.nio.Bits.reserveMemory(Bits.java:178)</code></pre></div>
+<table>
+<tr><th>Thông báo</th><th>Vùng nhớ</th><th>Nghi ngờ đầu tiên</th></tr>
+<tr><td><code>Java heap space</code></td><td>Heap (<code>-Xmx</code>)</td><td>Rò rỉ (collection không giới hạn), hoặc nạp quá nhiều dữ liệu một lúc. <strong>Hay gặp nhất</strong>: mục 3.</td></tr>
+<tr><td><code>Metaspace</code></td><td>Metaspace: thông tin class (bài 2)</td><td>Class loader cũ không được dọn sau redeploy (bài 29, 30), hoặc sinh quá nhiều class lúc chạy (proxy).</td></tr>
+<tr><td><code>... direct buffer memory</code></td><td>Bộ nhớ <em>ngoài heap</em> của <code>ByteBuffer.allocateDirect</code></td><td>Thư viện mạng/I/O (Netty...) giữ buffer không trả. Heap dump thường không thấy rõ, vì dữ liệu không nằm trong heap.</td></tr>
+<tr><td><code>Requested array size exceeds VM limit</code></td><td>Không phải đầy: một mảng to hơn mức JVM cho phép</td><td>Bug tính kích thước (tràn số, đọc độ dài sai từ dữ liệu bên ngoài).</td></tr>
+<tr><td><code>GC overhead limit exceeded</code></td><td>Heap</td><td>Gần như chỉ còn GC chạy mà thu được rất ít. Cùng nguyên nhân với "Java heap space".</td></tr>
+<tr><td><code>unable to create native thread</code></td><td>Hệ điều hành, không phải heap</td><td>Tạo quá nhiều platform thread (bài 17) hoặc chạm giới hạn của OS/container. Tăng <code>-Xmx</code> không giúp gì.</td></tr>
+</table>
+
+<div class="remember">Đọc chữ sau <code>OutOfMemoryError:</code> trước tiên. Nó quyết định bạn tìm ở đâu: heap, Metaspace, bộ nhớ ngoài heap, hay hệ điều hành. Đừng tăng <code>-Xmx</code> trước khi biết đó là rò rỉ hay thiếu thật.</div>
+
+<!-- ============================================================ -->
+<h2>3 · Tìm thủ phạm "Java heap space": hai lần chụp histogram</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Class histogram</strong>: bảng thống kê heap, mỗi dòng là một class, kèm <em>số object</em> và <em>tổng số byte</em> đang sống, xếp từ lớn tới nhỏ. Lấy bằng <code>jcmd &lt;pid&gt; GC.class_histogram</code> trên app <strong>đang chạy</strong>, không cần khởi động lại.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/specs/man/jcmd.html">[jcmd man page]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Biết "heap đầy" chưa đủ; cần biết <em>đầy bởi cái gì</em>. Một bảng tóm tắt nhỏ, lấy trong vài giây, thường đủ chỉ ra nghi phạm mà chưa cần tới heap dump hàng GB.</dd>
+  <dt>Dùng khi</dt><dd>App còn sống và bộ nhớ đang tăng dần (quan sát trên dashboard hay GC log, bài 9). Chụp <strong>hai lần cách nhau</strong> rồi so sánh.</dd>
+  <dt>Lưu ý</dt><dd>Mặc định lệnh này chạy một full GC trước khi đếm (để chỉ đếm object còn sống), nên app khựng lại một chút. Trên production, chụp vào lúc ít tải.</dd>
+</dl>
+<p><code>RoRi.java</code> giả lập một server: mỗi request lưu một phiên (~2 KB) vào <code>static Map CACHE</code> và không bao giờ xoá. Chạy nó ở terminal 1:</p>
+<pre><code>javac RoRi.java
+java -Xmx256m RoRi</code></pre>
+<div class="expect"><pre><code>pid = 115266</code></pre></div>
+<p>Ở terminal 2, chụp histogram (thay pid của bạn), chờ khoảng 5 giây, rồi chụp lần nữa:</p>
+<pre><code>jcmd 115266 GC.class_histogram | head -8
+jcmd 115266 GC.class_histogram | head -8</code></pre>
+<p>Lần 1:</p>
+<div class="expect"><pre><code> num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:         38958       31897360  [B (java.base@21.0.13.1)
+   2:         23476         563424  java.lang.String (java.base@21.0.13.1)
+   3:         16419         525408  java.util.HashMap$Node (java.base@21.0.13.1)
+   4:         15401         369624  RoRi$Phien</code></pre></div>
+<p>Lần 2, 5 giây sau:</p>
+<div class="expect"><pre><code> num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:         89158       <span class="hl">83302160</span>  [B (java.base@21.0.13.1)
+   2:         41519        1328608  java.util.HashMap$Node (java.base@21.0.13.1)
+   3:         48576        1165824  java.lang.String (java.base@21.0.13.1)
+   4:         <span class="hl">40501</span>         972024  RoRi$Phien</code></pre></div>
+<p>Đọc theo thứ tự:</p>
+<ol>
+  <li><strong><code>[B</code> đứng đầu</strong>: đó là <code>byte[]</code> (cách JVM viết tên kiểu mảng, giống trong bytecode ở bài 1). Gần như app nào cũng có <code>byte[]</code> đứng đầu, vì String cũng chứa <code>byte[]</code> bên trong (bài 4). Một mình nó chưa nói lên gì.</li>
+  <li><strong>Tìm class của chính app bạn đang tăng</strong>: <code>RoRi$Phien</code> từ 15 401 lên 40 501 object trong 5 giây, và <em>không bao giờ giảm</em> giữa các lần chụp. App bình thường thì số phiên phải lên xuống theo tải.</li>
+  <li><strong>Tìm "cái thùng" tăng cùng nhịp</strong>: <code>HashMap$Node</code> cũng tăng gần đúng bằng số phiên. Mỗi phiên nằm trong một Node của một HashMap (bài 11). Vậy nghi phạm: <em>một HashMap đang giữ các Phien</em>. Tìm trong code các <code>Map</code> chứa <code>Phien</code>: <code>static final Map&lt;String, Phien&gt; CACHE</code>, không có chỗ nào xoá.</li>
+</ol>
+<p>Cứ để chạy tiếp, khoảng 25 giây sau terminal 1 sẽ chết với <code>Java heap space</code>. Bấm Ctrl+C nếu không muốn chờ.</p>
+
+<h3>3.1 · Khi app đã chết: heap dump lúc OOM</h3>
+<p>Ngoài production, bạn thường tới nơi khi app đã chết, không kịp chụp histogram. Vì vậy hãy bật sẵn cờ để JVM tự ghi toàn bộ heap ra file <em>đúng lúc</em> OOM xảy ra:</p>
+<pre><code>javac Challenge.java
+java -Xmx64m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/app.hprof Challenge</code></pre>
+<div class="expect"><pre><code>java.lang.OutOfMemoryError: Java heap space
+<span class="hl">Dumping heap to /tmp/app.hprof ...</span>
+Heap dump file created [71147038 bytes in 0.029 secs]
+
+Exception: java.lang.OutOfMemoryError thrown from the UncaughtExceptionHandler in thread "main"</code></pre></div>
+<p>Hai điều đáng chú ý. Thứ nhất, file <code>.hprof</code> (~70 MB, bằng cỡ heap) chứa mọi object: mở bằng <a href="https://eclipse.dev/mat/">Eclipse MAT</a>, xem báo cáo "Leak Suspects" hoặc "Dominator Tree" để thấy object nào giữ nhiều bộ nhớ nhất, và đường tham chiếu từ gốc tới nó. Thứ hai, dòng cuối: heap đầy tới mức <em>in stack trace của lỗi cũng hết bộ nhớ</em>, nên không có dòng <code>at ...</code> nào. Đó là lý do không thể chỉ trông vào log khi gặp OOM.</p>
+<p>Bộ cờ nên có cho app chạy production (ví dụ trong container):<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html">[java man page]</a></p>
+<pre><code>-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/data/dumps/
+-XX:+ExitOnOutOfMemoryError</code></pre>
+<p><code>ExitOnOutOfMemoryError</code> cho JVM thoát ngay khi OOM, để Kubernetes/systemd khởi động lại một bản sạch, thay vì để một JVM "nửa sống nửa chết" tiếp tục nhận request (xem mục "Đừng làm" ở trên). Nhớ để thư mục dump trên ổ đủ chỗ: file dump lớn ngang heap.</p>
+
+<div class="remember">Heap tăng mãi: chụp <code>jcmd &lt;pid&gt; GC.class_histogram</code> hai lần → bỏ qua <code>[B</code>/String → tìm class của app <em>chỉ tăng không giảm</em> + "thùng" tăng cùng nhịp (<code>HashMap$Node</code>, <code>ArrayList</code>...). App đã chết: dùng heap dump từ <code>-XX:+HeapDumpOnOutOfMemoryError</code>, mở bằng MAT.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q33"></div>
+<script type="application/json" id="q33">[
+ {"q":"Log có <code>OutOfMemoryError: Metaspace</code> sau vài lần redeploy. Nên nghi gì đầu tiên?",
+  "options":["Cache HashMap không có giới hạn","Class loader cũ chưa được dọn","Mảng có kích thước bị âm","Tạo quá nhiều platform thread"],
+  "answer":1,
+  "why":"Metaspace chứa thông tin class. Redeploy mà loader cũ còn bị giữ (ThreadLocal, static field) thì class cũ nằm lại mãi (bài 29, 30)."},
+ {"q":"Histogram có <code>[B</code> đứng đầu với 80 MB. Kết luận đúng là gì?",
+  "options":["byte[] chắc chắn là thủ phạm rò rỉ","Phải tăng -Xmx gấp đôi ngay","Bỏ qua, tìm class của app tăng dần","String pool đã bị đầy hoàn toàn"],
+  "answer":2,
+  "why":"<code>[B</code> gần như luôn đứng đầu (String cũng chứa byte[]). Manh mối thật là class của app bạn tăng mãi giữa các lần chụp."},
+ {"q":"Vì sao phải chụp histogram <strong>hai lần</strong>?",
+  "options":["Lần đầu luôn bị JVM từ chối","Để thấy class nào tăng không giảm","Vì lệnh chỉ in nửa bảng mỗi lần","Để JIT kịp biên dịch xong code"],
+  "answer":1,
+  "why":"Một lần chụp chỉ cho biết \"đang có gì\". Hai lần cho biết <em>xu hướng</em>: class tăng đều mà không bao giờ giảm là nghi phạm rò rỉ."},
+ {"q":"App chết vì OOM lúc 3 giờ sáng, log không có stack trace. Cờ nào giúp lần sau có bằng chứng?",
+  "options":["-XX:+HeapDumpOnOutOfMemoryError","-Xint để tắt hẳn JIT compiler","-XX:MaxDirectMemorySize=32m","-XX:-OmitStackTraceInFastThrow"],
+  "answer":0,
+  "why":"JVM ghi heap dump đúng lúc OOM; mở bằng MAT để xem ai giữ bộ nhớ. (Cờ cuối, ở bài 21, giữ stack trace cho exception lặp lại, không giúp gì với OOM.)"},
+ {"q":"<code>OutOfMemoryError: unable to create native thread</code>. Tăng <code>-Xmx</code> từ 2g lên 4g có giúp không?",
+  "options":["Có, vì thread nằm trong heap","Có, vì GC sẽ chạy thưa hơn","Không, giới hạn đến từ OS/thread","Không, vì phải tắt GC trước"],
+  "answer":2,
+  "why":"Stack của platform thread nằm ngoài heap, giới hạn do hệ điều hành/container đặt. Tăng heap còn lấy bớt bộ nhớ của chỗ đó. Xem lại số thread (pool, virtual thread, bài 17)."},
+ {"q":"(Ôn bài 25) Cách nào biến <code>HashMap</code> làm cache thành cache tự bỏ phần tử cũ khi quá 1000?",
+  "options":["Gọi System.gc() sau mỗi lần put","Đổi HashMap sang ConcurrentHashMap","Khai báo field là static final","LinkedHashMap có removeEldestEntry"],
+  "answer":3,
+  "why":"<code>LinkedHashMap(..., true)</code> + override <code>removeEldestEntry</code> trả về <code>size() &gt; 1000</code> = LRU cache. Đó là lời giải thử thách bên dưới."}
+]</script>
+
+<h2>5 · Thử thách: chữa cache rò rỉ</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có cùng lỗi với <code>RoRi</code>, nhưng chạy 200 000 request rồi dừng. Với <code>-Xmx64m</code> nó chết giữa chừng:</p>
+<pre><code>java -Xmx64m Challenge</code></pre>
+<div class="expect"><pre><code>Exception: java.lang.OutOfMemoryError thrown from the UncaughtExceptionHandler in thread "main"</code></pre></div>
+<p>Nhiệm vụ:</p>
+<ol>
+  <li>Chạy lại với <code>-XX:+HeapDumpOnOutOfMemoryError</code> (như mục 3.1) và đọc thông báo: đây là kiểu OOM nào trong bảng mục 2.1?</li>
+  <li>Sửa <strong>khai báo <code>CACHE</code></strong> (và import nếu cần) thành LRU cache chỉ giữ 1000 phiên gần nhất (bài 25). Không sửa <code>main</code>.</li>
+  <li>Biên dịch lại, chạy <code>java -Xmx64m Challenge</code> tới khi in ra dòng <code>ĐẠT</code>.</li>
+  <li>Trả lời một câu: cache trong ứng dụng thật nên được giới hạn theo những tiêu chí nào?</li>
+</ol>
+<details><summary>Xem lời giải</summary>
+<pre><code>import java.util.LinkedHashMap;
+
+static final Map&lt;String, Phien&gt; CACHE = new LinkedHashMap&lt;&gt;(16, 0.75f, true) {
+    @Override protected boolean removeEldestEntry(Map.Entry&lt;String, Phien&gt; cu) { return size() &gt; 1_000; }
+};</code></pre>
+<div class="expect"><pre><code>ĐẠT       chạy hết 200000 request, cache còn 1000 phiên</code></pre></div>
+<p>(1) <code>Java heap space</code>. (4) Giới hạn theo <strong>số lượng</strong> (như trên), theo <strong>thời gian sống</strong> (phiên quá 30 phút thì bỏ), hoặc theo <strong>tổng dung lượng</strong>. Trong app thật, nên dùng thư viện cache như Caffeine (Spring Boot hỗ trợ sẵn qua <code>spring-boot-starter-cache</code>) thay vì tự viết.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: theo dõi bộ nhớ ngoài heap bằng Native Memory Tracking</summary>
+<p>Histogram và heap dump chỉ thấy <em>heap</em>. Khi tiến trình Java chiếm nhiều RAM hơn hẳn <code>-Xmx</code> (container bị hệ điều hành giết, "OOMKilled", mà không có OutOfMemoryError nào), phần dư nằm ngoài heap: Metaspace, stack của thread, code cache của JIT (bài 8), direct buffer. Bật Native Memory Tracking để xem từng phần:</p>
+<pre><code>java -XX:NativeMemoryTracking=summary -Xmx256m RoRi
+jcmd &lt;pid&gt; VM.native_memory summary | grep -E '^-\s+(Java Heap|Class|Thread|Code|GC) '</code></pre>
+<div class="expect"><pre><code>-                 Java Heap (reserved=262144KB, committed=262144KB)
+-                     Class (reserved=1048672KB, committed=224KB)
+-                    Thread (reserved=19512KB, committed=884KB)
+-                      Code (reserved=247756KB, committed=7620KB)
+-                        GC (reserved=65659KB, committed=65659KB)</code></pre></div>
+<p><code>reserved</code> là phần đã "giữ chỗ" trong không gian địa chỉ, <code>committed</code> là phần thật sự dùng RAM. Để ý dòng <code>GC</code>: riêng bộ thu gom rác đã dùng ~64 MB RAM ngoài heap 256 MB.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/troubleshoot/diagnostic-tools.html">[Oracle: Native Memory Tracking]</a> Đây là bước đầu tiên khi "app Java dùng 3 GB RAM mà <code>-Xmx</code> chỉ 1 GB".</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/troubleshoot/troubleshooting-memory-leaks.html">Oracle Java 21 Troubleshooting Guide, chương "Troubleshoot Memory Leaks"</a>: giải thích từng thông báo OutOfMemoryError và cách chẩn đoán. Sau đó tập mở heap dump bằng <a href="https://eclipse.dev/mat/">Eclipse MAT</a>: mở file <code>.hprof</code> của thử thách, chọn "Leak Suspects Report".</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0034-weak-soft-reference.html">Bài 34: Weak và Soft reference</a>, cách giữ object mà không làm rò bộ nhớ.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Container bị OOMKilled mà không có OutOfMemoryError là sao?", "Đặt -Xmx bao nhiêu phần trăm RAM của container?", "Đọc Dominator Tree trong MAT thế nào?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0032-semaphore-latch-lock.html">← Bài 32: Semaphore, CountDownLatch, ReentrantLock</a><a href="0034-weak-soft-reference.html">Bài 34: Weak và Soft reference →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

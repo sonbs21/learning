@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mốc 5 · Giỏ hàng</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Mốc dự án 5: giỏ hàng nhiều dòng, tồn kho, phân trang</h1>
+<p class="subtitle">Bài 36 · Áp dụng bài 30–35 vào <code>shop/</code>: <code>OrderItem</code>, trừ kho trong transaction, <code>GET /orders</code> phân trang không N+1</p>
+<div class="meta"><span>~4 giờ, chia nhiều buổi</span><span>Cần: <a href="0029-moc-4-quan-he-va-test.html">Mốc 4</a> đạt, bài <a href="0030-transactional.html">30</a>–<a href="0035-phan-trang-pageable.html">35</a></span><span>Thư mục dự án: <code>shop/</code></span></div>
+
+<div class="callout"><strong>Lưu ý quan trọng:</strong> Mốc này <strong>đổi API đơn hàng</strong> (một đơn có nhiều dòng). Vì vậy phần đơn hàng của <code>kiem-tra.sh</code>, <code>kiem-tra-3.sh</code>, <code>kiem-tra-4.sh</code> sẽ không còn đúng. <code>kiem-tra-5.sh</code> thay thế chúng, và tự kiểm tra lại phần sản phẩm, lỗi, phân trang. Trước khi bắt đầu, nên <code>git commit</code> bản Mốc 4 của bạn để có chỗ quay lại.</div>
+
+<h2>1 · Đề bài</h2>
+<ol>
+  <li><strong>Tồn kho</strong>: <code>Product</code> có thêm <code>stock</code>. JSON sản phẩm: <code>{"id":1,"name":"Áo thun","price":150000,"stock":10}</code>. Dữ liệu mẫu: Áo thun 150000 (kho 10), Quần jean 450000 (kho 5), Mũ lưỡi trai 90000 (kho 20). POST/PUT sản phẩm nhận thêm <code>stock</code> (không âm).</li>
+  <li><strong>Giỏ hàng</strong> (bài 33): <code>POST /orders</code> nhận <code>{"items":[{"productId":1,"quantity":2},{"productId":3,"quantity":1}]}</code>.
+    <ul>
+      <li><code>items</code> không được rỗng; mỗi dòng: <code>productId</code> bắt buộc, <code>quantity</code> 1–5. Sai → 400 có <code>fields</code>.</li>
+      <li>Không có sản phẩm → 404. Không đủ hàng → <strong>409</strong>.</li>
+      <li>Mỗi dòng lưu <strong>giá lúc mua</strong> (<code>price</code>); <code>subtotal</code> là tổng các dòng; phí ship và <code>total</code> như cũ.</li>
+    </ul></li>
+  <li><strong>Trừ kho, tất cả hoặc không gì cả</strong> (bài 30): đặt hàng thành công thì kho giảm. Nếu <em>một</em> dòng không đủ hàng, cả đơn bị từ chối và <strong>không dòng nào bị trừ kho</strong>.</li>
+  <li><strong>Phân trang</strong> (bài 35): <code>GET /orders?page=&amp;size=&amp;sort=</code> trả <code>{"content":[…],"page":{…}}</code> (<code>VIA_DTO</code>). <code>GET /orders/{id}</code> trả một đơn kèm dòng hàng.</li>
+  <li><strong>Không N+1, không phân trang trong bộ nhớ</strong>: <code>GET /orders?size=10</code> với 4 đơn tốn tối đa 3 câu <code>select</code>, và log không có cảnh báo <code>HHH90003004</code>.</li>
+  <li>Xoá sản phẩm đã nằm trong một đơn → vẫn 409 (Mốc 4). Test: ≥ 6, có <code>@WebMvcTest</code>, <code>@SpringBootTest</code>, không ghi vào <code>./data</code>.</li>
+</ol>
+<p>JSON một đơn hàng (kết quả thật từ bản giải của teacher):</p>
+<div class="expect"><pre><code>POST /orders {"items":[{"productId":1,"quantity":2},{"productId":3,"quantity":1}]}
+→ 201 {"id":1,"items":[{"quantity":2,"price":150000,"productId":1,"productName":"Áo thun","lineTotal":300000},
+                      {"quantity":1,"price":90000,"productId":3,"productName":"Mũ lưỡi trai","lineTotal":90000}],
+       "subtotal":390000,"shippingFee":30000,"total":420000}
+
+POST /orders {"items":[{"productId":1,"quantity":1},{"productId":2,"quantity":1}]}    (Quần jean đã hết)
+→ 409 {"error":"Không đủ hàng: Quần jean còn 0"}
+GET /products/1 → {"id":1,"name":"Áo thun","price":150000,"stock":8}               ← không bị trừ thêm
+
+POST /orders {"items":[{"productId":1,"quantity":6}]}
+→ 400 {"error":"Dữ liệu không hợp lệ","fields":{"items[0].quantity":"Số lượng từ 1 đến 5"}}
+
+GET /orders?page=0&amp;size=2&amp;sort=id,desc
+→ 200 {"content":[{"id":4,...},{"id":3,...}],"page":{"size":2,"number":0,"totalElements":4,"totalPages":2}}</code></pre></div>
+<p>Thứ tự các field trong JSON không quan trọng; tên field và giá trị thì có.</p>
+
+<h2>2 · Gợi ý</h2>
+<details><summary>① Mô hình dữ liệu</summary>
+<pre><code>Product      + int stock;  void take(int quantity)  // không đủ → ném ConflictException (409)
+OrderItem    @ManyToOne Order order; @ManyToOne Product product; int quantity; long price  // price chép lúc tạo
+             getter: getProductId(), getProductName(), getQuantity(), getPrice(), getLineTotal()
+             không viết getOrder(): JSON của dòng hàng không cần đơn cha (đơn cha đã bao ngoài nó)
+Order        @OneToMany(mappedBy = "order", cascade = CascadeType.ALL) List&lt;OrderItem&gt; items
+             long subtotal, shippingFee, total;  void addItem(Product p, int quantity)  // gắn cả hai phía</code></pre>
+<p>Bỏ hẳn các field cũ <code>product</code>, <code>quantity</code> trong <code>Order</code>. Database dev cũ không còn khớp: xoá <code>shop/data/</code> một lần (máy chấm luôn làm vậy).</p>
+<p>Kiểm tra "sản phẩm có trong đơn nào không" giờ chuyển sang <code>OrderItemRepository.existsByProduct_Id</code> (gạch dưới như Mốc 4).</p>
+</details>
+
+<details><summary>② Validation cho danh sách</summary>
+<pre><code>public record NewOrder(@NotEmpty(message = "Giỏ hàng trống") List&lt;@Valid NewOrderItem&gt; items) {}
+public record NewOrderItem(@NotNull Long productId, @Min(1) @Max(5) int quantity) {}</code></pre>
+<p><code>@Valid</code> đặt <em>bên trong</em> <code>List&lt;…&gt;</code> để Bean Validation kiểm tra từng phần tử. Tên field lỗi khi đó có chỉ số: <code>"items[0].quantity"</code> (kết quả thật ở trên). <code>@NotEmpty</code> bắt cả <code>[]</code> lẫn thiếu hẳn <code>items</code> (máy chấm gửi <code>{"quantity":1}</code> và nhận 400).</p>
+</details>
+
+<details><summary>③ Đặt hàng trong một transaction</summary>
+<pre><code>@Transactional
+public Order place(List&lt;NewOrderItem&gt; lines) {
+    Order order = new Order();
+    for (NewOrderItem line : lines) {
+        Product p = productService.findById(line.productId()).orElseThrow(...);   // 404
+        p.take(line.quantity());          // dirty checking (bài 30): không cần save product
+        order.addItem(p, line.quantity());
+    }
+    order.setShippingFee(shipping.feeFor(order.getSubtotal()));
+    return orders.save(order);            // cascade lưu luôn các dòng (bài 33)
+}</code></pre>
+<p>Dòng 2 không đủ hàng → <code>ConflictException</code> (unchecked) → rollback → dòng 1 không bị trừ. Viết một <code>@SpringBootTest</code> cho đúng tình huống này: đó là luật quan trọng nhất của mốc.</p>
+<p>Bẫy cần nhớ: nếu quên <code>@Transactional</code> mà dựa vào dirty checking như trên, đơn thành công vẫn trả 201 nhưng <strong>kho không giảm</strong>, vì không có transaction thì không ai theo dõi entity (thử thách bài 30).</p>
+</details>
+
+<details><summary>④ Phân trang mà không N+1: cái bẫy lớn nhất của mốc (đã chạy thật)</summary>
+<p>Controller trả <code>Page&lt;Order&gt;</code> từ <code>orders.findAll(pageable)</code>. Jackson đọc <code>getItems()</code> của từng đơn (nhờ <code>open-in-view</code>, bài 32). Với 4 đơn, kết quả thật:</p>
+<div class="expect"><pre><code>Hibernate: select o1_0.id,o1_0.shipping_fee,... from orders o1_0 offset ? rows fetch first ? rows only
+Hibernate: select i1_0.order_id,... from order_item i1_0 left join product p1_0 ... <span class="bad-hl">where i1_0.order_id=?</span>
+Hibernate: select i1_0.order_id,... from order_item i1_0 left join product p1_0 ... <span class="bad-hl">where i1_0.order_id=?</span>
+Hibernate: select i1_0.order_id,... ... where i1_0.order_id=?
+Hibernate: select i1_0.order_id,... ... where i1_0.order_id=?</code></pre></div>
+<p>N+1 (bài 25). Phản xạ đầu tiên là lấy kèm bằng <code>@EntityGraph(attributePaths = {"items", "items.product"})</code> trên <code>findAll(Pageable)</code>. Kết quả thật:</p>
+<div class="expect"><pre><code>WARN ... org.hibernate.orm.query : <span class="bad-hl">HHH90003004: firstResult/maxResults specified with collection fetch; applying in memory</span>
+Hibernate: select o1_0.id,i1_0.order_id,... from orders o1_0 left join order_item i1_0 on ... left join product ...   ← không còn offset!</code></pre></div>
+<p>Dịch: <em>"có phân trang mà lại lấy kèm một danh sách; sẽ phân trang trong bộ nhớ"</em>. Join một danh sách làm mỗi đơn chiếm nhiều dòng SQL, nên database không thể "lấy 10 đơn" bằng <code>offset/fetch first</code> được nữa. Hibernate đành tải <strong>mọi đơn</strong> về rồi cắt trang trong Java: đúng thứ bài 35 muốn tránh. Câu hỏi cuối của bài 35 chính là cái bẫy này.</p>
+<p>Cách sửa gọn nhất: giữ <code>findAll(pageable)</code> bình thường, và bảo Hibernate tải các danh sách LAZY <em>theo lô</em>:<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#fetching-batch">[Hibernate: Batch fetching]</a><a class="cite" href="https://docs.spring.io/spring-boot/3.5/how-to/data-access.html#howto.data-access.jpa-properties">[Spring Boot: spring.jpa.properties.*]</a></p>
+<pre><code># application.properties
+spring.jpa.properties.hibernate.default_batch_fetch_size=50</code></pre>
+<div class="expect"><pre><code>Hibernate: select o1_0.id,... from orders o1_0 offset ? rows fetch first ? rows only
+Hibernate: select i1_0.order_id,... from order_item i1_0 left join product p1_0 ... <span class="hl">where i1_0.order_id in (?,?,?,?,?,?,?,?,?,?,...</span></code></pre></div>
+<p>Hai câu: một câu lấy đúng một trang đơn (database phân trang), một câu lấy dòng hàng của <em>tất cả</em> các đơn trong trang bằng <code>in (…)</code>. Số câu không tăng theo số đơn. (Câu <code>count</code> không xuất hiện vì trang chưa đầy, bài 35.)</p>
+</details>
+
+<details><summary>⑤ Các bài cần xem lại</summary>
+<ul>
+  <li>Cascade, <code>mappedBy</code>, <code>addItem</code> gắn hai phía: <a href="0033-one-to-many-cascade.html">bài 33</a>.</li>
+  <li>Rollback, dirty checking, checked exception: <a href="0030-transactional.html">bài 30</a>.</li>
+  <li><code>VIA_DTO</code>, <code>sort=id,desc</code>: <a href="0035-phan-trang-pageable.html">bài 35</a>.</li>
+  <li>Test không ghi <code>./data</code>, đọc id từ response: <a href="0029-moc-4-quan-he-va-test.html">Mốc 4</a>, <a href="0028-test-ca-ung-dung-springboottest.html">bài 28</a>.</li>
+</ul>
+</details>
+
+<h2>3 · Tự chấm</h2>
+<pre><code>cd shop
+bash kiem-tra-5.sh</code></pre>
+<p>Tắt server của bạn trước. Script tự bật/tắt server, <strong>xoá <code>shop/data/</code></strong>, chạy chưa tới 15 giây. Có 4 phần: test tự động; 17 request về sản phẩm, giỏ hàng, tồn kho, lỗi; phân trang và đếm câu <code>select</code>; đọc code (<code>OrderItem</code> có <code>@ManyToOne</code>, <code>Order</code> có <code>mappedBy</code>, <code>OrderService</code> có <code>@Transactional</code>).</p>
+<p>Ba kết quả thật để đối chiếu:</p>
+<div class="expect"><pre><code># Bản còn hình dạng Mốc 4 (đơn một sản phẩm):
+Kết quả: 11/30 đạt.
+
+# Bản đúng hết, chỉ thiếu default_batch_fetch_size:
+  ✘ GET /orders?size=10 (4 đơn) tốn <span class="bad-hl">5</span> câu select (cần ≤ 3)
+Kết quả: 29/30 đạt.
+
+# Bản dùng @EntityGraph lấy kèm items cùng Pageable:
+  ✘ Log có <span class="bad-hl">HHH90003004</span>: Hibernate phân trang trong bộ nhớ (tải mọi đơn rồi mới cắt trang)
+Kết quả: 29/30 đạt.</code></pre></div>
+<p>Khi hoàn thành (bản giải của teacher):</p>
+<div class="expect"><pre><code>== Phần 1: test tự động
+  ✔ mvn test: mọi test đều xanh
+  ✔ Test không đụng tới database dev (./data)
+  ✔ Có test @WebMvcTest
+  ✔ Có test @SpringBootTest
+  ✔ Có 6 test (cần ≥ 6)
+
+== Phần 2: sản phẩm có tồn kho, giỏ hàng nhiều dòng
+  ✔ GET /products/1
+  ...
+  ✔ POST /orders {"items":[{"productId":1,"quantity":1},{"productId":2,"quantity":1}]}
+  ✔ GET /products/1
+  ...
+== Phần 3: phân trang và số câu SQL
+  ...
+  ✔ GET /orders?size=10 (4 đơn) tốn 2 câu select (cần ≤ 3, không N+1)
+
+== Phần 4: đọc code
+  ✔ OrderItem có @ManyToOne
+  ✔ Order có @OneToMany(mappedBy = …)
+  ✔ OrderService có @Transactional
+
+Kết quả: 30/30 đạt.
+Hoàn thành Mốc 5! Báo teacher để được review code.</code></pre></div>
+
+<h2>4 · Nộp bài</h2>
+<div class="lab">
+<p>Đạt 30/30 thì nhắn teacher <em>"Xong Mốc 5"</em>. Câu hỏi review có thể gồm:</p>
+<ul>
+  <li>Vì sao dòng hàng lưu <code>price</code>, còn <code>productName</code> thì lấy từ sản phẩm? Nếu đổi giá sản phẩm, <code>subtotal</code> của đơn cũ có đổi không?</li>
+  <li>Hai khách cùng lúc đặt chiếc áo cuối cùng. Code của bạn có thể bán âm kho không? (Từ khoá để hỏi tiếp: <em>optimistic locking</em>, <code>@Version</code>.)</li>
+  <li>Vì sao <code>@EntityGraph</code> chạy tốt ở bài 25 (danh sách đơn, quan hệ <code>@ManyToOne</code>) mà lại sinh cảnh báo ở đây?</li>
+</ul>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://vladmihalcea.com/hibernate-query-fail-on-pagination-over-collection-fetch/">Vlad Mihalcea: pagination over collection fetch</a>. Đọc sau khi đã gặp cảnh báo ở gợi ý ④. Về batch fetching: <a href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#fetching-batch">Hibernate User Guide: Batch fetching</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/testing.html">Cheat sheet test</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Bí ở đâu cứ hỏi teacher (Claude), kèm output của máy chấm và file log nó chỉ tới (<code>target/kiem-tra-5.log</code>, <code>target/kiem-tra-5-test.log</code>). Muốn được gợi ý thêm mà chưa muốn xem đáp án cũng được.</p>
+
+<div class="footer-nav"><a href="0035-phan-trang-pageable.html">← Bài 35: Phân trang</a><a href="0037-auto-configuration.html">Bài 37: Auto-configuration →</a></div>
+</body>
+</html>

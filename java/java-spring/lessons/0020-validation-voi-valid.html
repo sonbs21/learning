@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 20 · Validation</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Chặn dữ liệu sai bằng <code>@Valid</code></h1>
+<p class="subtitle">Bài 20 · Viết luật kiểm tra ngay trên DTO bằng annotation, Spring tự trả 400 trước khi code của bạn chạy</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0010-rest-api-post-json.html">bài 10</a> (thiếu field không báo lỗi), <a href="0013-chia-tang-controller-service-repository.html">bài 13</a> (luật ở service)</span><span>Thư mục thực hành: <code>lab/l0020</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 10:</strong> Gửi <code>{"name":"Mũ"}</code> (thiếu <code>price</code>, kiểu <code>long</code>) vào <code>POST /products</code> thì nhận được gì?
+<details><summary>Xem lại</summary><p><code>201 Created</code>, và sản phẩm có <code>"price":0</code>, tức là một chiếc mũ miễn phí. Spring chỉ kiểm tra JSON có đúng cú pháp không, không kiểm tra dữ liệu có hợp lý không. Bài 10 đã gọi tên việc còn thiếu: <strong>validation</strong>. Bài này làm việc đó.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Gắn ràng buộc (<code>@NotBlank</code>, <code>@Positive</code>, <code>@Max</code>…) lên các field của DTO.</li>
+  <li>Bật kiểm tra bằng <code>@Valid</code>, và thấy Spring tự trả <code>400</code>.</li>
+  <li>Đọc lỗi <code>MethodArgumentNotValidException</code> trong log: field nào, giá trị nào, thông báo gì.</li>
+  <li>Biết validation khác "luật ở service" (bài 13) chỗ nào.</li>
+</ul>
+
+<h2>1 · Hai loại kiểm tra</h2>
+<p>Ở bài 13, ta viết <code>if (price &lt;= 0) throw …</code> trong service. Cách đó vẫn đúng. Nhưng có một loại kiểm tra đơn giản hơn, chỉ cần nhìn vào <em>từng field</em> là biết đúng sai: tên có trống không, giá có dương không, email có đúng dạng không. Loại này nên chặn ngay ở cửa, trước khi dữ liệu vào tới service.</p>
+
+<div class="analogy"><p>Ở quầy nhận hồ sơ, nhân viên kiểm tra <strong>tờ đơn</strong> trước: ô họ tên có để trống không, ngày sinh có đúng dạng không. Thiếu là trả lại ngay, chưa cần chuyển vào trong. Đó là <strong>validation</strong>. Còn chuyện "người này đã có hồ sơ chưa", "còn suất không" thì phải vào trong mới biết. Đó là <strong>luật nghiệp vụ</strong> ở service.</p></div>
+
+<table>
+  <tr><th></th><th>Validation (bài này)</th><th>Luật nghiệp vụ (bài 13)</th></tr>
+  <tr><td>Hỏi gì</td><td>Dữ liệu có <em>đúng dạng</em> không?</td><td>Việc này có <em>được phép</em> không?</td></tr>
+  <tr><td>Ví dụ</td><td>Tên không trống, giá &gt; 0, số lượng 1–5</td><td>Sản phẩm có tồn tại không, còn hàng không</td></tr>
+  <tr><td>Cần database?</td><td>Không, chỉ nhìn chính dữ liệu</td><td>Thường là có</td></tr>
+  <tr><td>Đặt ở đâu</td><td>Annotation trên DTO</td><td>Code trong service</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Bean Validation</span> (Jakarta Validation) là một chuẩn gồm các annotation ràng buộc như <code>@NotBlank</code>, <code>@Positive</code>, <code>@Max</code>, <code>@Email</code>. Hibernate Validator là thư viện cài đặt chuẩn đó. Spring gọi nó khi tham số controller có <code>@Valid</code>.<a class="cite" href="https://docs.spring.io/spring-boot/reference/io/validation.html">[Spring Boot: Validation]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để không phải viết hàng chục dòng <code>if (… == null || ….isBlank())</code> lặp đi lặp lại ở mọi controller.</dd>
+  <dt>Dùng khi</dt><dd>Kiểm tra dữ liệu client gửi lên (DTO của <code>@RequestBody</code>), mỗi field xét riêng.</dd>
+  <dt>Không dùng khi</dt><dd>Luật cần hỏi database hoặc phụ thuộc trạng thái hệ thống ("sản phẩm còn hàng không"). Luật đó vẫn ở service.</dd>
+</dl>
+
+<h2>2 · Xem code trong lab</h2>
+<p><code>lab/l0020</code> là lab bài 12 (CRUD, chưa có luật nào) cộng thêm 2 thứ:</p>
+<pre><code>&lt;!-- pom.xml --&gt;
+&lt;artifactId&gt;<span class="hl">spring-boot-starter-validation</span>&lt;/artifactId&gt;   ← kéo về Hibernate Validator</code></pre>
+<pre><code>public record NewProduct(
+        <span class="hl">@NotBlank(message = "Tên sản phẩm không được trống")</span> String name,
+        <span class="hl">@Positive(message = "Giá phải lớn hơn 0")</span> long price) {
+}</code></pre>
+<table>
+  <tr><th>Annotation</th><th>Đạt khi</th></tr>
+  <tr><td><code>@NotBlank</code></td><td>Chuỗi khác <code>null</code>, và có ít nhất một ký tự không phải dấu cách</td></tr>
+  <tr><td><code>@Positive</code></td><td>Số &gt; 0</td></tr>
+  <tr><td><code>@Max(100)</code> / <code>@Min(1)</code></td><td>Số ≤ 100 / số ≥ 1</td></tr>
+  <tr><td><code>@Size(max = 50)</code></td><td>Độ dài chuỗi (hoặc số phần tử danh sách) ≤ 50</td></tr>
+</table>
+<p>Danh sách đầy đủ có trong <a href="https://jakarta.ee/specifications/bean-validation/3.0/jakarta-bean-validation-spec-3.0.html#builtinconstraints">chuẩn Jakarta Validation</a>. <code>message</code> là câu thông báo khi không đạt.</p>
+
+<h2>3 · Bước 1: chỉ có annotation thôi</h2>
+<p><strong>Terminal 1:</strong></p>
+<pre><code>cd lab/l0020
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Terminal 2.</strong> <strong>Đoán trước:</strong> có annotation <code>@Positive</code> rồi, gửi giá âm thì sao?</p>
+<pre><code>curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":-5}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"  ","price":90000}'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 201</span>
+{"id":3,"name":"Mũ","price":-5}
+
+<span class="bad-hl">HTTP/1.1 201</span>
+{"id":4,"name":"  ","price":90000}</code></pre></div>
+<p><strong>Không có gì xảy ra.</strong> Giống bài 2: annotation chỉ là nhãn dán, tự nó không chạy gì. Phải có ai đó <em>đọc</em> nhãn và xử lý. Ở đây, người đọc là Spring, và Spring chỉ đọc khi bạn bảo.</p>
+
+<h2>4 · Bước 2: bật kiểm tra bằng <code>@Valid</code></h2>
+<p>Tắt server. Trong <code>ProductController.java</code>, sửa method <code>create</code>:</p>
+<pre><code>import jakarta.validation.Valid;
+...
+public Product create(<span class="hl">@Valid</span> @RequestBody NewProduct request) {</code></pre>
+<p>Chạy lại server, rồi gửi lần lượt. <strong>Đoán trước</strong> status của từng lệnh:</p>
+<pre><code>curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":-5}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ"}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"price":90000}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":90000}'</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 400   {"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}   ← giá -5
+HTTP/1.1 400   {"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}   ← <span class="hl">thiếu price</span>
+HTTP/1.1 400   {"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}   ← thiếu name
+HTTP/1.1 201   {"id":3,"name":"Mũ","price":90000}                                        ← hợp lệ</code></pre></div>
+<p>Lệnh thứ hai là lỗi "nguy hiểm nhất" của bài 10: thiếu <code>price</code> mà vẫn 201. Giờ nó bị chặn. Jackson vẫn đặt <code>price = 0</code> như cũ, nhưng <code>@Positive</code> thấy 0 không lớn hơn 0. Thiếu <code>name</code> thì <code>name = null</code>, và <code>@NotBlank</code> không chấp nhận <code>null</code>.</p>
+
+<h2>5 · Bước 3: đọc log để biết sai ở đâu</h2>
+<p>Body chỉ ghi "Bad Request". Như bài 11, lý do thật nằm ở terminal 1. Với lệnh thứ nhất (giá -5):</p>
+<div class="expect"><pre><code>WARN ... Resolved [org.springframework.web.bind.<span class="hl">MethodArgumentNotValidException</span>: Validation failed for argument [0]
+in public dev.lab.Product dev.lab.ProductController.create(dev.lab.NewProduct):
+[Field error in object 'newProduct' on <span class="hl">field 'price'</span>: <span class="hl">rejected value [-5]</span>; codes [Positive.newProduct.price, ...];
+... <span class="hl">default message [Giá phải lớn hơn 0]</span>] ]</code></pre></div>
+<p>Dịch từng cụm:</p>
+<table>
+  <tr><th>Cụm</th><th>Nghĩa</th></tr>
+  <tr><td><code>MethodArgumentNotValidException</code></td><td>"Tham số của method không hợp lệ": tên exception Spring ném khi <code>@Valid</code> không đạt</td></tr>
+  <tr><td><code>Validation failed for argument [0] in … create(NewProduct)</code></td><td>Kiểm tra thất bại ở tham số đầu tiên (đếm từ 0) của <code>create</code></td></tr>
+  <tr><td><code>field 'price': rejected value [-5]</code></td><td>Field <code>price</code>, giá trị bị từ chối là -5</td></tr>
+  <tr><td><code>default message [Giá phải lớn hơn 0]</code></td><td>Đúng câu bạn viết trong <code>message</code></td></tr>
+</table>
+<p>Gửi <code>{"name":"","price":0}</code> thì log ghi <code>with 2 errors</code> và liệt kê <strong>cả hai</strong> field. Validation kiểm tra hết mọi field rồi mới báo, không dừng ở lỗi đầu tiên. Rất tiện cho người dùng form: sửa một lần là xong.</p>
+<div class="remember">Lỗi validation xảy ra <strong>trước khi</strong> method <code>create</code> chạy. Code trong method (và service) chỉ nhận được dữ liệu đã đạt. Câu thông báo hiện chỉ có trong log. <a href="0022-tra-loi-validation-tung-field.html">Bài 22</a> sẽ đưa nó vào body JSON cho client đọc.</div>
+
+<h2>6 · Bước 4 (thí nghiệm): PUT có được bảo vệ không?</h2>
+<p><code>update</code> cũng nhận <code>NewProduct</code>, nhưng bạn chưa thêm <code>@Valid</code> vào đó. <strong>Đoán trước:</strong></p>
+<pre><code>curl -i -X PUT http://localhost:8080/products/1 -H 'Content-Type: application/json' -d '{"name":"","price":-1}'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 200</span>
+{"id":1,"name":"","price":-1}</code></pre></div>
+<p>Lọt qua. Annotation nằm trên DTO, nhưng <strong>việc kiểm tra chỉ chạy ở tham số nào có <code>@Valid</code></strong>. Mỗi endpoint nhận dữ liệu phải tự gắn. Đây là lỗi rất hay gặp trong dự án thật.</p>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Thêm <code>spring-boot-starter-validation</code>. Gắn ràng buộc lên field của DTO: <code>@NotBlank</code>, <code>@Positive</code>, <code>@Min</code>/<code>@Max</code>, <code>@Size</code>, kèm <code>message</code>.</li>
+  <li>Chỉ có annotation thì không có gì xảy ra. Phải có <code>@Valid</code> trước <code>@RequestBody</code>, và ở <strong>từng</strong> endpoint.</li>
+  <li>Không đạt → <code>MethodArgumentNotValidException</code> → 400, method không chạy. Log liệt kê mọi field sai.</li>
+  <li>Validation = đúng dạng (nhìn từng field). Luật nghiệp vụ (cần database, trạng thái) vẫn ở service.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q20"></div>
+<script type="application/json" id="q20">[
+ {"q":"DTO có <code>@Positive long price</code>, controller viết <code>create(@RequestBody NewProduct r)</code> (không có <code>@Valid</code>). Gửi giá -5 thì sao?",
+  "options":["400, vì giá âm vi phạm @Positive","500, vì Spring không đọc được","201, vì không ai kích hoạt kiểm tra","415, vì thiếu kiểu dữ liệu đúng"],
+  "answer":2,"why":"Annotation chỉ là nhãn. Chỉ khi tham số có <code>@Valid</code> thì Spring mới chạy kiểm tra."},
+ {"q":"Có <code>@Valid</code>. Gửi <code>{\"name\":\"Mũ\"}</code>, thiếu <code>price</code>. Vì sao bị 400?",
+  "options":["price thành 0, @Positive không chấp nhận","Jackson báo lỗi thiếu field bắt buộc","Spring tự từ chối JSON thiếu field","@NotBlank kiểm tra cả field price"],
+  "answer":0,"why":"Jackson vẫn đặt <code>long</code> thiếu thành 0 như bài 10. Chính <code>@Positive</code> bắt được giá trị 0."},
+ {"q":"Luật nào <strong>không</strong> nên viết bằng annotation validation trên DTO?",
+  "options":["Tên sản phẩm không được để trống","Số lượng đặt phải từ 1 đến 5","Giá phải lớn hơn không đồng","Sản phẩm có id này phải tồn tại"],
+  "answer":3,"why":"Kiểm tra tồn tại cần hỏi database: đó là luật nghiệp vụ, thuộc service. Ba luật kia chỉ cần nhìn chính field."},
+ {"q":"Gửi <code>{\"name\":\"\",\"price\":0}</code> với <code>@Valid</code>. Log báo mấy lỗi?",
+  "options":["Một, dừng ở field đầu tiên sai","Hai, liệt kê cả name và price","Không lỗi nào, vì 0 là hợp lệ","Một, chỉ báo lỗi của field name"],
+  "answer":1,"why":"Validation kiểm tra mọi field rồi báo tất cả: <code>with 2 errors</code>."},
+ {"q":"<em>(Ôn bài 11)</em> Body lỗi chỉ ghi <code>\"error\":\"Bad Request\"</code>. Muốn biết field nào sai, xem ở đâu?",
+  "options":["Header Allow của response","Mã status trong response","File application.properties","Log của server ở terminal 1"],
+  "answer":3,"why":"Spring Boot mặc định không đưa chi tiết lỗi vào body. Log ghi rõ field, giá trị và thông báo."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Hai việc:</p>
+<ol>
+  <li>Thêm <code>@Valid</code> cho <code>update</code> (PUT) để vá lỗ hổng ở bước 4.</li>
+  <li>Thêm luật "giá không được quá 100 triệu" bằng annotation (bài 13 đã viết luật này bằng <code>if</code>), với thông báo <code>"Giá không được quá 100 triệu"</code>. Một field có thể mang nhiều annotation.</li>
+</ol>
+<p><strong>Đoán trước</strong> status của: POST giá 200000000, POST giá đúng 100000000, PUT <code>{"name":"","price":-1}</code>.</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>public record NewProduct(
+        @NotBlank(message = "Tên sản phẩm không được trống") String name,
+        @Positive(message = "Giá phải lớn hơn 0")
+        @Max(value = 100_000_000, message = "Giá không được quá 100 triệu") long price) {
+}
+// ProductController
+public ResponseEntity&lt;Product&gt; update(@PathVariable Long id, @Valid @RequestBody NewProduct request)</code></pre>
+<div class="expect"><pre><code>POST {"name":"Xe máy","price":200000000} -&gt; 400
+POST {"name":"Xe đạp","price":100000000} -&gt; 201      ← @Max tính cả giá trị bằng
+PUT bad -&gt; 400
+(log) default message [Giá không được quá 100 triệu]</code></pre></div>
+</details>
+<p>Rồi trả lời trong chat: <em>"Validation và luật nghiệp vụ ở service khác nhau thế nào? Cho mỗi loại một ví dụ trong cửa hàng."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://spring.io/guides/gs/validating-form-input">Spring Guide: Validating Form Input</a> (dùng form HTML thay vì JSON, nhưng annotation và <code>@Valid</code> giống hệt). Về Spring MVC: <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html">Spring Framework Reference: Validation</a>.</p>
+<p>Tra nhanh: <a href="../reference/errors.html">Cheat sheet validation và lỗi</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "kiểm tra email thế nào?", "tự viết annotation kiểm tra riêng được không?", "validation có chạy cho <code>@RequestParam</code> không?"</p>
+
+<div class="footer-nav"><a href="0019-moc-2-cua-hang-co-database.html">← Mốc 2: Cửa hàng có database</a><a href="0021-rest-controller-advice.html">Bài 21: Xử lý lỗi tập trung →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 41 · Spring Security mặc định</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Thêm một dependency, cả API bị khóa: Spring Security mặc định</h1>
+<p class="subtitle">Bài 41 · Mở đầu Phần 11. Xem Spring Security làm gì khi bạn chưa cấu hình gì, và đọc được 401, mật khẩu sinh sẵn, trang đăng nhập</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0037-auto-configuration.html">bài 37</a> (auto-config), <a href="0012-put-delete-response-entity.html">bài 12</a> (mã HTTP)</span><span>Thư mục thực hành: <code>lab/l0041</code> (2 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 37:</strong> Thêm một starter vào <code>pom.xml</code> thì vì sao Spring Boot tự tạo thêm bean?
+<details><summary>Xem lại</summary><p>Starter đưa class mới lên classpath. Các auto-config có <code>@ConditionalOnClass</code> thấy class đó thì <em>matched</em> và tạo bean, trừ khi bạn đã tự khai báo bean cùng loại (back off). Bài này bạn thêm <code>spring-boot-starter-security</code> và thấy hậu quả ngay lập tức.</p></details></div>
+
+<div class="analogy"><strong>Hình dung:</strong> Cửa hàng đang mở toang, ai cũng vào kho lấy hàng được. Bạn thuê một công ty bảo vệ. Ngày đầu, chưa ai dặn gì, họ làm theo quy tắc an toàn nhất: khóa mọi cửa, chỉ cấp một thẻ ra vào tạm, in mã thẻ lên bảng tin nội bộ. Phiền, nhưng không hở chỗ nào. Bài sau bạn mới dặn họ "cửa trước mở cho khách, kho chỉ quản lý được vào".</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Phân biệt <strong>authentication</strong> (bạn là ai) và <strong>authorization</strong> (bạn được làm gì).</li>
+  <li>Gọi API có bảo vệ bằng <code>curl -u</code> (HTTP Basic), và giải thích vì sao Basic bắt buộc đi kèm HTTPS.</li>
+  <li>Nhìn thấy Spring Security thực chất là một chuỗi 16 filter đứng trước controller.</li>
+</ul>
+
+<h2>1 · Hiện tượng: ai cũng xóa được sản phẩm</h2>
+<p><code>lab/l0041</code> là API sản phẩm quen thuộc, có thêm <code>POST</code> và <code>DELETE</code> (dữ liệu nằm trong RAM cho gọn). Terminal 1:</p>
+<pre><code>cd lab/l0041
+mvn -o -q spring-boot:run</code></pre>
+<p>Terminal 2:</p>
+<pre><code>curl -s -w "  [%{http_code}]\n" localhost:8080/products
+curl -s -w "  [%{http_code}]\n" -X DELETE localhost:8080/products/1</code></pre>
+<div class="expect"><pre><code>[{"id":1,"name":"Áo thun","price":150000},{"id":2,"name":"Quần jean","price":450000}]  [200]
+  [<span class="bad-hl">204</span>]</code></pre></div>
+<p>Một người lạ trên mạng vừa xóa sản phẩm 1, không cần biết mật khẩu gì cả. Cửa hàng thật không thể như vậy.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd>Spring Security là framework lo hai việc: <strong>authentication</strong> (xác thực: request này của ai?) và <strong>authorization</strong> (phân quyền: người đó có được làm việc này không?). Nó chạy trước controller, dưới dạng một chuỗi filter.<a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/architecture.html">[Spring Security: Architecture]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Tự viết kiểm tra mật khẩu trong từng controller thì dễ quên một chỗ, dễ lưu mật khẩu sai cách, dễ hở các lỗ đã biết (CSRF, clickjacking…). Spring Security gom tất cả vào một nơi, với mặc định an toàn.</dd>
+  <dt>Dùng khi</dt><dd>Gần như mọi app Spring Boot có người dùng thật hoặc dữ liệu cần bảo vệ.</dd>
+  <dt>Không dùng khi</dt><dd>Bản thử nghiệm chạy trên máy bạn, hoặc dịch vụ nội bộ đã được bảo vệ hoàn toàn bởi tầng khác (API gateway, mạng riêng). Khi chưa chắc, cứ dùng.</dd>
+</dl>
+
+<h2>2 · Bước 1: thêm starter, không viết dòng code nào</h2>
+<p>Tắt app (Ctrl+C). Thêm vào <code>pom.xml</code>, ngay sau dependency <code>spring-boot-starter-web</code>:</p>
+<pre><code>&lt;dependency&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;<span class="hl">spring-boot-starter-security</span>&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+<p>Chạy lại. Nhìn kỹ log khởi động ở terminal 1:</p>
+<div class="expect"><pre><code>Using generated security password: <span class="hl">5f7d4abd-bee8-4de7-b245-271f8afa50ba</span>
+
+This generated password is for development use only. Your security configuration must be updated before running your application in production.</code></pre></div>
+<p>Mật khẩu của bạn sẽ khác: mỗi lần khởi động sinh một mật khẩu ngẫu nhiên mới. <strong>Đoán trước:</strong> giờ gọi <code>GET /products</code> như cũ thì được mã gì?</p>
+<pre><code>curl -s -i localhost:8080/products</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 <span class="bad-hl">401</span>
+Set-Cookie: JSESSIONID=B1348FEB7079A356E157ECAFE64C376A; Path=/; HttpOnly
+<span class="hl">WWW-Authenticate: Basic realm="Realm"</span>
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0</code></pre></div>
+<p>Kể cả <code>GET</code> cũng bị chặn. Đọc từng phần:</p>
+<ul>
+  <li><strong>401 Unauthorized</strong>: "tôi không biết bạn là ai". Tên mã gây nhầm, thật ra nó nói về <em>authentication</em>.</li>
+  <li><code>WWW-Authenticate: Basic</code>: server gợi ý "hãy gửi tên và mật khẩu theo kiểu HTTP Basic".</li>
+  <li>Các header <code>X-Frame-Options</code>, <code>Cache-Control</code>…: Spring Security tự thêm để chống vài kiểu tấn công phổ biến. Bạn không phải làm gì.</li>
+</ul>
+<p>Tất cả đến từ auto-config, đúng như tài liệu Spring Boot mô tả: mặc định có một user tên <code>user</code> với mật khẩu ngẫu nhiên in ra lúc khởi động.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/web/spring-security.html">[Spring Boot: Spring Security]</a></p>
+
+<h2>3 · Bước 2: đăng nhập bằng HTTP Basic</h2>
+<p>Thay <code>&lt;mật-khẩu&gt;</code> bằng chuỗi in trong log của bạn:</p>
+<pre><code>curl -s -w "  [%{http_code}]\n" -u user:&lt;mật-khẩu&gt; localhost:8080/products
+curl -s -o /dev/null -w "[%{http_code}]\n" -u user:sai localhost:8080/products</code></pre>
+<div class="expect"><pre><code>[{"id":1,"name":"Áo thun","price":150000},{"id":2,"name":"Quần jean","price":450000}]  [<span class="hl">200</span>]
+[401]</code></pre></div>
+<p><code>-u</code> làm gì? curl ghép <code>tên:mật-khẩu</code>, mã hóa <strong>Base64</strong> và gửi trong header <code>Authorization: Basic …</code>. Base64 không phải mã hóa bảo mật, ai cũng giải ngược được:</p>
+<pre><code>printf admin:shop123 | base64
+echo YWRtaW46c2hvcDEyMw== | base64 -d</code></pre>
+<div class="expect"><pre><code>YWRtaW46c2hvcDEyMw==
+<span class="bad-hl">admin:shop123</span></code></pre></div>
+<div class="remember">HTTP Basic gửi mật khẩu gần như ở dạng chữ thường trong <em>mọi</em> request. Chỉ dùng qua <strong>HTTPS</strong>, nơi cả đường truyền được mã hóa. Trên máy bạn (<code>localhost</code>) thì không sao.</div>
+
+<h2>4 · Bước 3: cùng URL, nhưng hỏi bằng "trình duyệt"</h2>
+<p>Mở <a href="http://localhost:8080/products">http://localhost:8080/products</a> trong trình duyệt: bạn thấy trang đăng nhập, không phải mã 401. Vì sao khác curl? Trình duyệt gửi header <code>Accept: text/html</code>. Giả lập bằng curl:</p>
+<pre><code>curl -s -i -H "Accept: text/html" localhost:8080/products | grep -i "^HTTP\|^location"
+curl -s localhost:8080/login | grep -o "&lt;h2[^&gt;]*&gt;[^&lt;]*&lt;/h2&gt;\|name=\"[a-z_]*\""</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 <span class="hl">302</span>
+Location: http://localhost:8080/login
+name="viewport"
+name="description"
+name="author"
+&lt;h2&gt;Please sign in&lt;/h2&gt;
+name="username"
+name="password"
+name="_csrf"</code></pre></div>
+<p>Ba dòng <code>name=</code> đầu là thẻ <code>&lt;meta&gt;</code> của trang, bỏ qua. Phần đáng chú ý: Spring Security nhìn request để chọn cách đòi đăng nhập. Với trình duyệt, nó chuyển hướng (302) sang trang <code>/login</code> tự sinh; với client API, nó trả 401. Để ý ô ẩn <code>_csrf</code> trong form: bạn sẽ gặp lại nó ở bài sau.</p>
+
+<h2>5 · Bước 4: bên trong là 16 filter</h2>
+<p>Thêm vào <code>application.properties</code> dòng này, rồi khởi động lại:</p>
+<pre><code>logging.level.org.springframework.security.web.DefaultSecurityFilterChain=DEBUG</code></pre>
+<div class="expect"><pre><code>Will secure any request with filters: DisableEncodeUrlFilter, WebAsyncManagerIntegrationFilter, SecurityContextHolderFilter, HeaderWriterFilter, <span class="hl">CsrfFilter</span>, LogoutFilter, UsernamePasswordAuthenticationFilter, DefaultResourcesFilter, DefaultLoginPageGeneratingFilter, DefaultLogoutPageGeneratingFilter, <span class="hl">BasicAuthenticationFilter</span>, RequestCacheAwareFilter, SecurityContextHolderAwareRequestFilter, AnonymousAuthenticationFilter, ExceptionTranslationFilter, <span class="hl">AuthorizationFilter</span></code></pre></div>
+<p>Mỗi request đi qua 16 trạm này, theo đúng thứ tự, trước khi tới <code>ProductController</code>. Không cần nhớ hết; nhận ra vài cái tên là đủ:</p>
+<ul>
+  <li><code>HeaderWriterFilter</code>: thêm các header bảo vệ bạn thấy ở bước 1.</li>
+  <li><code>BasicAuthenticationFilter</code>: đọc header <code>Authorization: Basic</code>, kiểm tra tên/mật khẩu (authentication).</li>
+  <li><code>DefaultLoginPageGeneratingFilter</code>: sinh trang "Please sign in".</li>
+  <li><code>AuthorizationFilter</code>: trạm cuối, quyết định người này có được vào URL này không (authorization).</li>
+</ul>
+<p>Đây là lý do tài liệu Spring Security mở đầu phần kiến trúc bằng mục "A Review of Filters": cả framework xây trên Servlet filter.<a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/architecture.html#servlet-securityfilterchain">[Spring Security: SecurityFilterChain]</a> Xong thì xóa dòng log đó đi.</p>
+
+<h2>6 · Bước 5: tự đặt tên và mật khẩu</h2>
+<p>Mật khẩu đổi mỗi lần khởi động thì khó làm việc. Thêm vào <code>application.properties</code>:</p>
+<pre><code>spring.security.user.name=admin
+spring.security.user.password=shop123</code></pre>
+<pre><code>curl -s -o /dev/null -w "admin:shop123 [%{http_code}]\n" -u admin:shop123 localhost:8080/products
+curl -s -o /dev/null -w "user:shop123 [%{http_code}]\n" -u user:shop123 localhost:8080/products</code></pre>
+<div class="expect"><pre><code>admin:shop123 [200]
+user:shop123 [401]</code></pre></div>
+<p>Log khởi động không còn dòng "Using generated security password". User <code>user</code> không còn tồn tại. Cách này chỉ hợp để thử nghiệm: một user duy nhất, mật khẩu nằm trong file cấu hình. Bài 42 thay bằng nhiều user, mật khẩu được băm, và quy tắc theo từng URL.</p>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Thêm <code>spring-boot-starter-security</code> → mọi URL cần đăng nhập, một user <code>user</code> với mật khẩu ngẫu nhiên in trong log.</li>
+  <li>Authentication = bạn là ai (sai/thiếu → <strong>401</strong>). Authorization = bạn được làm gì (bài 42).</li>
+  <li>HTTP Basic = <code>Authorization: Basic base64(tên:mật-khẩu)</code>, giải ngược được → bắt buộc HTTPS.</li>
+  <li>Trình duyệt → 302 sang <code>/login</code>; client API → 401.</li>
+  <li>Spring Security = chuỗi filter (16 cái mặc định) chạy trước controller.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q41"></div>
+<script type="application/json" id="q41">[
+ {"q":"Vừa thêm starter security, chưa cấu hình gì. <code>curl localhost:8080/products</code> nhận mã nào?",
+  "options":["200, vì GET chỉ đọc dữ liệu","401, vì chưa gửi thông tin đăng nhập","403, vì user không có quyền đọc","302, chuyển sang trang đăng nhập"],
+  "answer":1,"why":"Mặc định mọi URL cần đăng nhập. curl không gửi <code>Accept: text/html</code> nên nhận 401 kèm <code>WWW-Authenticate: Basic</code>."},
+ {"q":"Header <code>Authorization: Basic YWRtaW46c2hvcDEyMw==</code> bị lộ. Kẻ xấu biết được gì?",
+  "options":["Không biết gì, vì chuỗi đã được mã hóa","Chỉ biết tên đăng nhập, không biết mật khẩu","Chỉ biết đây là request từ trình duyệt","Cả tên lẫn mật khẩu, giải Base64 là ra"],
+  "answer":3,"why":"Base64 chỉ là cách viết lại, không có khóa: <code>base64 -d</code> ra <code>admin:shop123</code>. Vì vậy Basic phải đi qua HTTPS."},
+ {"q":"Cùng URL <code>/products</code>, trình duyệt thấy trang đăng nhập còn curl nhận 401. Vì sao?",
+  "options":["Trình duyệt gửi Accept: text/html","Trình duyệt dùng cổng khác với curl","Spring nhận ra curl là công cụ dòng lệnh","Trang đăng nhập chỉ chạy khi có cookie"],
+  "answer":0,"why":"Spring Security chọn cách đòi đăng nhập theo request: <code>Accept: text/html</code> → 302 tới <code>/login</code>."},
+ {"q":"Filter nào kiểm tra tên/mật khẩu trong header <code>Authorization: Basic</code>?",
+  "options":["HeaderWriterFilter","AuthorizationFilter","BasicAuthenticationFilter","DefaultLoginPageGeneratingFilter"],
+  "answer":2,"why":"<code>BasicAuthenticationFilter</code> lo authentication cho HTTP Basic. <code>AuthorizationFilter</code> đến sau, lo phân quyền."},
+ {"q":"<em>(Ôn bài 40)</em> Có <code>@Cacheable</code> và <code>@EnableCaching</code>, nhưng sửa giá xong app vẫn trả giá cũ. Thiếu gì?",
+  "options":["Thiếu @CacheEvict trên method ghi","Thiếu @EnableAsync trên class cấu hình","Thiếu @Transactional trên method đọc","Thiếu thư viện Redis trên classpath"],
+  "answer":0,"why":"Stale data: method ghi phải dọn cache bằng <code>@CacheEvict</code> (hoặc <code>@CachePut</code>)."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Với <code>admin:shop123</code> trong properties, gọi API <em>tạo</em> sản phẩm:</p>
+<pre><code>curl -s -w "[%{http_code}]\n" -u admin:shop123 -H "Content-Type: application/json" \
+     -d '{"name":"Mũ","price":90000}' localhost:8080/products</code></pre>
+<p>Trước khi chạy, ghi ra dự đoán: mã nào? Rồi chạy. Kết quả sẽ làm bạn bất ngờ, vì mật khẩu đúng và <code>GET</code> với cùng mật khẩu vẫn chạy được. Gửi kết quả cùng giả thuyết của bạn vào chat (gợi ý: nhìn lại danh sách 16 filter). Bài 42 bắt đầu đúng từ chỗ này.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-security/reference/servlet/architecture.html">Spring Security Reference: Servlet Architecture</a>. Đọc đến hết mục "Security Filters"; hình vẽ chuỗi filter ở đó là mô hình bạn cần nhớ cho cả Phần 11.</p>
+<p>Tra nhanh: <a href="../reference/security.html">Cheat sheet Security</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>JSESSIONID</code> trong header là gì?", "HTTPS cấu hình ở Spring Boot hay ở chỗ khác?", "vì sao <code>X-XSS-Protection: 0</code> lại là 0?"</p>
+
+<div class="footer-nav"><a href="0040-cacheable.html">← Bài 40: @Cacheable</a><a href="0042-user-mat-khau-phan-quyen.html">Bài 42: User và phân quyền →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

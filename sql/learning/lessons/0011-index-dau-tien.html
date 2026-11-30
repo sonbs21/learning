@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 11 — Index đầu tiên: từ đọc cả bảng sang nhảy thẳng tới dòng cần tìm</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 11 — Index đầu tiên</h1>
+<p class="subtitle">"Đơn hàng của khách 42": đọc 752 trang để lấy 6 dòng, hay đọc 11 trang?</p>
+<div class="meta"><span>~25 phút</span><span>Phần 5 · Index &amp; EXPLAIN</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: hai phiên cùng chạy <code>UPDATE … SET stock = stock - 1</code> trên một dòng. Phiên thứ hai làm gì, và kết quả có đúng không?
+<details><summary>Xem lại</summary><p>Chờ khoá dòng; khi phiên đầu commit, nó tính lại trên giá trị mới → đúng (127). (<a href="0010-lost-update-hai-nguoi-cung-tru-kho.html">Bài 10</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Dùng <code>EXPLAIN ANALYZE</code> để thấy PostgreSQL <em>thật sự</em> đọc dữ liệu thế nào.</li>
+<li>Tạo một index B-tree và đo được trước–sau (thời gian và số trang đọc).</li>
+<li>Giải thích được vì sao có index mà PostgreSQL vẫn không dùng.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Tìm mọi trang nhắc tới "PostgreSQL" trong một cuốn sách 750 trang. Không có mục lục ở cuối sách: bạn lật từng trang. Có mục lục: tra chữ "PostgreSQL", thấy "trang 12, 87, 340", lật thẳng tới đó.
+<br><br>
+Bảng = cuốn sách. Index = mục lục, được sắp xếp sẵn theo một cột. Nhưng nếu bạn muốn đọc "mọi trang trừ 10 trang đầu", thì lật từng trang vẫn nhanh hơn là tra mục lục 740 lần.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Index</span> (B-tree): một cấu trúc dữ liệu riêng, lưu giá trị của một (hoặc vài) cột theo thứ tự, kèm vị trí dòng trong bảng. Docs: không có index, hệ thống phải quét toàn bộ bảng để tìm dòng khớp — một cách rất kém hiệu quả khi chỉ cần vài dòng.<a class="cite" href="https://www.postgresql.org/docs/current/indexes-intro.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Phần lớn truy vấn của app chỉ cần vài dòng trong hàng triệu dòng ("đơn của khách này", "khách có email này"). Đọc cả bảng mỗi lần thì chậm tỷ lệ với kích thước bảng.</dd>
+<dt>Dùng khi</dt><dd>Cột hay xuất hiện trong <code>WHERE</code>, <code>JOIN … ON</code>, <code>ORDER BY</code>, và điều kiện lọc ra <em>một phần nhỏ</em> bảng. Đặc biệt: cột khoá ngoại như <code>orders.customer_id</code> — PostgreSQL <em>không</em> tự tạo index cho bên tham chiếu của FK.</dd>
+<dt>Không dùng khi</dt><dd>Bảng rất nhỏ, điều kiện lấy phần lớn bảng, hoặc bảng ghi nhiều hơn đọc rất nhiều: mỗi INSERT/UPDATE phải cập nhật thêm mọi index, và index chiếm chỗ trên đĩa.</dd>
+</dl>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">EXPLAIN ANALYZE</span>: chạy thật câu lệnh rồi in <em>kế hoạch thực thi</em> (query plan) kèm số dòng và thời gian thật ở từng bước. Docs: với ANALYZE, EXPLAIN "thực sự thực thi truy vấn".<a class="cite" href="https://www.postgresql.org/docs/current/using-explain.html#USING-EXPLAIN-ANALYZE">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>SQL là ngôn ngữ khai báo: bạn nói <em>muốn gì</em>, planner tự chọn <em>cách làm</em>. Muốn biết vì sao chậm, phải xem cách nó đã chọn.</dd>
+<dt>Dùng khi</dt><dd>Mọi lần tối ưu query. Bản <code>EXPLAIN</code> không có ANALYZE chỉ in kế hoạch dự kiến, không chạy.</dd>
+<dt>Không dùng khi</dt><dd>Với INSERT/UPDATE/DELETE trên dữ liệu thật mà không bọc trong <code>BEGIN; … ROLLBACK;</code> — nó ghi thật (câu 7 bài kiểm tra xếp lớp).</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql</code></pre>
+
+<h3>Bước 1 — Hiện có những index nào?</h3>
+<pre><code>\di</code></pre>
+<div class="expect">
+<pre class="out"> Schema |        Name         | Type  |  Owner   |    Table
+--------+---------------------+-------+----------+-------------
+ public | customers_email_key | index | postgres | customers
+ public | customers_pkey      | index | postgres | customers
+ public | order_items_pkey    | index | postgres | order_items
+ public | orders_pkey         | index | postgres | orders
+ public | products_pkey       | index | postgres | products
+(5 rows)</pre>
+</div>
+<p>Chỉ có index do <code>PRIMARY KEY</code> và <code>UNIQUE</code> tự tạo (bài 1, bài 8). Cột <code>orders.customer_id</code> có khoá ngoại nhưng <strong>không có index</strong>.</p>
+
+<h3>Bước 2 — Xem kế hoạch khi chưa có index</h3>
+<pre><code>EXPLAIN ANALYZE SELECT * FROM orders WHERE customer_id = 42;</code></pre>
+<div class="expect">
+<pre class="out"> Seq Scan on orders  (cost=0.00..2002.00 rows=10 width=31) (actual time=0.255..2.719 rows=6.00 loops=1)
+   Filter: (customer_id = 42)
+   Rows Removed by Filter: 99994
+   Buffers: shared hit=752
+ Planning Time: 0.013 ms
+ Execution Time: 2.726 ms</pre>
+</div>
+<p>Đọc những phần quan trọng (bài 12 sẽ đọc kỹ từng con số):</p>
+<ul>
+<li><code>Seq Scan on orders</code> — <span class="term">sequential scan</span>: đọc tuần tự toàn bộ bảng, như lật từng trang sách.</li>
+<li><code>Rows Removed by Filter: 99994</code> — đọc 100.000 dòng, vứt 99.994 dòng, giữ 6.</li>
+<li><code>Buffers: shared hit=752</code> — đã đụng tới <strong>752 trang</strong> dữ liệu (mỗi trang 8 kB) — đó là cả bảng.</li>
+<li><code>Execution Time: 2.726 ms</code> — nghe nhanh, nhưng thời gian này tăng tuyến tính theo kích thước bảng. 100 triệu đơn thì không còn là 2 ms.</li>
+</ul>
+<p>Thời gian trên máy bạn sẽ khác; số trang và số dòng thì giống.</p>
+
+<h3>Bước 3 — Tạo index</h3>
+<pre><code>CREATE INDEX orders_customer_id_idx ON orders (customer_id);</code></pre>
+<div class="expect">
+<pre class="out">CREATE INDEX</pre>
+</div>
+<p>Không chỉ định gì thêm thì PostgreSQL tạo index loại B-tree.<a class="cite" href="https://www.postgresql.org/docs/current/sql-createindex.html">[docs]</a> Đặt tên theo mẫu <code>bảng_cột_idx</code> để sau này đọc plan biết ngay index nào.</p>
+
+<h3>Bước 4 — Chạy lại đúng câu đó</h3>
+<p><strong>Đoán trước:</strong> số trang đọc và thời gian giảm bao nhiêu lần?</p>
+<pre><code>EXPLAIN ANALYZE SELECT * FROM orders WHERE customer_id = 42;</code></pre>
+<div class="expect">
+<pre class="out"> Bitmap Heap Scan on orders  (cost=4.37..41.04 rows=10 width=31) (actual time=0.126..0.136 rows=6.00 loops=1)
+   Recheck Cond: (customer_id = 42)
+   Heap Blocks: exact=6
+   Buffers: shared hit=9 read=2
+   -&gt;  Bitmap Index Scan on orders_customer_id_idx  (cost=0.00..4.37 rows=10 width=0) (actual time=0.108..0.108 rows=6.00 loops=1)
+         Index Cond: (customer_id = 42)
+         Index Searches: 1
+         Buffers: shared hit=3 read=2
+ Planning:
+   Buffers: shared hit=18 read=1
+ Planning Time: 1.116 ms
+ Execution Time: 0.186 ms</pre>
+</div>
+<p>Plan giờ có hai tầng, đọc từ trong ra ngoài (dòng có <code>-&gt;</code> chạy trước):</p>
+<ol class="flow">
+<li><code>Bitmap Index Scan on orders_customer_id_idx</code> — tra "mục lục": tìm các vị trí có <code>customer_id = 42</code>. Đụng tới 5 trang của index.</li>
+<li><code>Bitmap Heap Scan on orders</code> — tới đúng các trang bảng chứa những dòng đó. <code>Heap Blocks: exact=6</code>: 6 dòng nằm ở 6 trang khác nhau.</li>
+</ol>
+<p>Tổng cộng <strong>11 trang</strong> (9 hit + 2 read) thay vì 752, và <strong>0,19 ms</strong> thay vì 2,7 ms. "Heap" là tên PostgreSQL gọi phần lưu dòng của bảng. <code>hit</code> = trang đã có sẵn trong bộ nhớ đệm của PostgreSQL, <code>read</code> = phải lấy từ bên ngoài (đĩa hoặc bộ đệm của hệ điều hành) — index vừa tạo nên một phần chưa nằm trong bộ đệm.</p>
+<p>Vì sao "Bitmap" chứ không phải "Index Scan" thường? Với vài dòng nằm rải rác, planner gom vị trí lại thành một bản đồ rồi đọc các trang theo thứ tự vật lý. Cả hai đều là "dùng index"; bài 13 sẽ gặp <code>Index Scan</code>.</p>
+
+<h3>Bước 5 — Có index nhưng không dùng</h3>
+<p><strong>Đoán trước:</strong> <code>customer_id &gt; 100</code> lấy khoảng 99% bảng. Planner có dùng index không?</p>
+<pre><code>EXPLAIN ANALYZE SELECT * FROM orders WHERE customer_id &gt; 100;</code></pre>
+<div class="expect">
+<pre class="out"> Seq Scan on orders  (cost=0.00..2002.00 rows=98982 width=31) (actual time=0.010..6.571 rows=98999.00 loops=1)
+   Filter: (customer_id &gt; 100)
+   Rows Removed by Filter: 1001
+   Buffers: shared hit=752</pre>
+</div>
+<p>Không. Planner ước lượng 98.982 dòng (thực tế 98.999) và chọn Seq Scan: khi đằng nào cũng phải đọc gần hết các trang, tra mục lục rồi nhảy qua lại chỉ tốn thêm. Đây không phải lỗi — đó là planner làm đúng việc. <strong>Index có ích khi điều kiện lọc ra một phần nhỏ của bảng.</strong></p>
+
+<h3>Bước 6 — Cái giá của index, rồi dọn dẹp</h3>
+<pre><code>SELECT pg_size_pretty(pg_relation_size('orders')) AS bang,
+       pg_size_pretty(pg_relation_size('orders_customer_id_idx')) AS idx;</code></pre>
+<div class="expect">
+<pre class="out">  bang   |  idx
+---------+--------
+ 6016 kB | 920 kB</pre>
+</div>
+<p>Index này bằng khoảng 15% kích thước bảng, và mỗi lần thêm hay sửa đơn hàng, PostgreSQL phải cập nhật nó. Mỗi index là một sự đánh đổi: đọc nhanh hơn, ghi chậm hơn một chút, tốn thêm đĩa.</p>
+<p>Xoá index để bài sau bắt đầu từ cùng trạng thái:</p>
+<pre><code>DROP INDEX orders_customer_id_idx;</code></pre>
+</div>
+
+<div class="remember">
+<code>EXPLAIN ANALYZE</code> cho biết PostgreSQL đã đọc dữ liệu thế nào. <code>Seq Scan</code> + <code>Rows Removed by Filter</code> lớn + nhiều <code>Buffers</code> trên một truy vấn lấy ít dòng → ứng viên cho index. <code>CREATE INDEX tên ON bảng (cột)</code>. Planner chỉ dùng index khi nó rẻ hơn — điều kiện lấy phần lớn bảng thì Seq Scan vẫn thắng. PostgreSQL không tự đánh index cho cột khoá ngoại.
+</div>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l11"></div>
+<script type="application/json" id="q-l11">[
+{"q":"Plan có <code>Seq Scan</code>, <code>Rows Removed by Filter: 99994</code>, kết quả 6 dòng. Điều này gợi ý gì?","options":["Bảng cần được chạy VACUUM ngay","Cột trong WHERE có thể cần index","Câu truy vấn viết sai cú pháp","Planner đang bị lỗi ước lượng"],"answer":1,"why":"Đọc 100.000 dòng để giữ 6 — một index trên cột lọc sẽ cho phép nhảy thẳng tới 6 dòng đó."},
+{"q":"Đã có index trên <code>customer_id</code>, nhưng <code>WHERE customer_id &gt; 100</code> vẫn ra Seq Scan. Vì sao?","options":["Index bị hỏng và cần tạo lại","Index B-tree không hỗ trợ dấu &gt;","Phải chạy ANALYZE mới dùng được","Lấy gần hết bảng nên đọc tuần tự rẻ hơn"],"answer":3,"why":"Điều kiện khớp ~99% dòng; đọc tuần tự 752 trang rẻ hơn tra index rồi nhảy tới gần như mọi trang."},
+{"q":"Bạn thêm khoá ngoại <code>orders.customer_id REFERENCES customers(id)</code>. PostgreSQL có tự tạo index trên <code>orders.customer_id</code> không?","options":["Có, mọi khoá ngoại đều tự có index","Không, phải tự tạo nếu cần dùng","Có, nhưng chỉ khi bảng lớn hơn 1 GB","Không, vì khoá ngoại cấm tạo index"],"answer":1,"why":"Bước 1: chỉ PRIMARY KEY và UNIQUE tự tạo index. Bên được tham chiếu (customers.id) có index vì là khoá chính; bên tham chiếu thì không."},
+{"q":"(Ôn bài 10) Cách nào sửa được lost update khi trừ kho?","options":["Dùng SET stock = stock - 1","Đặt thêm index trên stock","Đổi kiểu stock sang numeric","Chạy SELECT trước khi UPDATE"],"answer":0,"why":"UPDATE nguyên tử để database tự tính trên giá trị mới nhất. (Hoặc SELECT … FOR UPDATE.)"}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Truy vấn của trang "Lịch sử bán của sản phẩm" là <code>SELECT * FROM order_items WHERE product_id = 7;</code>. Chạy <code>EXPLAIN ANALYZE</code>, ghi lại loại scan, số Buffers và thời gian. Tạo index phù hợp, chạy lại, so sánh. Gửi hai plan trong chat. (Bạn có thể gặp một node lạ tên <code>Gather</code> với <code>Parallel Seq Scan</code> — PostgreSQL chia việc quét cho nhiều tiến trình. Nhớ <code>DROP INDEX</code> khi xong.)</li>
+<li>Câu hỏi nghĩ: khoá chính của <code>order_items</code> là <code>(order_id, product_id)</code>. Index của khoá chính đó có giúp được câu ở thử thách 1 không? Đoán trước, rồi kiểm chứng bằng plan — bài 13 sẽ giải thích.</li>
+</ol>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://use-the-index-luke.com/sql/anatomy">Use The Index, Luke! — Chương 1: Anatomy of an Index</a> (Markus Winand, miễn phí, ngắn, có hình cây B-tree rất dễ hiểu). Kèm theo: <a href="https://www.postgresql.org/docs/current/indexes-intro.html">PostgreSQL docs — Indexes: Introduction</a>.</p>
+<p class="ask">Muốn biết B-tree trông thế nào bên trong, hay vì sao gọi là "Bitmap"? Hỏi mình trong chat.</p>
+
+<div class="footer-nav">
+<span><a href="0010-lost-update-hai-nguoi-cung-tru-kho.html">← Bài 10</a></span>
+<span><a href="0012-doc-explain-uoc-luong-va-thuc-te.html">Bài 12 →</a></span>
+</div>
+</body>
+</html>

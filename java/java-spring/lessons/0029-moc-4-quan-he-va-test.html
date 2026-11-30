@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mốc 4 · Quan hệ và test</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Mốc dự án 4: đơn hàng trỏ tới sản phẩm, và có test bảo vệ</h1>
+<p class="subtitle">Bài 29 · Áp dụng <code>@ManyToOne</code>, 409, <code>@EntityGraph</code> và ba loại test vào <code>shop/</code></p>
+<div class="meta"><span>~3 giờ, chia nhiều buổi</span><span>Cần: <a href="0023-moc-3-loi-chuyen-nghiep.html">Mốc 3</a> đạt, bài <a href="0024-quan-he-many-to-one.html">24</a>–<a href="0028-test-ca-ung-dung-springboottest.html">28</a></span><span>Thư mục dự án: <code>shop/</code></span></div>
+
+<div class="callout"><strong>Mục tiêu:</strong> API giữ nguyên hình dạng JSON (Mốc 1–3 vẫn phải đạt), nhưng bên trong, đơn hàng <em>trỏ tới</em> sản phẩm thật thay vì chép tên. Và lần đầu tiên, dự án có test tự động: sau mốc này, bạn sửa code mà không phải chạy tay 40 lệnh curl để biết mình có làm hỏng gì không.</div>
+
+<h2>1 · Đề bài</h2>
+<ol>
+  <li><strong>Quan hệ</strong> (bài 24): <code>Order</code> có <code>@ManyToOne Product product</code>. Bỏ hai field <code>productId</code>, <code>productName</code> trong entity.
+    <ul>
+      <li>JSON của đơn hàng <strong>vẫn</strong> có <code>"productId"</code> và <code>"productName"</code>, lấy từ sản phẩm đang trỏ tới.</li>
+      <li>Đổi tên sản phẩm thì đơn cũ hiện tên mới. Nhưng đổi <em>giá</em> thì <code>subtotal</code>/<code>total</code> của đơn cũ <strong>không</strong> đổi: đó là số tiền lúc mua.</li>
+    </ul></li>
+  <li><strong>409 Conflict:</strong> <code>DELETE /products/{id}</code> khi sản phẩm đang có đơn hàng → <code>409 {"error":"…"}</code>, và sản phẩm vẫn còn. Sản phẩm chưa có đơn thì vẫn xoá được (204).</li>
+  <li><strong>Không N+1</strong> (bài 25): <code>GET /orders</code> chỉ tốn <strong>1</strong> câu <code>select</code>, dù các đơn trỏ tới nhiều sản phẩm khác nhau.</li>
+  <li><strong>Test</strong> (bài 26–28): <code>mvn test</code> xanh, có ít nhất 5 test, trong đó có ít nhất một class <code>@WebMvcTest</code> và một class <code>@SpringBootTest</code>. Test <strong>không</strong> được ghi vào database dev (<code>./data</code>).</li>
+</ol>
+
+<h2>2 · Tình trạng hiện tại (đã chạy thật)</h2>
+<p>Máy chấm chạy trên một bản có hình dạng Mốc 3 (đơn hàng chép <code>productId</code>/<code>productName</code>, không có quan hệ):</p>
+<div class="expect"><pre><code>== Phần 3: quan hệ, 409 và N+1
+  ✘ DELETE /products/2
+       mong đợi: 409 ...  |  nhận được: <span class="bad-hl">204</span>
+  ✘ GET /products/2
+       mong đợi: 200 ...  |  nhận được: 404 {"error":"Không có sản phẩm 2"}
+  ...
+  ✘ GET /orders/1
+       ...  |  nhận được: 200 {"id":1,"productId":2,"productName":"Quần jean",...}
+...
+== Phần 4: đọc code
+  ✘ Order.java chưa có @ManyToOne
+  ✘ Order vẫn lưu riêng productName (tên phải lấy từ sản phẩm, bài 24)</code></pre></div>
+<p>Dòng đầu là lỗi thật về dữ liệu: sản phẩm 2 bị xoá trong khi đơn hàng 1 vẫn ghi "Quần jean", <code>productId: 2</code>. Đơn hàng đó giờ trỏ vào một sản phẩm không còn tồn tại, và không ai báo lỗi.</p>
+
+<h2>3 · Gợi ý</h2>
+<details><summary>① <code>Order</code> với <code>@ManyToOne</code> mà JSON không đổi</summary>
+<p>Jackson tạo JSON từ <strong>getter</strong> (bài 18). Vậy giữ nguyên tên getter, chỉ đổi chỗ lấy dữ liệu:</p>
+<pre><code>@ManyToOne
+private Product product;      // "hiện tại": tên luôn là tên mới nhất
+private int quantity;
+private long subtotal;        // "tại thời điểm mua": chép vào, không theo giá mới
+private long shippingFee;
+private long total;
+
+public Long getProductId()     { return product.getId(); }
+public String getProductName() { return product.getName(); }</code></pre>
+<p>Không viết <code>getProduct()</code>: không có getter thì Jackson không đưa nguyên object sản phẩm vào JSON.</p>
+<p>Database dev cũ của bạn có bảng <code>orders</code> với cột <code>product_name</code>. <code>ddl-auto=update</code> chỉ <em>thêm</em> chứ không xoá cột. Máy chấm luôn bắt đầu từ <code>./data</code> trống, nhưng khi tự chạy thì nên xoá <code>shop/data/</code> một lần cho sạch.</p>
+</details>
+
+<details><summary>② Cái bẫy: <code>existsByProductId</code> làm app không khởi động (đã chạy thật)</summary>
+<p>Để kiểm tra "sản phẩm này có đơn nào không", tên tự nhiên nhất là <code>boolean existsByProductId(Long productId)</code> trong <code>OrderRepository</code>. Với <code>Order</code> ở gợi ý ①, app không khởi động được:</p>
+<div class="expect"><pre><code>Caused by: org.springframework.data.repository.query.QueryCreationException: Could not create query for
+public abstract boolean dev.shop.OrderRepository.existsByProductId(java.lang.Long); ...
+Caused by: org.hibernate.query.sqm.PathElementException: <span class="bad-hl">Could not resolve attribute 'productId' of 'dev.shop.Order'</span></code></pre></div>
+<p>Vì sao? <code>Order</code> có getter <code>getProductId()</code>, nên Spring Data coi <code>productId</code> là một thuộc tính có thật và không tách nó thành <code>product</code> → <code>id</code>. Tới lúc Hibernate dựng câu truy vấn thì lại không có field <code>productId</code> nào. Tài liệu Spring Data dặn đúng tình huống mơ hồ này: <em>"dùng <code>_</code> trong tên method để tự đánh dấu chỗ đi vào bên trong"</em>.<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/repositories/query-methods-details.html#repositories.query-methods.query-property-expressions">[Spring Data: Property Expressions]</a></p>
+<pre><code>boolean existsByProduct_Id(Long productId);   // đi vào product, rồi lấy id</code></pre>
+</details>
+
+<details><summary>③ Trả 409 thế nào?</summary>
+<p>Nếu không làm gì, xoá sản phẩm 2 sẽ đụng khoá ngoại (bài 24). Kết quả thật:</p>
+<div class="expect"><pre><code>ERROR ... SqlExceptionHelper : Referential integrity constraint violation: "FK787IBR3GUWP6XOBRPBOFNV7LE:
+          PUBLIC.ORDERS FOREIGN KEY(PRODUCT_ID) REFERENCES PUBLIC.PRODUCT(ID) (CAST(2 AS BIGINT))"; SQL statement:
+delete from product where id=? [23503-232]
+ERROR ... dispatcherServlet ... DataIntegrityViolationException: could not execute ...
+→ client nhận: <span class="bad-hl">500</span> {"timestamp":...,"status":500,"error":"Internal Server Error",...}</code></pre></div>
+<p>Database đã bảo vệ dữ liệu đúng như bài 24, nhưng client nhận "lỗi server" cho một yêu cầu không hợp lệ. Hai hướng sửa:</p>
+<ul>
+  <li><strong>Kiểm tra trước, ở service</strong>: <code>if (orders.existsByProduct_Id(id)) throw new ConflictException(…)</code>, rồi advice đổi <code>ConflictException</code> thành 409. Câu báo lỗi do bạn viết, rõ ràng.</li>
+  <li><strong>Bắt sau, ở advice</strong>: <code>@ExceptionHandler(DataIntegrityViolationException.class)</code> → 409. Gọn hơn, nhưng exception này cũng xảy ra vì những lý do khác (trùng khoá, cột bắt buộc trống…), và câu báo lỗi chung chung.</li>
+</ul>
+<p>Máy chấm chấp nhận cả hai. Teacher sẽ hỏi bạn chọn cách nào và vì sao.</p>
+</details>
+
+<details><summary>④ Test không được ghi vào <code>./data</code>: hai cái bẫy (đã chạy thật)</summary>
+<p><strong>Bẫy 1.</strong> <code>@SpringBootTest</code> dựng app với <code>application.properties</code> thật, tức là dùng <code>jdbc:h2:file:./data/shopdb</code>. Chạy test xong:</p>
+<div class="expect"><pre><code>$ ls data
+<span class="bad-hl">shopdb.mv.db</span></code></pre></div>
+<p>Test đang tạo sản phẩm, đơn hàng trong database dev của bạn. Cách sửa gọn nhất: ghi đè <em>một</em> thuộc tính ngay trên test:</p>
+<pre><code>@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:shoptest")
+@AutoConfigureMockMvc
+class ShopApiTest { ... }</code></pre>
+<p><code>properties</code> chỉ ghi đè đúng thuộc tính đó, các thuộc tính khác (<code>shop.*</code>) giữ nguyên.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/features/external-config.html">[Spring Boot: Externalized Configuration]</a></p>
+<p><strong>Bẫy 2.</strong> Bạn có thể nghĩ: "tạo <code>src/test/resources/application.properties</code> chỉ chứa dòng datasource". Kết quả thật với đúng một dòng đó:</p>
+<div class="expect"><pre><code>java.lang.AssertionError: JSON path "$.total" expected:&lt;130000&gt; but was:&lt;<span class="bad-hl">100000</span>&gt;</code></pre></div>
+<p>Phí ship biến mất! Khi chạy test, file cùng tên trong <code>src/test/resources</code> <strong>che mất</strong> file của <code>src/main/resources</code>: cả hai đều là <code>classpath:application.properties</code>, và bản của test đứng trước. Mọi dòng <code>shop.*</code> không còn, <code>shippingFee</code> thành 0. Muốn có file cấu hình riêng cho test thì đặt tên khác (ví dụ <code>application-test.properties</code> + <code>@ActiveProfiles("test")</code>, bài 8).</p>
+</details>
+
+<details><summary>⑤ Nên viết những test nào?</summary>
+<p>Gợi ý 5–6 test, mỗi loại test trả lời câu hỏi của nó (bài 28):</p>
+<ul>
+  <li><strong>Unit:</strong> luật phí ship ngay tại biên: 499999 → 30000, 500000 → 0. Mẹo: tách luật ra một class nhỏ (ví dụ <code>ShippingFeeCalculator</code> nhận <code>ShopProperties</code> qua constructor) để test được bằng <code>new</code>, không cần mock repository.</li>
+  <li><strong><code>@WebMvcTest(OrderController.class)</code>:</strong> số lượng 0 → 400 có <code>fields.quantity</code>, và service không bị gọi; <code>GET /orders/99</code> → 404.</li>
+  <li><strong><code>@SpringBootTest</code>:</strong> tạo sản phẩm + đặt đơn → xoá sản phẩm ra 409 và sản phẩm vẫn còn; đổi tên và giá sản phẩm → đơn hiện tên mới nhưng <code>total</code> cũ. Nhớ bài 28: đọc id từ response, đừng đoán.</li>
+</ul>
+</details>
+
+<h2>4 · Tự chấm</h2>
+<pre><code>cd shop
+bash kiem-tra-4.sh</code></pre>
+<p>Tắt server của bạn trước (cổng 8080 phải trống). Script mất khoảng nửa phút, tự bật và tắt server nhiều lần, và <strong>xoá <code>shop/data/</code></strong>. Có 4 phần:</p>
+<ol>
+  <li><strong>Test tự động:</strong> chạy <code>mvn test</code>, kiểm tra <code>./data</code> không bị tạo, đếm <code>@WebMvcTest</code>, <code>@SpringBootTest</code>, số <code>@Test</code>.</li>
+  <li><strong>Mốc 3 vẫn đạt:</strong> chạy lại nguyên <code>kiem-tra-3.sh</code> (trong đó có 20 mục của Mốc 1).</li>
+  <li><strong>Quan hệ, 409, N+1:</strong> bật server với <code>show-sql</code>, xoá sản phẩm đang có đơn, đổi tên và giá sản phẩm, rồi <strong>đếm số câu <code>select</code></strong> trong log khi gọi <code>GET /orders</code>.</li>
+  <li><strong>Đọc code:</strong> <code>Order.java</code> có <code>@ManyToOne</code> và không còn <code>String productName</code>.</li>
+</ol>
+<p>Với một bản đã có quan hệ nhưng quên <code>@EntityGraph</code>, quên 409 và chưa có test, kết quả thật là:</p>
+<div class="expect"><pre><code>  ✘ DELETE /products/2
+       mong đợi: 409 ...  |  nhận được: <span class="bad-hl">500</span> {"timestamp":"...","status":500,"error":"Internal Server Error",...}
+  ...
+  ✘ GET /orders tốn <span class="bad-hl">4</span> câu select (cần đúng 1, bài 25)
+       các câu SQL: Hibernate: select o1_0.id,o1_0.product_id,... | Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.id=? | ... (×3)
+...
+Kết quả: 12/17 đạt.</code></pre></div>
+<p>Khi hoàn thành (kết quả thật từ bản giải của teacher):</p>
+<div class="expect"><pre><code>== Phần 1: test tự động
+  ✔ mvn test: mọi test đều xanh
+  ✔ Test không đụng tới database dev (./data)
+  ✔ Có test @WebMvcTest
+  ✔ Có test @SpringBootTest
+  ✔ Có 6 test (cần ≥ 5)
+
+== Phần 2: Mốc 3 vẫn đạt (chạy kiem-tra-3.sh, log ở target/kiem-tra-4-moc3.log)
+  ✔ kiem-tra-3.sh đạt hết
+
+== Phần 3: quan hệ, 409 và N+1
+  ✔ DELETE /products/2
+  ✔ GET /products/2
+  ✔ PUT /products/2 {"name":"Quần jean xanh","price":460000}
+  ✔ GET /orders/1
+  ✔ POST /products {"name":"Tất","price":20000}
+  ✔ DELETE /products/5
+  ✔ POST /orders {"productId":1,"quantity":1}
+  ✔ GET /orders
+  ✔ GET /orders (3 đơn, 3 sản phẩm) chỉ tốn 1 câu select
+
+== Phần 4: đọc code
+  ✔ Order có @ManyToOne
+  ✔ Order không chép tên sản phẩm vào cột riêng
+
+Kết quả: 17/17 đạt.
+Hoàn thành Mốc 4! Báo teacher để được review code.</code></pre></div>
+
+<h2>5 · Nộp bài</h2>
+<div class="lab">
+<p>Đạt 17/17 thì nhắn teacher <em>"Xong Mốc 4"</em>. Câu hỏi review có thể gồm:</p>
+<ul>
+  <li>Vì sao <code>productName</code> lấy từ sản phẩm, còn <code>total</code> thì chép vào đơn? Nêu một trường hợp mà chép tên vào đơn mới là đúng.</li>
+  <li>Bạn trả 409 bằng cách kiểm tra trước hay bắt <code>DataIntegrityViolationException</code>? Nếu hai request tới cùng lúc (một đặt đơn, một xoá sản phẩm) thì cách của bạn còn đúng không, và khoá ngoại giúp gì?</li>
+  <li>Thử đổi <code>&gt;=</code> thành <code>&gt;</code> trong luật miễn phí ship. Test nào của bạn trượt? Nếu không test nào trượt, bạn thiếu test gì?</li>
+</ul>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html">Spring Boot Reference: Testing Spring Boot Applications</a>. Đọc lại sau khi làm xong phần test; lần này bạn sẽ hiểu từng mục. Về tên method có dấu gạch dưới: <a href="https://docs.spring.io/spring-data/jpa/reference/repositories/query-methods-details.html#repositories.query-methods.query-property-expressions">Spring Data: Property Expressions</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/testing.html">Cheat sheet test</a> · <a href="../reference/errors.html">Cheat sheet lỗi</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Bí ở đâu cứ hỏi teacher (Claude), kèm output của máy chấm và file log nó chỉ tới (<code>target/kiem-tra-4-test.log</code>, <code>target/kiem-tra-4.log</code>). Muốn được gợi ý thêm mà chưa muốn xem đáp án cũng được.</p>
+
+<div class="footer-nav"><a href="0028-test-ca-ung-dung-springboottest.html">← Bài 28: Test cả ứng dụng</a><a href="0030-transactional.html">Bài 30: @Transactional →</a></div>
+</body>
+</html>

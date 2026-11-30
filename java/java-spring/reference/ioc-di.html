@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IoC DI Bean</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>IoC, DI &amp; Bean</h1>
+<p class="subtitle">Cheat sheet · từ <a href="../lessons/0001-vi-sao-can-dependency-injection.html">Bài 1</a>–<a href="../lessons/0006-vong-doi-bean.html">6</a></p>
+
+<h2>Thuật ngữ</h2>
+<table>
+  <tr><th>Từ</th><th>Nghĩa</th></tr>
+  <tr><td>Dependency</td><td>Object mà một class cần dùng để làm việc (<code>OrderService</code> cần <code>MessageSender</code>).</td></tr>
+  <tr><td>DI (Dependency Injection)</td><td>Đưa dependency vào cho object, thường là qua constructor, thay vì để object tự <code>new</code>.</td></tr>
+  <tr><td>IoC (Inversion of Control)</td><td>Quyền tạo và lắp ráp object chuyển từ class sang container. DI là một dạng của IoC.</td></tr>
+  <tr><td>Container / <code>ApplicationContext</code></td><td>Object của Spring chuyên tạo, lắp ráp và giữ các bean.</td></tr>
+  <tr><td>Bean</td><td>Object do container tạo, lắp ráp và quản lý.</td></tr>
+  <tr><td><code>@Component</code></td><td>Đánh dấu "Spring hãy tạo bean từ class này".</td></tr>
+</table>
+
+<h2>Mẫu code chuẩn</h2>
+<pre><code>@Component
+public class OrderService {
+    private final MessageSender sender;            // phụ thuộc vào interface
+
+    public OrderService(MessageSender sender) {    // constructor injection
+        this.sender = sender;                        // chỉ 1 constructor ⇒ không cần @Autowired
+    }
+}
+
+// Xin bean từ container
+ApplicationContext context = SpringApplication.run(App.class, args);
+OrderService s = context.getBean(OrderService.class);</code></pre>
+
+<h2>Hai lỗi phải nhận ra ngay</h2>
+<table>
+  <tr><th>Thông báo</th><th>Nghĩa</th><th>Kiểm tra</th></tr>
+  <tr><td><code>required a bean of type 'X' that could not be found</code></td><td>Không có bean nào kiểu X</td><td>Class đã có <code>@Component</code> chưa? Có nằm trong package của class main (hoặc package con) không?</td></tr>
+  <tr><td><code>required a single bean, but 2 were found</code></td><td>Nhiều bean cùng khớp</td><td>Chọn một bằng <code>@Primary</code> hoặc <code>@Qualifier</code> (bài 3)</td></tr>
+</table>
+
+<h2>Chọn bean khi có nhiều ứng viên <span class="cite"><a href="../lessons/0003-nhieu-ung-vien-primary-qualifier.html">Bài 3</a></span></h2>
+<table>
+  <tr><th>Cách</th><th>Đặt ở</th><th>Nghĩa</th></tr>
+  <tr><td><code>@Primary</code></td><td>Class được chọn</td><td>Mặc định khi không ai yêu cầu gì cụ thể</td></tr>
+  <tr><td><code>@Qualifier("smsSender")</code></td><td>Chỗ nhận (tham số)</td><td>Chỉ đích danh, <strong>thắng</strong> <code>@Primary</code></td></tr>
+  <tr><td><code>List&lt;MessageSender&gt;</code></td><td>Kiểu tham số</td><td>Nhận tất cả bean thuộc kiểu đó</td></tr>
+</table>
+
+<h2>@Component hay @Bean <span class="cite"><a href="../lessons/0004-configuration-va-bean.html">Bài 4</a></span></h2>
+<pre><code>@Configuration
+public class AppConfig {
+    @Bean                                   // tên bean = tên method: "clock"
+    public Clock clock() { return Clock.systemDefaultZone(); }
+}</code></pre>
+<ul>
+  <li><code>@Component</code> (cùng <code>@Service</code>, <code>@Repository</code>, <code>@Controller</code>): dùng cho class do bạn viết.</li>
+  <li><code>@Bean</code>: dùng cho class của thư viện, hoặc khi cách tạo object cần logic.</li>
+</ul>
+
+<h2>Scope &amp; vòng đời <span class="cite"><a href="../lessons/0005-singleton-va-prototype.html">Bài 5</a>, <a href="../lessons/0006-vong-doi-bean.html">6</a></span></h2>
+<table>
+  <tr><th>Scope</th><th>Số object</th><th><code>@PreDestroy</code></th></tr>
+  <tr><td><code>singleton</code> (mặc định)</td><td>1, tạo lúc app khởi động, mọi nơi dùng chung</td><td>Có, gọi khi container đóng</td></tr>
+  <tr><td><code>@Scope("prototype")</code></td><td>Mỗi lần xin bean là một object mới</td><td><strong>Không</strong> được gọi</td></tr>
+</table>
+<p>Thứ tự: constructor → <code>@PostConstruct</code> → dùng → <code>@PreDestroy</code>. Không lưu dữ liệu riêng của từng người dùng vào field của bean singleton.</p>
+
+<h2>Ghi nhớ</h2>
+<ul>
+  <li>Tên bean mặc định là tên class với chữ cái đầu viết thường: <code>EmailSender</code> → <code>emailSender</code>.</li>
+  <li>Spring quét package chứa class <code>@SpringBootApplication</code> và các package con.</li>
+  <li>"JavaBean" (class có getter/setter) <strong>không</strong> phải là "Spring bean".</li>
+</ul>
+
+<p>Nguồn: <a href="https://docs.spring.io/spring-framework/reference/core/beans/introduction.html">Spring Framework Reference: IoC Container</a></p>
+<h2>Auto-configuration và điều kiện</h2>
+<pre><code>mvn -o -q spring-boot:run -Dspring-boot.run.arguments="--debug"    # in Conditions Evaluation Report
+
+@ConditionalOnClass(X.class)       // có jar chứa X trên classpath
+@ConditionalOnMissingBean          // bạn chưa tự khai báo bean kiểu này → chỉ dùng trong auto-config
+@ConditionalOnProperty(name = "shop.notify.channel", havingValue = "sms")                         // an toàn trên bean của bạn
+@ConditionalOnProperty(name = "shop.notify.channel", havingValue = "console", matchIfMissing = true)</code></pre>
+<p>Ứng viên: <code>META-INF/spring/…AutoConfiguration.imports</code> (156 dòng ở Boot 3.5.16). Tự khai báo bean → Boot lùi lại (<a href="../lessons/0037-auto-configuration.html">bài 37</a>, <a href="../lessons/0038-conditional-on-property.html">38</a>).</p>
+<h2>Annotation dựa trên proxy</h2>
+<table>
+  <tr><th>Annotation</th><th>Bật bằng</th><th>Dấu hiệu "không chạy"</th></tr>
+  <tr><td><code>@Transactional</code></td><td>Boot bật sẵn (có JPA)</td><td>Lỗi giữa chừng mà dữ liệu đã ghi một nửa</td></tr>
+  <tr><td><code>@Async</code></td><td><code>@EnableAsync</code></td><td>Tên luồng là <code>main</code> thay vì <code>task-…</code></td></tr>
+  <tr><td><code>@Cacheable</code></td><td><code>@EnableCaching</code></td><td>Thân method vẫn chạy mỗi lần</td></tr>
+</table>
+<p>Hai nguyên nhân chung: chưa bật <code>@Enable…</code> (đặt trong class <code>@Configuration</code> riêng, không đặt lên class <code>main</code>), hoặc self-invocation (<code>this.x()</code>). Kiểm tra proxy: <code>bean.getClass()</code> → <code>…$$SpringCGLIB$$0</code> (<a href="../lessons/0031-bay-self-invocation.html">bài 31</a>, <a href="../lessons/0039-async.html">39</a>, <a href="../lessons/0040-cacheable.html">40</a>).</p>
+
+</body>
+</html>

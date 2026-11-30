@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kế thừa vs composition</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Kế thừa vs composition</h1>
+<p class="subtitle">Bài 28 · Phần 9: OOP tổng hợp · Khi nào <code>extends</code>, khi nào "chứa một object khác", và vì sao nên ưu tiên cách thứ hai</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0006-this-super.html">Bài 6</a> (super), <a href="0007-overriding-overloading.html">Bài 7</a> (override, invokevirtual), <a href="0027-oop-va-dong-goi.html">Bài 27</a> (đóng gói)</span><span>Thư mục thực hành: <code>lab/l0028</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>kế thừa</strong> và <strong>composition</strong> là gì, khác nhau ở đâu ("là một" vs "có một").</li>
+  <li>Giải thích bằng một ví dụ chạy thật vì sao kế thừa class của người khác dễ vỡ.</li>
+  <li>Chuyển một class đang <code>extends</code> sang composition, và biết khi nào kế thừa vẫn là lựa chọn đúng.</li>
+</ul>
+
+<h2>1 · Ôn bài 7 và bài 27 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Trong class cha có method <code>them()</code> gọi <code>add()</code>. Class con override <code>add()</code>. Gọi <code>them()</code> trên object con thì <code>add()</code> nào chạy?</p>
+<p>(b) Đóng gói là gì, trong một câu?</p>
+<details><summary>Kiểm tra</summary>(a) Bản <code>add()</code> của <strong>con</strong>. Lời gọi bên trong cha vẫn là <code>invokevirtual</code>, JVM chọn theo object thật. Ý này là chìa khoá của mục 3. (b) Field <code>private</code>, chỉ cho đổi qua method có kiểm tra luật. Mục 3 sẽ cho thấy kế thừa có thể <em>phá</em> đóng gói.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Hai cách dùng lại code</h2>
+<p>Bạn muốn một class mới làm được những việc mà một class có sẵn đã làm, cộng thêm chút gì đó. Java cho hai cách:</p>
+
+<dl class="concept">
+  <dt>Kế thừa là gì</dt><dd>Class con <code>extends</code> class cha: nhận lại các method và field của cha (field <code>private</code> vẫn nằm trong object nhưng con không truy cập được; constructor <em>không</em> được kế thừa). Con thêm method mới hoặc override method cũ. Quan hệ: con <strong>LÀ MỘT</strong> cha (is-a).</dd>
+  <dt>Composition là gì</dt><dd>Class mới <strong>chứa</strong> một object của class có sẵn trong một field <code>private</code>, rồi gọi sang object đó khi cần (gọi là <em>chuyển tiếp</em>, forwarding). Quan hệ: class mới <strong>CÓ MỘT</strong> object kia (has-a).</dd>
+  <dt>Kế thừa sinh ra vì</dt><dd>Để nhiều class dùng chung code, và để có đa hình (bài 7): chỗ nào cần <code>DongVat</code> thì đưa <code>Cho</code> vào cũng được.</dd>
+  <dt>Composition sinh ra vì</dt><dd>Kế thừa buộc chặt con vào <em>chi tiết bên trong</em> của cha. Cha đổi cách làm là con có thể hỏng, dù con không sửa gì. Composition chỉ dựa vào method public của object được chứa.</dd>
+</dl>
+<p>Lời khuyên nổi tiếng nhất về chủ đề này là <em>Effective Java</em>, Item 18: "Favor composition over inheritance" (ưu tiên composition hơn kế thừa). Ví dụ ở mục 3 lấy từ chính item đó.<a class="cite" href="https://www.oreilly.com/library/view/effective-java-3rd/9780134686097/">[Effective Java, Item 18]</a></p>
+
+<table>
+<tr><th></th><th>Kế thừa</th><th>Composition</th></tr>
+<tr><td>Cú pháp</td><td><code>class B extends A</code></td><td><code>class B { private final A a; }</code></td></tr>
+<tr><td>Quan hệ</td><td>B là một A</td><td>B có một A</td></tr>
+<tr><td>B nhận method nào của A?</td><td>Tất cả method public/protected, kể cả cái B không muốn</td><td>Chỉ những method B tự viết để chuyển tiếp</td></tr>
+<tr><td>B phụ thuộc vào gì của A?</td><td>Cả cách A làm bên trong (A gọi method nào của chính nó)</td><td>Chỉ method public của A</td></tr>
+<tr><td>Đổi A sang class khác lúc chạy?</td><td>Không, cố định lúc viết code</td><td>Được, truyền object khác vào constructor</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2>3 · Bệnh 1: con phụ thuộc vào ruột của cha</h2>
+<p>Yêu cầu: một <code>Set</code> đếm xem đã có bao nhiêu lần thêm phần tử. Cách nghĩ tự nhiên: kế thừa <code>HashSet</code>, override <code>add</code> và <code>addAll</code> để cộng bộ đếm. <code>truoc/DemSetKeThua.java</code>:</p>
+<pre><code>static class DemSet&lt;E&gt; extends HashSet&lt;E&gt; {
+    private int soLanThem = 0;
+
+    @Override public boolean add(E e) {
+        soLanThem++;
+        return super.add(e);
+    }
+    @Override public boolean addAll(Collection&lt;? extends E&gt; c) {
+        soLanThem += c.size();
+        return super.addAll(c);
+    }
+}
+
+s.addAll(List.of("cà phê", "trà", "bánh"));</code></pre>
+<p>Thêm 3 món. Đoán xem in ra mấy, rồi chạy:</p>
+<pre><code>cd lab/l0028/truoc
+javac DemSetKeThua.java
+java DemSetKeThua</code></pre>
+<div class="expect"><pre><code>đã thêm: <span class="hl">6</span></code></pre></div>
+<p>Đếm gấp đôi. Đi từng bước:</p>
+<ol>
+  <li><code>addAll</code> của ta cộng 3, rồi gọi <code>super.addAll(c)</code>.</li>
+  <li><code>HashSet</code> không tự viết <code>addAll</code>, nó dùng bản của class cha <code>AbstractCollection</code>. Bản đó duyệt từng phần tử và gọi <code>add(e)</code>.</li>
+  <li>Lời gọi <code>add(e)</code> là <code>invokevirtual</code> (câu (a) phần Ôn), nên JVM chạy <code>add</code> của <strong>DemSet</strong>, mỗi lần cộng thêm 1. Tổng 3 + 3 = 6.</li>
+</ol>
+<p>Việc "<code>addAll</code> gọi <code>add</code>" là <strong>chi tiết bên trong</strong> của <code>HashSet</code>, không được hứa trong tài liệu của nó. Muốn viết class con cho đúng, bạn phải biết cha làm gì bên trong. Đó là lúc kế thừa <em>phá đóng gói</em> (bài 27): ruột của cha lộ ra cho con.</p>
+
+<h3>3.1 · Tệ hơn: cùng một cách viết, cha khác thì sai kiểu khác</h3>
+<p>Thử thách ở mục 8 làm y hệt nhưng kế thừa <code>ArrayList</code> và chỉ override <code>add</code>. Kết quả ngược lại: thêm 3 phần tử mà đếm ra <strong>1</strong>, vì <code>ArrayList.addAll</code> chép mảng trực tiếp, <em>không</em> gọi <code>add</code>. Hai class cha cùng là collection của JDK, hai cách làm bên trong khác nhau, hai lỗi ngược nhau. Và nếu một phiên bản JDK sau đổi cách làm, class con của bạn đổi hành vi mà bạn không sửa dòng nào. Người ta gọi đây là vấn đề <strong>fragile base class</strong> (class cha dễ vỡ).</p>
+
+<div class="remember">Override method của class không do bạn viết = đặt cược vào cách cha gọi các method của chính nó. Cha đổi ruột, con hỏng.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Bệnh 2: "là một" sai, nhận cả những method không muốn</h2>
+<p>Kế thừa cho con <em>mọi</em> method public của cha, không chọn lọc được. Ví dụ có thật trong JDK: <code>java.util.Stack</code> (ngăn xếp, chỉ được thêm/lấy ở đỉnh) kế thừa <code>Vector</code> (danh sách, thêm/xoá ở đâu cũng được). <code>truoc/StackSai.java</code>, hàng chờ pha chế "đơn mới nhất pha trước":</p>
+<pre><code>don.push("D01"); don.push("D02"); don.push("D03");
+don.add(0, "D99");     // chen xuống đáy: Stack không được phép làm vậy
+don.remove(1);         // rút đơn ở giữa
+System.out.println(don + " | pop: " + don.pop());</code></pre>
+<pre><code>javac StackSai.java
+java StackSai</code></pre>
+<div class="expect"><pre><code>[D99, <span class="hl">D02</span>, D03] | pop: D03</code></pre></div>
+<p>Biên dịch, chạy, không lỗi gì. Đơn <code>D01</code> biến mất khỏi giữa ngăn xếp, <code>D99</code> chen xuống đáy. Luật của ngăn xếp không còn, vì <code>add(int, E)</code> và <code>remove(int)</code> được thừa hưởng từ <code>Vector</code>. Chính Javadoc của <code>Stack</code> khuyên dùng <code>Deque</code> thay thế.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Stack.html">[Javadoc Stack]</a></p>
+<p>Câu hỏi kiểm tra "là một" cho đúng: <strong>mọi chỗ dùng được cha, đưa con vào thay có còn đúng không?</strong> Stack không thể làm mọi việc Vector làm mà vẫn giữ luật của nó, nên Stack không thực sự "là một" Vector. Nguyên tắc này có tên là <em>Liskov Substitution Principle</em> (LSP, nguyên tắc thay thế Liskov).</p>
+
+<!-- ============================================================ -->
+<h2>5 · Thuốc: composition + chuyển tiếp</h2>
+<p><code>DemSetGop.java</code>. <code>DemSet</code> không <code>extends</code> gì nữa, nó <em>chứa</em> một <code>Set</code>:</p>
+<pre><code>static class DemSet&lt;E&gt; {
+    private final Set&lt;E&gt; ben;                // object được chứa bên trong
+    private int soLanThem = 0;
+
+    DemSet(Set&lt;E&gt; ben) { this.ben = ben; }
+
+    boolean add(E e) {
+        soLanThem++;
+        return ben.add(e);                   // chuyển tiếp (forwarding)
+    }
+    boolean addAll(Collection&lt;? extends E&gt; c) {
+        soLanThem += c.size();
+        return ben.addAll(c);                // HashSet gọi add() của NÓ, không phải của ta
+    }
+}
+
+new DemSet&lt;&gt;(new HashSet&lt;&gt;());
+new DemSet&lt;&gt;(new TreeSet&lt;&gt;());               // đổi ruột, không sửa DemSet</code></pre>
+<pre><code>cd ..
+javac DemSetGop.java
+java DemSetGop</code></pre>
+<div class="expect"><pre><code>HashSet: đã thêm <span class="hl">3</span>
+TreeSet: đã thêm 3 [bánh, cà phê, trà]</code></pre></div>
+<p>Bên trong, <code>HashSet.addAll</code> vẫn gọi <code>add</code>, nhưng đó là <code>add</code> của chính object <code>HashSet</code> kia. <code>DemSet</code> không phải class con nên không có gì để JVM "chọn nhầm". Thêm hai lợi ích:</p>
+<ul>
+  <li><strong>Chọn được method nào lộ ra.</strong> <code>DemSet</code> chỉ có <code>add</code>, <code>addAll</code>, <code>contains</code>. Không có cửa sau kiểu <code>add(0, ...)</code> như Stack.</li>
+  <li><strong>Đổi ruột lúc chạy.</strong> Cùng <code>DemSet</code>, truyền <code>TreeSet</code> vào thì có thêm sắp xếp. Với kế thừa, muốn vậy phải viết thêm <code>DemTreeSet extends TreeSet</code>.</li>
+</ul>
+<p>Cái giá: phải viết tay các method chuyển tiếp. Nếu cần <code>DemSet</code> dùng được ở mọi chỗ cần <code>Set</code>, cho nó <code>implements Set&lt;E&gt;</code> và chuyển tiếp đủ các method; <em>Effective Java</em> làm vậy bằng một class <code>ForwardingSet</code> dùng lại được. Class bọc ngoài kiểu này gọi là <strong>wrapper</strong>, hay mẫu <em>Decorator</em>. JDK cũng có sẵn: <code>Collections.unmodifiableList(...)</code> (bài 27) là một wrapper.</p>
+
+<div class="remember">Composition = field <code>private final</code> chứa object kia + method chuyển tiếp. Không phụ thuộc ruột của nó, tự chọn method nào lộ ra, đổi được ruột lúc chạy.</div>
+
+<!-- ============================================================ -->
+<h2>6 · Vậy khi nào kế thừa là đúng?</h2>
+<p>Kế thừa không xấu. Nó an toàn khi <strong>cả hai</strong> điều sau đều đúng:</p>
+<ol>
+  <li><strong>Thật sự "là một"</strong>, qua được câu hỏi LSP ở mục 4.</li>
+  <li><strong>Cha được thiết kế để kế thừa</strong>: hoặc cùng một người/team viết cả cha lẫn con (cùng package, sửa cùng nhau), hoặc cha ghi rõ trong tài liệu method nào gọi method nào. Ví dụ trong JDK: <code>AbstractList</code> ghi rõ bạn chỉ cần viết <code>get</code> và <code>size</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/AbstractList.html">[Javadoc AbstractList]</a> <em>Effective Java</em> Item 19: hoặc thiết kế và viết tài liệu cho kế thừa, hoặc cấm luôn (<code>final</code>, bài 18).</li>
+</ol>
+<table>
+<tr><th>Tình huống</th><th>Chọn</th><th>Vì sao</th></tr>
+<tr><td>Thêm đếm/log/cache quanh một <code>List</code>, <code>Map</code>, client HTTP có sẵn</td><td>Composition</td><td>Không phải code của bạn, không biết ruột nó</td></tr>
+<tr><td>Cần một ngăn xếp hay hàng đợi</td><td>Dùng <code>ArrayDeque</code>, không <code>extends</code> list</td><td>Chỉ lộ đúng thao tác cần</td></tr>
+<tr><td><code>HinhTron</code>, <code>HinhVuong</code> dùng chung bước tính từ <code>Hinh</code> do bạn viết (bài 20)</td><td>Kế thừa (abstract class)</td><td>Thật sự là một, cùng một người viết</td></tr>
+<tr><td>Viết <code>List</code> riêng, chỉ khác cách lưu</td><td><code>extends AbstractList</code></td><td>Cha được thiết kế và ghi rõ để kế thừa</td></tr>
+<tr><td>Service cần gửi email, lưu DB</td><td>Composition (field chứa <code>EmailSender</code>, <code>Repository</code>)</td><td>Service có một sender, không phải là một sender</td></tr>
+</table>
+<p>Dòng cuối chính là cách Spring làm: service không <code>extends BaseService</code> mà <em>nhận</em> các object nó cần qua constructor, rồi gọi sang chúng. Đó là composition, và Spring lo việc tạo rồi truyền các object đó vào cho bạn (Dependency Injection, học trong khoá <code>../java-spring/</code>).</p>
+
+<!-- ============================================================ -->
+<h2>7 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q28"></div>
+<script type="application/json" id="q28">[
+ {"q":"<code>class GioHang { private final List&lt;Mon&gt; mon; }</code> là quan hệ gì?",
+  "options":["Kế thừa: giỏ là một list","Composition: giỏ có một list","Đa hình: giỏ thay được list","Trừu tượng: giỏ giấu đi list"],
+  "answer":1,
+  "why":"Giỏ <em>chứa</em> một list trong field private, không <code>extends</code>. Đó là composition (has-a)."},
+ {"q":"<code>DemSet extends HashSet</code> override cả <code>add</code> lẫn <code>addAll</code> (cộng <code>c.size()</code> rồi gọi <code>super.addAll</code>). Vì sao thêm 3 phần tử lại đếm ra 6?",
+  "options":["HashSet lưu mỗi phần tử hai lần","List.of tự nhân đôi các phần tử","super.addAll gọi add của DemSet","Bộ đếm int bị tràn giá trị"],
+  "answer":2,
+  "why":"<code>AbstractCollection.addAll</code> gọi <code>add(e)</code> bằng <code>invokevirtual</code>, JVM chọn <code>add</code> của object thật là <code>DemSet</code>. Mỗi phần tử bị đếm thêm lần nữa."},
+ {"q":"Vì sao <code>Stack extends Vector</code> bị coi là thiết kế sai?",
+  "options":["Stack lộ ra add(0, x) và remove(i)","Vector chạy chậm hơn các list khác","Stack không lưu được kiểu generic","Vector không có phương thức push"],
+  "answer":0,
+  "why":"Kế thừa đem theo mọi method public của Vector, nên chen/xoá ở giữa ngăn xếp được. Stack không thực sự \"là một\" Vector (vi phạm LSP)."},
+ {"q":"Trường hợp nào kế thừa là lựa chọn <strong>hợp lý</strong>?",
+  "options":["Thêm log quanh một HTTP client","Cần hàng đợi, extends ArrayList","Service cần gửi email thông báo","Viết List riêng từ AbstractList"],
+  "answer":3,
+  "why":"<code>AbstractList</code> được thiết kế và ghi rõ trong tài liệu để kế thừa. Ba trường hợp kia nên dùng composition hoặc class có sẵn (<code>ArrayDeque</code>)."},
+ {"q":"(Ôn bài 18) Cách nào <strong>ngăn</strong> người khác kế thừa class của bạn?",
+  "options":["Khai báo class là abstract","Khai báo class là final","Để mọi field là private","Để constructor là protected"],
+  "answer":1,
+  "why":"<code>final class</code> không cho <code>extends</code> (như <code>String</code>). Effective Java Item 19: class không thiết kế cho kế thừa thì nên cấm."},
+ {"q":"Lợi ích nào composition có mà kế thừa <strong>không</strong> có?",
+  "options":["Đổi object bên trong lúc chạy","Không phải viết dòng code nào","Tự động có mọi method của cha","Dùng được ở mọi chỗ cần cha"],
+  "answer":0,
+  "why":"Object được chứa truyền qua constructor, nên đổi được (HashSet → TreeSet). Lựa chọn 3 và 4 là của kế thừa; composition thì phải tự viết method chuyển tiếp."}
+]</script>
+
+<h2>8 · Thử thách: sửa <code>DemList</code></h2>
+<div class="lab">
+<p><code>Challenge.java</code> có <code>DemList extends ArrayList</code>, chỉ override <code>add</code>. <code>main</code> gọi <code>add</code> một lần, <code>addAll</code> với 2 phần tử, rồi tự kiểm tra 4 điều. <strong>Trước khi chạy</strong>, đoán xem <code>soLanThem()</code> ra mấy. Rồi chạy:</p>
+<pre><code>javac Challenge.java
+java Challenge</code></pre>
+<div class="expect"><pre><code>CHƯA ĐẠT  đếm đúng 3 lần thêm
+CHƯA ĐẠT  không còn kế thừa ArrayList
+ĐẠT       vẫn đọc được phần tử: get(1) = trà
+ĐẠT       size() = 3</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa bên trong <code>DemList</code></strong>, viết lại bằng composition, cho tới khi cả 4 dòng là <code>ĐẠT</code>. Sau đó trả lời: lúc đầu <code>soLanThem()</code> ra mấy, và vì sao khác với <code>DemSet</code> ở mục 3?</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static class DemList&lt;E&gt; {
+    private final List&lt;E&gt; ben = new ArrayList&lt;&gt;();
+    private int soLanThem = 0;
+
+    boolean add(E e) { soLanThem++; return ben.add(e); }
+    boolean addAll(Collection&lt;? extends E&gt; c) { soLanThem += c.size(); return ben.addAll(c); }
+    E get(int i) { return ben.get(i); }
+    int size() { return ben.size(); }
+    int soLanThem() { return soLanThem; }
+}</code></pre>
+<p>(Thêm <code>import java.util.Collection;</code> hoặc viết đầy đủ <code>java.util.Collection</code>.) Lúc đầu ra <strong>1</strong>: <code>ArrayList.addAll</code> chép mảng trực tiếp, không gọi <code>add</code>, nên 2 phần tử của <code>addAll</code> không được đếm. <code>HashSet</code> thì ngược lại (gọi <code>add</code> → đếm gấp đôi). Cùng một cách kế thừa, hai class cha cho hai lỗi ngược nhau, vì con phụ thuộc vào ruột của cha.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: tận mắt thấy <code>addAll</code> gọi <code>add</code></summary>
+<pre><code>javap -p java.util.HashSet | grep addAll
+javap -c -p java.util.AbstractCollection | grep -A16 'public boolean addAll' | grep invoke</code></pre>
+<div class="expect"><pre><code>(lệnh đầu không in gì: HashSet không tự viết addAll)
+       3: invokeinterface #76,  1     // InterfaceMethod java/util/Collection.iterator:()Ljava/util/Iterator;
+      10: invokeinterface #17,  1     // InterfaceMethod java/util/Iterator.hasNext:()Z
+      19: invokeinterface #23,  1     // InterfaceMethod java/util/Iterator.next:()Ljava/lang/Object;
+      29: <span class="hl">invokevirtual #82               // Method add:(Ljava/lang/Object;)Z</span></code></pre></div>
+<p>Lệnh 29 là lời gọi <code>this.add(e)</code> bằng <code>invokevirtual</code>: JVM tìm <code>add</code> bắt đầu từ class thật của object (bài 7). Object là <code>DemSet</code>, nên bản override chạy. Chi tiết này không có trong Javadoc của <code>HashSet</code>; muốn biết, bạn phải đọc bytecode hoặc source của JDK. Đúng như <em>Effective Java</em> nói: kế thừa class không do mình viết là phụ thuộc vào chi tiết cài đặt của nó.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <em>Effective Java</em> (3rd ed.), <strong>Item 18</strong> "Favor composition over inheritance" (ví dụ <code>InstrumentedHashSet</code> và <code>ForwardingSet</code>) và <strong>Item 19</strong> "Design and document for inheritance or else prohibit it". Bổ sung: <a href="https://docs.oracle.com/javase/tutorial/java/IandI/subclasses.html">Oracle Tutorial: Inheritance</a> (cái gì được kế thừa, cái gì không).</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0029-classloader.html">Bài 29: ClassLoader và parent delegation</a>, chủ đề đầu tiên của Ưu tiên 2 trong lộ trình.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Interface có default method thì có bị fragile base class không?", "Khi nào dùng abstract class thay vì composition?", "Decorator khác Proxy (bài 19) ở đâu?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0027-oop-va-dong-goi.html">← Bài 27: OOP và Đóng gói</a><a href="0029-classloader.html">Bài 29: ClassLoader →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

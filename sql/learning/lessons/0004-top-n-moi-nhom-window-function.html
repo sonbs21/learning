@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 4 — Top-N mỗi nhóm với window function</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 4 — Top-N mỗi nhóm với window function</h1>
+<p class="subtitle">"3 sản phẩm bán chạy nhất mỗi danh mục" — câu hỏi phỏng vấn SQL rất phổ biến, và cái bẫy khi có đồng hạng.</p>
+<div class="meta"><span>~25 phút</span><span>Phần 2 · SQL qua bài tập</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: với <code>LEFT JOIN</code>, điều kiện lên bảng bên phải nên đặt ở đâu, và vì sao?
+<details><summary>Xem lại</summary><p>Ở <code>ON</code>, vì ON được xét trước khi ghép; WHERE xét sau khi ghép và sẽ bỏ các dòng ∅ mà LEFT JOIN vừa giữ. (<a href="0003-left-join-on-hay-where.html">Bài 3</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Viết được truy vấn top-N mỗi nhóm bằng <code>row_number() OVER (PARTITION BY … ORDER BY …)</code>.</li>
+<li>Giải thích được vì sao không lọc window function trong <code>WHERE</code> được.</li>
+<li>Chọn đúng <code>row_number</code> / <code>rank</code> / <code>dense_rank</code> khi có đồng hạng.</li>
+</ul>
+</div>
+
+<h2>Câu chuyện</h2>
+<div class="analogy">
+Một giải chạy có nhiều nhóm tuổi. Ban tổ chức không trao giải "3 người nhanh nhất cả giải", mà trao "3 người nhanh nhất <em>mỗi nhóm tuổi</em>". Cách làm: chia vận động viên theo nhóm tuổi, trong mỗi nhóm xếp theo thời gian, ghi số thứ tự lên áo — <em>sau đó</em> mới gọi tên những ai mang số 1, 2, 3.
+<br><br>
+"Chia nhóm" = <code>PARTITION BY</code>. "Xếp theo thời gian" = <code>ORDER BY</code> bên trong <code>OVER</code>. "Ghi số lên áo" = <code>row_number()</code>. "Gọi tên số 1–3" phải làm <em>sau khi</em> đã ghi số xong.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Window function</span>: hàm tính toán trên một tập dòng có liên quan đến dòng hiện tại (cửa sổ), nhưng <em>không gộp</em> các dòng lại — mỗi dòng vẫn giữ nguyên, chỉ được thêm một giá trị.<a class="cite" href="https://www.postgresql.org/docs/current/tutorial-window.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd><code>GROUP BY</code> gộp mỗi nhóm thành một dòng, nên không trả lời được "dòng này đứng thứ mấy <em>trong nhóm của nó</em>". Trước khi có window function, phải dùng self-join hoặc subquery tương quan, vừa khó đọc vừa chậm.</dd>
+<dt>Dùng khi</dt><dd>Xếp hạng trong nhóm, top-N mỗi nhóm, tổng luỹ kế, so sánh với dòng trước/sau (<code>lag</code>/<code>lead</code>).</dd>
+<dt>Không dùng khi</dt><dd>Chỉ cần một con số mỗi nhóm (tổng, đếm) → <code>GROUP BY</code> đơn giản hơn. Chỉ cần top-N <em>toàn bảng</em> → <code>ORDER BY … LIMIT N</code> là đủ.</dd>
+</dl>
+
+<div class="big-idea">Window function chạy <strong>sau</strong> WHERE, GROUP BY và HAVING. Vì vậy muốn lọc theo kết quả của nó, phải bọc nó trong một truy vấn con (CTE hoặc subquery) rồi lọc ở ngoài.<a class="cite" href="https://www.postgresql.org/docs/current/tutorial-window.html">[docs]</a></div>
+
+<h2>Thực hành từng bước</h2>
+<p>Yêu cầu từ bộ phận marketing: <em>"Mỗi danh mục, cho tôi 3 sản phẩm bán chạy nhất (tính theo số lượng, bỏ đơn đã huỷ) để đưa lên trang chủ."</em> Để output gọn, ta chỉ xem hai danh mục <code>Giày</code> và <code>Sách</code>.</p>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql</code></pre>
+
+<h3>Bước 1 — Tổng số lượng bán của mỗi sản phẩm (CTE <code>ban</code>)</h3>
+<p>Mọi bước sau đều bắt đầu bằng khối <code>WITH ban AS (…)</code> này. <code>WITH</code> đặt tên cho một kết quả trung gian để dùng lại bên dưới; phần bên trong chỉ là <code>GROUP BY</code> bạn đã quen.</p>
+<pre><code>WITH ban AS (
+  SELECT p.id, p.category, p.name, sum(oi.quantity) AS da_ban
+  FROM order_items oi
+  JOIN orders   o ON o.id = oi.order_id
+  JOIN products p ON p.id = oi.product_id
+  WHERE o.status &lt;&gt; 'cancelled'
+  GROUP BY p.id, p.category, p.name
+)
+SELECT category, name, da_ban
+FROM ban
+WHERE category = 'Giày'
+ORDER BY da_ban DESC
+LIMIT 6;</code></pre>
+<div class="expect">
+<pre class="out"> category |   name    | da_ban
+----------+-----------+--------
+ Giày     | Giày #124 |    511
+ Giày     | Giày #850 |    507
+ Giày     | Giày #874 |    499
+ Giày     | Giày #598 |    499
+ Giày     | Giày #16  |    499
+ Giày     | Giày #742 |    498
+(6 rows)</pre>
+</div>
+<p>Nhìn kỹ: <strong>ba</strong> sản phẩm cùng bán 499 chiếc, tranh nhau vị trí thứ 3. Hãy nhớ điều này. (Thứ tự của ba dòng 499 trên máy bạn có thể khác — <code>ORDER BY da_ban</code> không nói gì về cách xếp các dòng bằng nhau.)</p>
+
+<h3>Bước 2 — Đánh số trong từng nhóm</h3>
+<p><strong>Đoán trước:</strong> thêm cột <code>row_number() OVER (PARTITION BY category ORDER BY da_ban DESC)</code>. Số thứ tự bắt đầu lại từ 1 ở đâu?</p>
+<pre><code>WITH ban AS ( …như bước 1… )
+SELECT category, name, da_ban,
+       row_number() OVER (PARTITION BY category ORDER BY da_ban DESC) AS hang
+FROM ban
+WHERE category IN ('Giày', 'Sách')
+ORDER BY category, hang
+LIMIT 8;</code></pre>
+<div class="expect">
+<pre class="out"> category |   name    | da_ban | hang
+----------+-----------+--------+------
+ Giày     | Giày #124 |    511 |    1
+ Giày     | Giày #850 |    507 |    2
+ Giày     | Giày #598 |    499 |    3
+ Giày     | Giày #16  |    499 |    4
+ Giày     | Giày #874 |    499 |    5
+ Giày     | Giày #922 |    498 |    6
+ Giày     | Giày #742 |    498 |    7
+ Giày     | Giày #112 |    496 |    8
+(8 rows)</pre>
+</div>
+<p>Đọc từng phần của <code>OVER (…)</code>:</p>
+<ul>
+<li><code>PARTITION BY category</code> — chia dòng thành từng nhóm theo danh mục; số thứ tự bắt đầu lại từ 1 ở mỗi nhóm (Sách có hàng 1 riêng, nằm sau 8 dòng này).</li>
+<li><code>ORDER BY da_ban DESC</code> — trong mỗi nhóm, xếp bán nhiều nhất lên đầu.</li>
+<li><code>row_number()</code> — đánh số 1, 2, 3… <em>không bao giờ trùng</em>, kể cả khi <code>da_ban</code> bằng nhau.</li>
+</ul>
+<p>Số dòng không đổi: window function không gộp dòng như <code>GROUP BY</code>.</p>
+
+<h3>Bước 3 — Thử lọc ngay trong WHERE</h3>
+<p><strong>Đoán trước:</strong> cách tự nhiên nhất là thêm <code>AND row_number() OVER (…) &lt;= 3</code> vào WHERE. Chuyện gì xảy ra?</p>
+<pre><code>WITH ban AS ( …như bước 1… )
+SELECT category, name, da_ban,
+       row_number() OVER (PARTITION BY category ORDER BY da_ban DESC) AS hang
+FROM ban
+WHERE category IN ('Giày', 'Sách')
+  AND row_number() OVER (PARTITION BY category ORDER BY da_ban DESC) &lt;= 3;</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  window functions are not allowed in WHERE
+LINE 10:   AND row_number() OVER (PARTITION BY category ORDER BY da_b...
+               ^</pre>
+</div>
+<p>"Window function không được phép trong WHERE." Docs giải thích: window function chỉ được dùng trong danh sách SELECT và ORDER BY, "vì về mặt logic chúng thực thi <em>sau</em> khi xử lý các mệnh đề đó".<a class="cite" href="https://www.postgresql.org/docs/current/tutorial-window.html">[docs]</a> Lúc WHERE chạy, chưa ai được ghi số lên áo cả. Thứ tự logic:</p>
+<ol class="flow">
+<li><code>FROM</code> / <code>JOIN</code> — lấy và ghép dòng</li>
+<li><code>WHERE</code> — lọc dòng</li>
+<li><code>GROUP BY</code> → <code>HAVING</code> — gộp nhóm, lọc nhóm</li>
+<li><strong>Window function</strong> — đánh số, xếp hạng</li>
+<li><code>ORDER BY</code> → <code>LIMIT</code></li>
+</ol>
+<p>Dùng alias cũng không được, vì alias trong SELECT chưa tồn tại lúc WHERE chạy:</p>
+<pre><code>SELECT id, row_number() OVER (ORDER BY id) AS hang FROM products WHERE hang &lt;= 3;</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  column "hang" does not exist</pre>
+</div>
+
+<h3>Bước 4 — Bọc lại rồi lọc bên ngoài</h3>
+<pre><code>WITH ban AS ( …như bước 1… ),
+xep_hang AS (
+  SELECT category, name, da_ban,
+         row_number() OVER (PARTITION BY category ORDER BY da_ban DESC) AS hang
+  FROM ban
+  WHERE category IN ('Giày', 'Sách')
+)
+SELECT * FROM xep_hang WHERE hang &lt;= 3 ORDER BY category, hang;</code></pre>
+<div class="expect">
+<pre class="out"> category |   name    | da_ban | hang
+----------+-----------+--------+------
+ Giày     | Giày #124 |    511 |    1
+ Giày     | Giày #850 |    507 |    2
+ Giày     | Giày #598 |    499 |    3
+ Sách     | Sách #504 |    507 |    1
+ Sách     | Sách #474 |    507 |    2
+ Sách     | Sách #402 |    499 |    3
+(6 rows)</pre>
+</div>
+<p>Đúng 3 dòng mỗi danh mục. Ở truy vấn ngoài, <code>hang</code> chỉ là một cột bình thường của <code>xep_hang</code>, nên lọc thoải mái. Đây là khuôn mẫu top-N mỗi nhóm — hãy thuộc lòng.</p>
+<p>Nhưng hãy nhìn Giày: <strong>#598</strong> được lên trang chủ, còn <strong>#16</strong> và <strong>#874</strong> — cũng bán 499 chiếc — bị loại. Vì sao lại là #598? Không vì lý do gì cả. Khi chạy thử nhiều lần để soạn bài, mình thấy Sách #474 và #504 (cùng 507) <em>đổi chỗ</em> cho nhau giữa các lần chạy. Kết quả trên máy bạn có thể khác những gì in ở đây.</p>
+
+<h3>Bước 5 — Đồng hạng: ba cách đánh số</h3>
+<p><strong>Đoán trước:</strong> với ba sản phẩm Giày cùng 499, <code>rank()</code> và <code>dense_rank()</code> cho mỗi sản phẩm hạng mấy?</p>
+<pre><code>WITH ban AS ( …như bước 1… ),
+xep_hang AS (
+  SELECT category, name, da_ban,
+         row_number() OVER w AS rn,
+         rank()       OVER w AS rk,
+         dense_rank() OVER w AS drk
+  FROM ban
+  WHERE category IN ('Giày', 'Sách')
+  WINDOW w AS (PARTITION BY category ORDER BY da_ban DESC)
+)
+SELECT * FROM xep_hang WHERE drk &lt;= 3 ORDER BY category, da_ban DESC, name;</code></pre>
+<div class="expect">
+<pre class="out"> category |   name    | da_ban | rn | rk | drk
+----------+-----------+--------+----+----+-----
+ Giày     | Giày #124 |    511 |  1 |  1 |   1
+ Giày     | Giày #850 |    507 |  2 |  2 |   2
+ Giày     | Giày #16  |    499 |  4 |  3 |   3
+ Giày     | Giày #598 |    499 |  3 |  3 |   3
+ Giày     | Giày #874 |    499 |  5 |  3 |   3
+ Sách     | Sách #474 |    507 |  2 |  1 |   1
+ Sách     | Sách #504 |    507 |  1 |  1 |   1
+ Sách     | Sách #402 |    499 |  3 |  3 |   2
+ Sách     | Sách #528 |    498 |  4 |  4 |   3
+(9 rows)</pre>
+</div>
+<p><code>WINDOW w AS (…)</code> đặt tên cho định nghĩa cửa sổ để khỏi chép ba lần. So sánh ba cột:<a class="cite" href="https://www.postgresql.org/docs/current/functions-window.html">[docs]</a></p>
+<ul>
+<li><code>rn</code> (<code>row_number</code>) — luôn 1, 2, 3, 4… Các dòng bằng nhau được xếp tuỳ ý.</li>
+<li><code>rk</code> (<code>rank</code>) — dòng bằng nhau cùng hạng, rồi <em>nhảy cóc</em>: Sách 1, 1, <strong>3</strong>. Như huy chương Olympic: hai người cùng huy chương vàng thì không có huy chương bạc.</li>
+<li><code>drk</code> (<code>dense_rank</code>) — dòng bằng nhau cùng hạng, <em>không nhảy</em>: Sách 1, 1, <strong>2</strong>, 3.</li>
+</ul>
+<p>Hệ quả cho "top 3": lọc <code>rk &lt;= 3</code> → Giày 5 sản phẩm, Sách 3; lọc <code>drk &lt;= 3</code> → Giày 5, Sách 4. Không có cách nào "đúng" về kỹ thuật: đây là <strong>quyết định nghiệp vụ</strong>, và bạn phải hỏi lại người yêu cầu.</p>
+
+<h3>Bước 6 — Nếu chọn <code>row_number</code>, hãy làm nó ổn định</h3>
+<p>Giả sử trang chủ chỉ có đúng 3 ô và nghiệp vụ chấp nhận "đồng hạng thì ưu tiên sản phẩm cũ hơn". Thêm một cột phá hoà vào ORDER BY (trong CTE <code>xep_hang</code>, chỉ lấy Giày):</p>
+<pre><code>row_number() OVER (PARTITION BY category ORDER BY da_ban DESC, id) AS hang</code></pre>
+<div class="expect">
+<pre class="out"> category |   name    | da_ban | id  | hang
+----------+-----------+--------+-----+------
+ Giày     | Giày #124 |    511 | 124 |    1
+ Giày     | Giày #850 |    507 | 850 |    2
+ Giày     | Giày #16  |    499 |  16 |    3</pre>
+</div>
+<p>Giờ chạy bao nhiêu lần cũng là #16: cặp <code>(da_ban, id)</code> không bao giờ trùng. Quy tắc chung: <strong><code>ORDER BY</code> của <code>row_number()</code> phải xác định một thứ tự duy nhất</strong>; nếu không, kết quả có thể đổi giữa các lần chạy — một lỗi "lúc có lúc không" rất khó tìm. Điều này cũng đúng với phân trang <code>ORDER BY … LIMIT</code> (nhớ <code>Pageable</code> trong Spring).</p>
+</div>
+
+<div class="remember">
+Top-N mỗi nhóm = <code>row_number() OVER (PARTITION BY nhóm ORDER BY tiêu_chí, cột_phá_hoà)</code> trong một CTE, rồi <code>WHERE hang &lt;= N</code> ở truy vấn ngoài. Window function chạy sau WHERE nên không lọc trực tiếp được. Có đồng hạng: <code>rank</code>/<code>dense_rank</code> giữ đủ người, <code>row_number</code> cắt đúng N — hỏi nghiệp vụ muốn cách nào.
+</div>
+
+<h2>Tóm tắt</h2>
+<table>
+<tr><th>da_ban</th><th>row_number</th><th>rank</th><th>dense_rank</th></tr>
+<tr><td>507</td><td>1</td><td>1</td><td>1</td></tr>
+<tr><td>507</td><td>2</td><td>1</td><td>1</td></tr>
+<tr><td>499</td><td>3</td><td>3</td><td>2</td></tr>
+<tr><td>498</td><td>4</td><td>4</td><td>3</td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/sql-bay.html">reference/sql-bay.html</a>. Đọc thêm khi rảnh: chương 16 của roadmap nội bộ (<code>../roadmap/16-window-function-query-nhieu-tang.md</code>).</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l4"></div>
+<script type="application/json" id="q-l4">[
+{"q":"Vì sao <code>WHERE row_number() OVER (…) &lt;= 3</code> báo lỗi?","options":["Vì row_number chỉ dùng được với GROUP BY","Vì window function chạy sau khi WHERE xong","Vì phải đặt tên cửa sổ bằng WINDOW trước","Vì PARTITION BY không dùng chung với WHERE"],"answer":1,"why":"Thứ tự logic: FROM → WHERE → GROUP BY → HAVING → window → ORDER BY. Lúc WHERE chạy chưa có số thứ tự nào; bọc trong CTE rồi lọc ngoài."},
+{"q":"Bán được 90, 80, 80, 70. Muốn lấy <em>hai mức doanh số cao nhất</em>, kể cả mọi sản phẩm đồng hạng. Dùng gì?","options":["<code>row_number() &lt;= 2</code>","<code>rank() &lt;= 1</code>","<code>dense_rank() &lt;= 2</code>","<code>ORDER BY … LIMIT 2</code>"],"answer":2,"why":"<code>dense_rank</code> cho 1, 2, 2, 3 → lấy 90, 80, 80. <code>rank() &lt;= 1</code> chỉ ra 1 dòng; <code>row_number</code> và <code>LIMIT 2</code> cắt mất một sản phẩm 80."},
+{"q":"Truy vấn top-3 dùng <code>row_number() OVER (PARTITION BY category ORDER BY da_ban DESC)</code> thỉnh thoảng trả về sản phẩm khác nhau dù dữ liệu không đổi. Nguyên nhân?","options":["Postgres có lỗi khi đánh số trong nhóm","Bảng thiếu index trên cột category","ORDER BY có đồng hạng, thứ tự tuỳ ý","CTE bị tính lại nên dữ liệu thay đổi"],"answer":2,"why":"Các dòng bằng nhau về <code>da_ban</code> có thể ra theo thứ tự bất kỳ. Thêm cột phá hoà duy nhất: <code>ORDER BY da_ban DESC, id</code>."},
+{"q":"(Ôn bài 3) <code>FROM customers c LEFT JOIN orders o ON o.customer_id = c.id</code>, rồi <code>GROUP BY c.id</code>. Khách không có đơn nào thì <code>count(*)</code> ra mấy?","options":["1","0","NULL","Khách đó không xuất hiện"],"answer":0,"why":"LEFT JOIN giữ một dòng với các cột của <code>orders</code> là NULL; <code>count(*)</code> đếm dòng nên ra 1. Dùng <code>count(o.id)</code> để ra 0."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li><strong>Đơn gần nhất của mỗi khách</strong> (top-N với N = 1, rất hay gặp trong phỏng vấn): với khách id 1–5, in id đơn và <code>created_at</code> của đơn mới nhất. Viết bằng <code>row_number()</code> và gửi câu SQL trong chat.</li>
+<li>Câu hỏi nghĩ: PostgreSQL có cú pháp riêng <code>SELECT DISTINCT ON (customer_id) … ORDER BY customer_id, created_at DESC</code>. Tìm nó trong <a href="https://www.postgresql.org/docs/current/sql-select.html#SQL-DISTINCT">docs SELECT</a> và cho mình biết: nó làm được top-<em>1</em>, vậy có làm được top-3 không?</li>
+</ol>
+<details>
+<summary>Đáp án câu 1 (đã chạy thật trên lab)</summary>
+<pre><code>WITH x AS (
+  SELECT customer_id, id, created_at,
+         row_number() OVER (PARTITION BY customer_id ORDER BY created_at DESC, id DESC) AS hang
+  FROM orders
+  WHERE customer_id &lt;= 5
+)
+SELECT customer_id, id, created_at FROM x WHERE hang = 1 ORDER BY customer_id;</code></pre>
+<pre class="out"> customer_id |  id   |          created_at
+-------------+-------+-------------------------------
+           1 | 19524 | 2025-07-30 19:04:29.846698+00
+           2 | 11976 | 2025-11-19 22:15:48.771181+00
+           3 | 34367 | 2025-04-12 03:29:23.42789+00
+           4 |  3128 | 2025-11-09 19:43:59.597571+00
+           5 | 53499 | 2025-08-10 14:51:15.570671+00
+(5 rows)</pre>
+<p>Lọc <code>customer_id &lt;= 5</code> ở <em>bên trong</em> CTE là được (và nên làm): nó bỏ hẳn các khách khác trước khi đánh số, không ảnh hưởng thứ tự trong từng khách. Để ý id đơn không tăng theo thời gian — dữ liệu mẫu tạo <code>created_at</code> ngẫu nhiên — nên "đơn mới nhất" phải sắp theo <code>created_at</code>, không theo <code>id</code>.</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/tutorial-window.html">PostgreSQL docs — Tutorial: Window Functions</a> (ngắn, có ví dụ <code>rank()</code> và ví dụ lọc bằng subquery), sau đó tra bảng <a href="https://www.postgresql.org/docs/current/functions-window.html">General-Purpose Window Functions</a>. Muốn đào sâu: <a href="https://modern-sql.com/">Modern SQL</a> của Markus Winand.</p>
+<p class="ask">Phỏng vấn thường hỏi tiếp: "bảng có 100 triệu dòng thì truy vấn này chạy thế nào?" — đó là chuyện của phần Index &amp; EXPLAIN. Còn thắc mắc gì, cứ hỏi mình.</p>
+
+<div class="footer-nav">
+<span><a href="0003-left-join-on-hay-where.html">← Bài 3</a></span>
+<span><a href="0005-filter-va-having.html">Bài 5 →</a></span>
+</div>
+</body>
+</html>

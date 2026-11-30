@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 40 · @Cacheable</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1><code>@Cacheable</code>: nhớ kết quả để không tra database lần nữa</h1>
+<p class="subtitle">Bài 40 · Tra giá một lần, các lần sau trả ngay. Và cái giá phải trả: dữ liệu cũ khi giá thay đổi</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0039-async.html">bài 39</a> (<code>@Enable…</code>, self-invocation), <a href="0031-bay-self-invocation.html">bài 31</a></span><span>Thư mục thực hành: <code>lab/l0040</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 39:</strong> Hai lý do khiến một annotation dựa trên proxy "im lặng không chạy" là gì?
+<details><summary>Xem lại</summary><p>(1) Chưa bật cơ chế bằng <code>@Enable…</code> (thiếu <code>@EnableAsync</code> → chạy trên <code>main</code>, không lỗi). (2) Self-invocation: gọi qua <code>this</code> thì không đi qua proxy. Bài này bạn sẽ gặp lại cả hai, với <code>@Cacheable</code>.</p></details></div>
+
+<div class="analogy"><strong>Hình dung:</strong> Nhân viên bán hàng được hỏi giá một món. Lần đầu họ chạy vào kho tra sổ, rồi ghi giá lên tờ giấy nhớ dán ở quầy. Lần sau chỉ cần nhìn tờ giấy. Nhanh hơn nhiều, nhưng nếu kho đổi giá mà không ai gỡ tờ giấy, họ sẽ báo giá cũ.</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Dùng <code>@Cacheable</code> + <code>@EnableCaching</code> để bỏ qua lời gọi chậm khi đã có kết quả.</li>
+  <li>Thấy tận mắt lỗi "dữ liệu cũ" (stale data) và sửa bằng <code>@CacheEvict</code>.</li>
+  <li>Kiểm tra lại mô hình proxy: self-invocation cũng làm cache vô tác dụng.</li>
+</ul>
+
+<h2>1 · Hiện tượng: tra cùng một giá ba lần</h2>
+<p><code>lab/l0040</code> có <code>ProductService</code> với một "database" giả (một <code>Map</code>). <code>priceOf(id)</code> giả lập câu <code>SELECT</code> chậm 1 giây và in <code>(tra DB…)</code> mỗi lần chạy thật. <code>App</code> hỏi giá sản phẩm 1 ba lần, sản phẩm 2 một lần, rồi giảm giá sản phẩm 1 và hỏi lại.</p>
+<pre><code>cd lab/l0040
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>  (tra DB giá sản phẩm 1...)
+Lần 1: sp 1 giá 100000
+  (tra DB giá sản phẩm 1...)
+Lần 2: sp 1 giá 100000
+  (tra DB giá sản phẩm 1...)
+Lần 3: sp 1 giá 100000
+  (tra DB giá sản phẩm 2...)
+sp 2 giá 250000
+&gt;&gt;&gt; Tổng thời gian: <span class="bad-hl">4004 ms</span>
+  (đã cập nhật giá sản phẩm 1 = 90000)
+  (tra DB giá sản phẩm 1...)
+Sau khi giảm giá: sp 1 giá 90000</code></pre></div>
+<p>Giá sản phẩm 1 không đổi giữa ba lần hỏi, vậy mà ta tra DB ba lần. Trong app thật, trang chủ có hàng nghìn lượt xem mỗi phút, mỗi lượt đều chạy cùng câu truy vấn.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@Cacheable("prices")</code> đặt trên method: trước khi chạy, proxy tra trong cache tên <code>prices</code> theo <strong>khóa</strong> (mặc định là tham số, ở đây là <code>id</code>). Có rồi → trả luôn, <em>không chạy thân method</em>. Chưa có → chạy method, lưu kết quả vào cache.<a class="cite" href="https://docs.spring.io/spring-framework/reference/integration/cache/annotations.html#cache-annotations-cacheable">[Spring Framework: @Cacheable]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để thêm cache mà không trộn code "kiểm tra map, nếu có thì…" vào mọi method nghiệp vụ. Đổi nơi lưu cache (bộ nhớ, Redis…) không cần sửa method.</dd>
+  <dt>Dùng khi</dt><dd>Dữ liệu đọc nhiều, ít đổi, và tính lại thì tốn: giá sản phẩm, danh mục, cấu hình, kết quả gọi API ngoài.</dd>
+  <dt>Không dùng khi</dt><dd>Dữ liệu phải luôn mới tuyệt đối (số dư tài khoản, tồn kho lúc đặt hàng), hoặc mỗi lần gọi có tác dụng phụ cần xảy ra (ghi log, trừ kho): khi cache trúng, thân method không chạy.</dd>
+</dl>
+
+<h2>2 · Bước 1: chỉ thêm <code>@Cacheable</code></h2>
+<pre><code>// ProductService.java
+<span class="hl">@Cacheable("prices")</span>    // org.springframework.cache.annotation.Cacheable
+public int priceOf(long id) { ... }</code></pre>
+<p><strong>Đoán trước</strong>, dựa vào bài 39: <code>(tra DB…)</code> xuất hiện mấy lần?</p>
+<div class="expect"><pre><code>mvn -o -q spring-boot:run | grep -c "tra DB"
+<span class="bad-hl">5</span></code></pre></div>
+<p>Vẫn 5 lần, như chưa thêm gì. Cùng bẫy thứ nhất của bài 39: chưa có <code>@EnableCaching</code> thì không ai đọc nhãn <code>@Cacheable</code>.</p>
+
+<h2>3 · Bước 2: bật <code>@EnableCaching</code></h2>
+<p>Tài liệu Spring Boot: <em>"Avoid adding <code>@EnableCaching</code> to the main method's application class. Doing so makes caching a mandatory feature, including when running a test suite."</em><a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/io/caching.html">[Spring Boot: Caching]</a> Vì vậy tạo một class riêng:</p>
+<pre><code>// CacheConfig.java
+@Configuration
+<span class="hl">@EnableCaching</span>
+public class CacheConfig {
+}</code></pre>
+<p><strong>Đoán trước:</strong> tổng thời gian bao nhiêu? Và dòng cuối cùng in giá nào?</p>
+<div class="expect"><pre><code>  (tra DB giá sản phẩm 1...)
+Lần 1: sp 1 giá 100000
+Lần 2: sp 1 giá 100000
+Lần 3: sp 1 giá 100000
+  (tra DB giá sản phẩm 2...)
+sp 2 giá 250000
+&gt;&gt;&gt; Tổng thời gian: <span class="hl">2006 ms</span>
+  (đã cập nhật giá sản phẩm 1 = 90000)
+Sau khi giảm giá: sp 1 giá <span class="bad-hl">100000</span></code></pre></div>
+<p>Hai điều xảy ra cùng lúc:</p>
+<ol>
+  <li><strong>Tốt:</strong> lần 2, lần 3 không còn dòng <code>(tra DB…)</code>. Thân method không chạy; giá lấy từ cache. Sản phẩm 2 là khóa khác nên vẫn phải tra một lần. 4 giây còn 2 giây.</li>
+  <li><strong>Hỏng:</strong> DB đã có giá mới 90000, nhưng app vẫn báo <strong>100000</strong>. Cache không biết DB đã đổi. Đây là <strong>stale data</strong> (dữ liệu cũ), cái giá của mọi loại cache.</li>
+</ol>
+<p>Cache ở đâu? Không có thư viện cache nào trên classpath, nên Spring Boot auto-configure loại đơn giản nhất: một <code>ConcurrentHashMap</code> trong bộ nhớ.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/io/caching.html#io.caching.provider.simple">[Spring Boot: Simple provider]</a> In bean <code>CacheManager</code> ra sẽ thấy <code>org.springframework.cache.concurrent.ConcurrentMapCacheManager</code>. Vì nằm trong bộ nhớ của tiến trình, cache mất khi tắt app, và nếu chạy hai bản app thì mỗi bản có cache riêng. Dự án thật thường dùng Redis hoặc Caffeine; tài liệu Boot liệt kê các lựa chọn đó.</p>
+
+<h2>4 · Bước 3: gỡ tờ giấy nhớ, <code>@CacheEvict</code></h2>
+<pre><code>// ProductService.java
+<span class="hl">@CacheEvict(cacheNames = "prices", key = "#id")</span>
+public void updatePrice(long id, int newPrice) { ... }</code></pre>
+<p>Đọc thành lời: <em>"Mỗi khi <code>updatePrice</code> chạy, xóa mục có khóa bằng tham số <code>id</code> khỏi cache <code>prices</code>."</em> <code>#id</code> là cú pháp SpEL trỏ tới tham số tên <code>id</code>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/integration/cache/annotations.html#cache-annotations-evict">[Spring Framework: @CacheEvict]</a></p>
+<div class="expect"><pre><code>&gt;&gt;&gt; Tổng thời gian: 2004 ms
+  (đã cập nhật giá sản phẩm 1 = 90000)
+  <span class="hl">(tra DB giá sản phẩm 1...)</span>
+Sau khi giảm giá: sp 1 giá <span class="hl">90000</span></code></pre></div>
+<p>Mục của sản phẩm 1 bị xóa, nên lần hỏi tiếp theo cache trượt, tra DB, lấy giá mới và lưu lại. Sản phẩm 2 vẫn nằm yên trong cache. Quy tắc: <strong>mọi đường ghi dữ liệu đã cache đều phải dọn cache</strong>. Quên một đường (ví dụ một method cập nhật hàng loạt) là có stale data.</p>
+
+<h2>5 · Bước 4: bẫy self-invocation, lần thứ ba</h2>
+<p>Thêm vào <code>ProductService</code> một method gọi <code>priceOf</code> qua <code>this</code>, rồi cho <code>App</code> gọi nó hai lần:</p>
+<pre><code>public int priceWithVat(long id) { return <span class="bad-hl">priceOf(id)</span> * 108 / 100; }
+
+// App.run
+System.out.println("VAT: " + products.priceWithVat(1));
+System.out.println("VAT: " + products.priceWithVat(1));</code></pre>
+<div class="expect"><pre><code>&gt;&gt;&gt; CacheManager: org.springframework.cache.concurrent.ConcurrentMapCacheManager
+  <span class="bad-hl">(tra DB giá sản phẩm 1...)</span>
+VAT: 108000
+  <span class="bad-hl">(tra DB giá sản phẩm 1...)</span>
+VAT: 108000</code></pre></div>
+<p>Tra DB cả hai lần. Tài liệu Spring viết đúng câu này cho cache: <em>"In proxy mode (the default), only external method calls coming in through the proxy are intercepted. This means that self-invocation (…) does not lead to actual caching at runtime even if the invoked method is marked with <code>@Cacheable</code>."</em><a class="cite" href="https://docs.spring.io/spring-framework/reference/integration/cache/annotations.html#cache-annotation-enable">[Spring Framework: Enabling Caching Annotations]</a></p>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@Cacheable("tên")</code> + <code>@EnableCaching</code>: cache trúng thì thân method không chạy. Khóa mặc định là tham số.</li>
+  <li>Không có thư viện cache → Boot dùng <code>ConcurrentMapCacheManager</code> (map trong bộ nhớ).</li>
+  <li>Cache gây stale data. Mọi method ghi phải có <code>@CacheEvict</code> (hoặc <code>@CachePut</code>) tương ứng.</li>
+  <li>Thiếu <code>@Enable…</code> hoặc gọi qua <code>this</code> → cache im lặng không chạy, như <code>@Async</code> và <code>@Transactional</code>.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q40"></div>
+<script type="application/json" id="q40">[
+ {"q":"Cache đã có giá sản phẩm 1. Gọi <code>priceOf(1)</code> lần nữa thì sao?",
+  "options":["Thân method chạy, rồi so với cache","Trả từ cache, thân method không chạy","Method chạy trên một luồng nền riêng","Spring tra DB để kiểm tra giá còn đúng"],
+  "answer":1,"why":"Cache trúng thì thân method bị bỏ qua hẳn: không còn dòng <code>(tra DB…)</code>."},
+ {"q":"Có <code>@Cacheable</code> và <code>@EnableCaching</code>, nhưng <code>updatePrice</code> không có <code>@CacheEvict</code>. Sau khi giảm giá?",
+  "options":["App báo lỗi vì cache lệch với DB","Cache tự cập nhật theo giá mới","App vẫn trả giá cũ 100000 từ cache","Cache tự xóa sau một khoảng thời gian"],
+  "answer":2,"why":"Stale data. Kết quả thật: <code>Sau khi giảm giá: sp 1 giá 100000</code>."},
+ {"q":"Việc nào <strong>không</strong> nên đặt <code>@Cacheable</code>?",
+  "options":["Lấy danh sách danh mục sản phẩm","Đọc cấu hình phí ship từ bảng","Lấy giá sản phẩm cho trang chủ","Trừ tồn kho khi khách đặt hàng"],
+  "answer":3,"why":"Trừ kho là việc có tác dụng phụ; cache trúng thì thân method không chạy, kho không bị trừ."},
+ {"q":"<code>priceWithVat</code> gọi <code>priceOf</code> (có <code>@Cacheable</code>) trong cùng class. Gọi hai lần, tra DB mấy lần?",
+  "options":["Hai lần, vì gọi qua this","Một lần, lần sau lấy cache","Không lần nào, vì cache sẵn","Ba lần, vì có thêm VAT"],
+  "answer":0,"why":"Self-invocation không qua proxy. Kết quả thật: hai dòng <code>(tra DB giá sản phẩm 1...)</code>."},
+ {"q":"<em>(Ôn bài 39)</em> Output in <code>[main] bắt đầu gửi email</code> dù có <code>@Async</code>. Nguyên nhân nào <strong>có thể</strong>?",
+  "options":["Thread pool đã hết luồng trống","Thiếu @EnableAsync hoặc gọi qua this","Method trả về void thay vì Future","EmailService chưa có @Transactional"],
+  "answer":1,"why":"Hai cách proxy \"im lặng không chạy\": chưa bật bằng <code>@Enable…</code>, hoặc self-invocation."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Thêm method <code>repriceAll(int percent)</code> giảm mọi giá theo phần trăm, gắn <code>@CacheEvict(cacheNames = "prices", allEntries = true)</code>. Trong <code>App</code>: hỏi giá cả hai sản phẩm, gọi <code>repriceAll(10)</code>, rồi hỏi lại cả hai. Trước khi chạy, ghi ra dự đoán: sau <code>repriceAll</code> sẽ có mấy dòng <code>(tra DB…)</code>? Gửi output vào chat; tôi chưa chạy phần này.</p>
+<p>Câu hỏi kèm theo: <em>"Trong <code>shop/</code>, <code>GET /products/{id}</code> có nên dùng <code>@Cacheable</code> không? Nếu có, những method nào phải dọn cache?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/integration/cache/annotations.html">Spring Framework Reference: Declarative Annotation-based Caching</a>. Đọc <code>@Cacheable</code> (mục khóa mặc định), <code>@CacheEvict</code>, và khung ghi chú về proxy mode ở mục <code>@EnableCaching</code>.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@CachePut</code> khác <code>@CacheEvict</code> thế nào?", "đặt thời gian hết hạn cho cache ra sao?", "cache entity JPA có vấn đề gì?"</p>
+
+<div class="footer-nav"><a href="0039-async.html">← Bài 39: @Async</a><a href="0041-spring-security-mac-dinh.html">Bài 41: Spring Security mặc định →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

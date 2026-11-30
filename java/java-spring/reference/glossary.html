@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bảng thuật ngữ Spring Boot</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bảng thuật ngữ</h1>
+<p class="subtitle">Mọi bài học dùng đúng các từ này với đúng nghĩa này. Cột "Bài" là nơi từ đó được dạy lần đầu.</p>
+
+<table>
+  <tr><th>Thuật ngữ</th><th>Nghĩa bằng lời thường</th><th>Bài</th></tr>
+  <tr><td>Dependency</td><td>Thứ một class cần dùng để làm việc (bộ gửi tin, đồng hồ…)</td><td><a href="../lessons/0001-vi-sao-can-dependency-injection.html">1</a></td></tr>
+  <tr><td>Dependency Injection (DI)</td><td>Class khai báo dependency qua constructor, bên ngoài tạo rồi truyền vào; class không tự <code>new</code></td><td>1</td></tr>
+  <tr><td>Annotation</td><td>Nhãn <code>@...</code> đặt trên class/method/tham số; tự nó không chạy gì, Spring đọc nó rồi xử lý</td><td><a href="../lessons/0002-container-va-component.html">2</a></td></tr>
+  <tr><td>Container / <code>ApplicationContext</code></td><td>Object của Spring: tìm class được đánh dấu, tạo object, tiêm dependency, giữ lại</td><td>2</td></tr>
+  <tr><td>Bean</td><td>Object do container tạo, lắp và quản lý. <strong>Không</strong> phải "JavaBean"</td><td>2</td></tr>
+  <tr><td>Component scan</td><td>Spring đi tìm <code>@Component</code> trong package của class <code>@SpringBootApplication</code> và package con</td><td>2</td></tr>
+  <tr><td>Inversion of Control (IoC)</td><td>Quyền tạo và lắp object chuyển từ code của bạn sang container. DI là một dạng IoC</td><td>2</td></tr>
+  <tr><td>Tên bean</td><td><code>@Component</code>: tên class, chữ đầu thường. <code>@Bean</code>: tên method</td><td><a href="../lessons/0003-nhieu-ung-vien-primary-qualifier.html">3</a>, 4</td></tr>
+  <tr><td><code>@Primary</code></td><td>"Không ai nói gì thêm thì chọn bean này"</td><td>3</td></tr>
+  <tr><td><code>@Qualifier("tên")</code></td><td>"Chỗ này cần đúng bean tên này"; thắng <code>@Primary</code></td><td>3</td></tr>
+  <tr><td><code>@Configuration</code> / <code>@Bean</code></td><td>Class chứa "phiếu công thức" / method trả về một bean (cho class không gắn tem được)</td><td><a href="../lessons/0004-configuration-va-bean.html">4</a></td></tr>
+  <tr><td>Stereotype (<code>@Service</code>, <code>@Repository</code>, <code>@Controller</code>)</td><td>Đều là <code>@Component</code>, tên khác để chỉ tầng</td><td>4</td></tr>
+  <tr><td>Scope</td><td>Container tạo bao nhiêu object cho một bean</td><td><a href="../lessons/0005-singleton-va-prototype.html">5</a></td></tr>
+  <tr><td>Singleton (scope)</td><td>Một object, tạo lúc khởi động, dùng chung. Mặc định</td><td>5</td></tr>
+  <tr><td>Prototype (scope)</td><td>Mỗi lần xin là một object mới</td><td>5</td></tr>
+  <tr><td>Stateless</td><td>Không có field thay đổi theo người dùng/request; chỉ có dependency <code>final</code></td><td>5</td></tr>
+  <tr><td>Vòng đời (lifecycle)</td><td>constructor → tiêm → <code>@PostConstruct</code> → dùng → <code>@PreDestroy</code></td><td><a href="../lessons/0006-vong-doi-bean.html">6</a></td></tr>
+  <tr><td>Externalized configuration</td><td>Giá trị thay đổi theo nơi chạy để ngoài code, dạng <code>key=value</code></td><td><a href="../lessons/0007-application-properties-va-value.html">7</a></td></tr>
+  <tr><td>Placeholder <code>${...}</code></td><td>Chỗ giữ chỗ, được thay bằng giá trị cấu hình; <code>${key:mặc_định}</code></td><td>7</td></tr>
+  <tr><td>Biến môi trường</td><td>Cặp tên=giá trị hệ điều hành đưa cho chương trình; <code>shop.name</code> → <code>SHOP_NAME</code></td><td>7</td></tr>
+  <tr><td>Profile</td><td>Tên một bộ cấu hình (<code>dev</code>, <code>prod</code>); file <code>application-{tên}.properties</code></td><td><a href="../lessons/0008-profile-va-configuration-properties.html">8</a></td></tr>
+  <tr><td><code>@ConfigurationProperties</code></td><td>Gom mọi key cùng tiền tố vào một object; cần <code>@ConfigurationPropertiesScan</code></td><td>8</td></tr>
+  <tr><td>Relaxed binding</td><td>Spring Boot tự khớp <code>free-shipping-from</code> ↔ <code>freeShippingFrom</code> ↔ <code>SHOP_FREESHIPPINGFROM</code></td><td>8</td></tr>
+  <tr><td>Client / Server</td><td>Bên gửi yêu cầu (app mobile, web, curl) / bên xử lý và trả lời (app Spring Boot)</td><td><a href="../lessons/0009-rest-api-get.html">9</a></td></tr>
+  <tr><td>HTTP request / response</td><td>Yêu cầu (method + đường dẫn + body) / phản hồi (status code + body)</td><td>9</td></tr>
+  <tr><td>HTTP method</td><td>Hành động: <code>GET</code> đọc, <code>POST</code> tạo…</td><td>9</td></tr>
+  <tr><td>Status code</td><td>Số 3 chữ số: 2xx thành công, 4xx client sai, 5xx server lỗi</td><td>9</td></tr>
+  <tr><td>JSON</td><td>Dạng văn bản chở dữ liệu: <code>{...}</code> object, <code>[...]</code> danh sách</td><td>9</td></tr>
+  <tr><td>REST API</td><td>Mỗi tài nguyên một đường dẫn, hành động nói bằng HTTP method</td><td>9</td></tr>
+  <tr><td>Endpoint</td><td>Một cặp method + đường dẫn mà API nhận (<code>GET /products/{id}</code>)</td><td>9</td></tr>
+  <tr><td>Tomcat / port</td><td>Web server nhúng trong app / "số cửa" mà server lắng nghe (8080)</td><td>9</td></tr>
+  <tr><td>Jackson</td><td>Thư viện chuyển object Java ↔ JSON, Spring Boot cấu hình sẵn</td><td>9</td></tr>
+  <tr><td>Header</td><td>Dòng thông tin kèm request/response, ví dụ <code>Content-Type: application/json</code></td><td>9, 10</td></tr>
+  <tr><td>DTO</td><td>Record/class chỉ để chở dữ liệu qua API (<code>NewProduct</code>)</td><td><a href="../lessons/0010-rest-api-post-json.html">10</a></td></tr>
+  <tr><td>Validation</td><td>Kiểm tra dữ liệu có <em>hợp lý</em> không (giá &gt; 0…), khác với kiểm tra cú pháp JSON</td><td>10 (giới thiệu)</td></tr>
+  <tr><td>Query string</td><td>Phần sau <code>?</code> trên URL: các cặp <code>tên=giá trị</code> nối bằng <code>&amp;</code></td><td><a href="../lessons/0011-request-param-loc-va-tim-kiem.html">11</a></td></tr>
+  <tr><td><code>@RequestParam</code></td><td>Lấy một tham số trong query string. Mặc định bắt buộc; <code>required = false</code> (dùng kiểu bọc) hoặc <code>defaultValue</code></td><td>11</td></tr>
+  <tr><td>CRUD</td><td>Create / Read / Update / Delete ↔ POST / GET / PUT / DELETE</td><td><a href="../lessons/0012-put-delete-response-entity.html">12</a></td></tr>
+  <tr><td><code>ResponseEntity</code></td><td>Object đại diện cả response (status + header + body), chọn status lúc chạy</td><td>12</td></tr>
+  <tr><td>Idempotent</td><td>Gửi nhiều lần, trạng thái server như gửi một lần. GET/PUT/DELETE có, POST không</td><td>12</td></tr>
+  <tr><td>Kiến trúc phân tầng</td><td>Controller (HTTP) → Service (luật nghiệp vụ) → Repository (cất/lấy dữ liệu)</td><td><a href="../lessons/0013-chia-tang-controller-service-repository.html">13</a></td></tr>
+  <tr><td>Repository</td><td>Class/tầng chỉ lo cất và lấy dữ liệu, không chứa luật</td><td>13</td></tr>
+  <tr><td>Refactor</td><td>Sắp xếp lại code bên trong mà hành vi bên ngoài không đổi</td><td>13</td></tr>
+  <tr><td>Database / bảng / dòng / cột</td><td>Nơi lưu bền vững / một loại dữ liệu / một bản ghi / một thuộc tính</td><td><a href="../lessons/0015-entity-va-jpa-repository.html">15</a></td></tr>
+  <tr><td>Khoá chính (primary key)</td><td>Cột phân biệt các dòng, không trùng; trong entity là field <code>@Id</code></td><td>15</td></tr>
+  <tr><td>SQL</td><td>Ngôn ngữ ra lệnh cho database (<code>select</code>, <code>insert</code>, <code>delete</code>, <code>create table</code>…)</td><td>15</td></tr>
+  <tr><td>JPA / Hibernate / Spring Data JPA</td><td>Bộ quy tắc / thư viện làm theo và viết SQL / lớp tự cài đặt repository</td><td>15</td></tr>
+  <tr><td>ORM</td><td>Ánh xạ object Java ↔ dòng trong bảng</td><td>15</td></tr>
+  <tr><td>Entity</td><td>Class <code>@Entity</code>: mỗi object là một dòng. Cần <code>@Id</code> và constructor rỗng</td><td>15</td></tr>
+  <tr><td><code>JpaRepository</code></td><td>Interface có sẵn <code>save</code>/<code>findAll</code>/<code>findById</code>/<code>count</code>/<code>deleteById</code>; Spring tự cài đặt</td><td>15</td></tr>
+  <tr><td>H2</td><td>Database viết bằng Java, chạy trong app; trong RAM (<code>jdbc:h2:mem:</code>) hoặc file (<code>jdbc:h2:file:</code>)</td><td>15, <a href="../lessons/0016-luu-xuong-file-va-ddl-auto.html">16</a></td></tr>
+  <tr><td>JDBC URL / datasource</td><td>Địa chỉ database app kết nối tới (<code>spring.datasource.url</code>)</td><td>16</td></tr>
+  <tr><td><code>ddl-auto</code></td><td>Hibernate được tạo/sửa/xoá bảng tới đâu: <code>none</code>, <code>validate</code>, <code>update</code>, <code>create</code>, <code>create-drop</code></td><td>16</td></tr>
+  <tr><td>Bean Validation</td><td>Chuẩn annotation ràng buộc (<code>@NotBlank</code>, <code>@Positive</code>…); chạy khi tham số có <code>@Valid</code></td><td><a href="../lessons/0020-validation-voi-valid.html">20</a></td></tr>
+  <tr><td><code>MethodArgumentNotValidException</code></td><td>Exception Spring ném khi <code>@Valid</code> không đạt; chứa danh sách <code>FieldError</code></td><td>20, 22</td></tr>
+  <tr><td><code>@RestControllerAdvice</code> / <code>@ExceptionHandler</code></td><td>Class xử lý lỗi cho mọi controller / method xử lý một loại exception</td><td><a href="../lessons/0021-rest-controller-advice.html">21</a></td></tr>
+  <tr><td>Exception riêng (custom exception)</td><td>Class <code>extends RuntimeException</code> cho lỗi nghiệp vụ (<code>NotFoundException</code>)</td><td>21</td></tr>
+  <tr><td><code>@ManyToOne</code></td><td>Nhiều entity này trỏ tới một entity kia (đơn hàng → sản phẩm); trong bảng là cột <code>…_id</code></td><td><a href="../lessons/0024-quan-he-many-to-one.html">24</a></td></tr>
+  <tr><td>Khoá ngoại (foreign key)</td><td>Ràng buộc của database: giá trị cột phải là khoá chính có thật ở bảng kia. Vi phạm → <code>DataIntegrityViolationException</code></td><td>24</td></tr>
+  <tr><td>Join</td><td>Câu SQL nối hai bảng để lấy dữ liệu liên quan trong một lần</td><td>24</td></tr>
+  <tr><td>Vấn đề N+1</td><td>1 câu lấy danh sách + N câu lấy dữ liệu liên kết; đúng kết quả nhưng chậm</td><td><a href="../lessons/0025-van-de-n-cong-1.html">25</a></td></tr>
+  <tr><td><code>@EntityGraph</code></td><td>Trên method repository: lấy kèm quan hệ (bằng join) trong cùng câu SQL</td><td>25</td></tr>
+  <tr><td>Unit test</td><td>Test một class tách riêng, gọi code thật rồi khẳng định kết quả; không cần Spring</td><td><a href="../lessons/0026-unit-test-dau-tien.html">26</a></td></tr>
+  <tr><td>Arrange – Act – Assert</td><td>Khuôn của một test: chuẩn bị → gọi → khẳng định</td><td>26</td></tr>
+  <tr><td>Assertion (khẳng định)</td><td>Câu kiểm tra kết quả, sai thì test trượt: <code>assertThat(x).isEqualTo(y)</code></td><td>26</td></tr>
+  <tr><td><code>@WebMvcTest</code></td><td>Test chỉ dựng tầng web (controller, advice, Jackson, validation); không có service/repository</td><td><a href="../lessons/0027-test-controller-voi-webmvctest.html">27</a></td></tr>
+  <tr><td>MockMvc</td><td>Gửi request giả vào Spring MVC, không qua mạng, không cần server</td><td>27</td></tr>
+  <tr><td>Mock / <code>@MockitoBean</code></td><td>Object giả cùng kiểu với class thật, trả giá trị rỗng trừ khi được dặn / đặt mock đó vào context như một bean</td><td>27</td></tr>
+  <tr><td><code>@SpringBootTest</code></td><td>Test dựng toàn bộ context (không gọi <code>main</code>); context được dùng lại giữa các test</td><td><a href="../lessons/0028-test-ca-ung-dung-springboottest.html">28</a></td></tr>
+  <tr><td>Transaction / commit / rollback</td><td>Nhóm thao tác database coi như một khối / chốt tất cả / huỷ tất cả. <code>@Transactional</code> trên method service</td><td><a href="../lessons/0030-transactional.html">30</a></td></tr>
+  <tr><td>Flush</td><td>Lúc Hibernate gửi các <code>insert</code>/<code>update</code> đã gom xuống database (trước khi commit)</td><td>30</td></tr>
+  <tr><td>Dirty checking</td><td>Trong transaction, đổi field của entity đã đọc là đủ; Hibernate tự phát hiện và <code>update</code> lúc flush</td><td>30</td></tr>
+  <tr><td>Proxy (Spring)</td><td>Class con Spring sinh ra bọc bean để thêm tính năng (transaction…); <code>getClass()</code> → <code>…$$SpringCGLIB$$0</code></td><td><a href="../lessons/0031-bay-self-invocation.html">31</a></td></tr>
+  <tr><td>Self-invocation</td><td>Method gọi method khác của chính bean (<code>this.x()</code>): không qua proxy → <code>@Transactional</code>, <code>@Async</code>, <code>@Cacheable</code> không có tác dụng</td><td>31, 39, 40</td></tr>
+  <tr><td>EAGER / LAZY</td><td>Lấy quan hệ ngay (join) / để sau, đặt proxy. Mặc định: <code>@ManyToOne</code> EAGER, <code>@OneToMany</code> LAZY</td><td><a href="../lessons/0032-fetch-lazy.html">32</a></td></tr>
+  <tr><td><code>LazyInitializationException</code></td><td>Đụng quan hệ LAZY chưa tải khi session (transaction) đã đóng</td><td>32, 33</td></tr>
+  <tr><td><code>@OneToMany(mappedBy)</code></td><td>Phía "một" của quan hệ hai chiều; phía <code>@ManyToOne</code> (có khoá ngoại) là phía sở hữu</td><td><a href="../lessons/0033-one-to-many-cascade.html">33</a></td></tr>
+  <tr><td>Cascade</td><td>Thao tác trên cha (lưu, xoá…) lan xuống con: <code>cascade = CascadeType.ALL</code></td><td>33</td></tr>
+  <tr><td>JPQL / <code>@Query</code></td><td>Ngôn ngữ truy vấn theo entity và field (không theo bảng/cột) / tự viết truy vấn trên method repository</td><td><a href="../lessons/0034-query-va-join-fetch.html">34</a></td></tr>
+  <tr><td><code>join fetch</code></td><td>Join và điền luôn dữ liệu vào quan hệ trong cùng câu SQL; <code>left join fetch</code> giữ cả cha không có con</td><td>34</td></tr>
+  <tr><td><code>Pageable</code> / <code>Page</code></td><td>Yêu cầu một trang (page, size, sort) / kết quả một trang kèm tổng số phần tử và số trang</td><td><a href="../lessons/0035-phan-trang-pageable.html">35</a></td></tr>
+  <tr><td>Batch fetching</td><td>Tải các quan hệ LAZY của nhiều entity trong một câu <code>where … in (…)</code>; <code>hibernate.default_batch_fetch_size</code></td><td><a href="../lessons/0036-moc-5-gio-hang.html">36</a></td></tr>
+  <tr><td>Auto-configuration</td><td>Class <code>@Configuration</code> viết sẵn của Boot + điều kiện; ứng viên lấy từ file <code>AutoConfiguration.imports</code>; xét sau bean của bạn</td><td><a href="../lessons/0037-auto-configuration.html">37</a></td></tr>
+  <tr><td>Conditions Evaluation Report</td><td>Báo cáo in ra khi chạy với <code>--debug</code>: Positive/Negative matches kèm lý do</td><td>37, 38</td></tr>
+  <tr><td>Back off (lùi lại)</td><td>Bạn tự khai báo bean → <code>@ConditionalOnMissingBean</code> của Boot không đạt → Boot không tạo bean của nó</td><td>37</td></tr>
+  <tr><td><code>@ConditionalOnProperty</code></td><td>Tạo bean nếu thuộc tính cấu hình có giá trị cho trước (<code>havingValue</code>, <code>matchIfMissing</code>)</td><td><a href="../lessons/0038-conditional-on-property.html">38</a></td></tr>
+  <tr><td><code>@Async</code> / <code>@EnableAsync</code></td><td>Lời gọi trả về ngay, thân method chạy trên thread pool (luồng <code>task-…</code> của Boot). Thiếu <code>@EnableAsync</code> → bị lờ đi, không lỗi</td><td><a href="../lessons/0039-async.html">39</a></td></tr>
+  <tr><td>Thread pool</td><td>Nhóm luồng làm sẵn, nhận việc để chạy song song; Boot tạo sẵn bean <code>applicationTaskExecutor</code></td><td>39</td></tr>
+  <tr><td><code>@Cacheable</code> / <code>@EnableCaching</code></td><td>Proxy tra cache theo khóa (mặc định = tham số); trúng → trả luôn, thân method không chạy</td><td><a href="../lessons/0040-cacheable.html">40</a></td></tr>
+  <tr><td><code>@CacheEvict</code></td><td>Xóa mục (theo <code>key</code>) hoặc toàn bộ (<code>allEntries</code>) khỏi cache khi method ghi chạy</td><td>40</td></tr>
+  <tr><td>Stale data</td><td>Dữ liệu cũ: cache còn giá trị trong khi nguồn (DB) đã đổi</td><td>40</td></tr>
+  <tr><td>Authentication / Authorization</td><td>Xác thực (bạn là ai) / phân quyền (bạn được làm gì)</td><td><a href="../lessons/0041-spring-security-mac-dinh.html">41</a></td></tr>
+  <tr><td>401 / 403</td><td>401: chưa biết bạn là ai (thiếu/sai đăng nhập). 403: biết, nhưng không có quyền</td><td>41, <a href="../lessons/0042-user-mat-khau-phan-quyen.html">42</a></td></tr>
+  <tr><td>HTTP Basic</td><td>Header <code>Authorization: Basic base64(tên:mật-khẩu)</code>; giải ngược được → chỉ dùng qua HTTPS</td><td>41</td></tr>
+  <tr><td>Security filter chain</td><td>Chuỗi filter (16 cái mặc định) chạy trước controller; bean <code>SecurityFilterChain</code> để tự cấu hình</td><td>41, 42</td></tr>
+  <tr><td>CSRF</td><td>Trang lạ lợi dụng cookie của trình duyệt để gửi request thay bạn; chặn bằng token. Tắt được cho API không phục vụ trình duyệt</td><td>42</td></tr>
+  <tr><td>Role</td><td>Nhóm quyền gán cho user (<code>.roles("ADMIN")</code>), kiểm tra bằng <code>hasRole("ADMIN")</code>. Tên user không phải role</td><td>42</td></tr>
+  <tr><td>Băm mật khẩu (BCrypt)</td><td>Biến đổi một chiều; lưu <code>{bcrypt}$2a$10$…</code>, không lưu mật khẩu gốc</td><td>42</td></tr>
+  <tr><td>JWT</td><td>Token <code>header.payload.chữ-ký</code>; payload đọc được (Base64URL), chữ ký chống sửa</td><td><a href="../lessons/0043-jwt.html">43</a></td></tr>
+  <tr><td>Bearer token</td><td>Gửi token qua header <code>Authorization: Bearer &lt;token&gt;</code></td><td>43</td></tr>
+  <tr><td>Claim</td><td>Một mục trong payload JWT: <code>sub</code> (ai), <code>exp</code> (hết hạn), <code>scope</code> (quyền)…</td><td>43</td></tr>
+  <tr><td>Scope / <code>SCOPE_</code></td><td>Claim <code>scope: "USER ADMIN"</code> → authority <code>SCOPE_USER</code>, <code>SCOPE_ADMIN</code>; kiểm tra bằng <code>hasAuthority</code></td><td>43, <a href="../lessons/0044-test-voi-security.html">44</a></td></tr>
+  <tr><td>Clock skew</td><td>Độ lệch đồng hồ được du di khi kiểm tra <code>exp</code>; mặc định 60 giây</td><td>43</td></tr>
+  <tr><td>Mutation testing</td><td>Cố tình phá code để chắc test đỏ: kiểm tra test có canh giữ đúng điều nó tuyên bố không</td><td>44</td></tr>
+  <tr><td>Migration (database)</td><td>File SQL có phiên bản (<code>V1__…sql</code>), chạy đúng một lần theo thứ tự để thay đổi schema</td><td><a href="../lessons/0046-flyway-migration.html">46</a></td></tr>
+  <tr><td>Flyway</td><td>Công cụ chạy migration lúc khởi động; ghi sổ trong <code>flyway_schema_history</code> (phiên bản + checksum)</td><td>46, 47</td></tr>
+  <tr><td>Checksum (Flyway)</td><td>Con số tính từ nội dung file migration; sửa file đã chạy → <code>Migration checksum mismatch</code></td><td>46</td></tr>
+  <tr><td>Baseline</td><td>Đánh dấu database đang có sẵn bảng là một phiên bản, để Flyway bắt đầu quản lý từ đó</td><td>46</td></tr>
+  <tr><td>Container (Docker)</td><td>Một tiến trình chạy từ image, cô lập với máy; <code>docker run</code> bật một PostgreSQL không cần cài</td><td><a href="../lessons/0047-postgresql-docker.html">47</a></td></tr>
+  <tr><td><code>@DataJpaTest</code></td><td>Test slice chỉ nạp entity + repository; H2 in-memory, chạy migration, in SQL, rollback sau mỗi test</td><td><a href="../lessons/0048-datajpatest.html">48</a></td></tr>
+  <tr><td>Persistence context</td><td>Bộ nhớ của transaction giữ các entity đã đọc/lưu; đọc lại cùng id thì trả object đó, không <code>select</code></td><td>30, 48</td></tr>
+  <tr><td>Testcontainers</td><td>Thư viện tạo container Docker thật (PostgreSQL…) cho test, cổng ngẫu nhiên, tự dọn khi xong</td><td><a href="../lessons/0049-testcontainers.html">49</a></td></tr>
+  <tr><td><code>@ServiceConnection</code></td><td>Boot lấy thông tin kết nối từ container để cấu hình datasource cho test</td><td>49</td></tr>
+  <tr><td>Derived query</td><td>Method repository mà Spring Data tạo truy vấn từ tên (<code>findByPriceLessThanEqual</code>)</td><td><a href="../lessons/0017-query-method-tu-ten-ham.html">17</a></td></tr>
+</table>
+
+<p>Xem thêm: <a href="lo-trinh.html">Lộ trình</a> · <a href="jpa.html">JPA</a> · <a href="errors.html">Lỗi</a> · <a href="testing.html">Test</a> · <a href="ioc-di.html">IoC/DI</a> · <a href="config.html">Cấu hình</a> · <a href="rest.html">REST</a></p>
+</body>
+</html>

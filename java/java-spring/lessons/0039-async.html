@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 39 · @Async</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1><code>@Async</code>: cho việc chậm chạy nền, và vì sao đôi khi nó "không chạy"</h1>
+<p class="subtitle">Bài 39 · Khách đặt đơn không phải chờ email gửi xong. Thêm một ví dụ nữa của proxy, sau <code>@Transactional</code> ở bài 31</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0031-bay-self-invocation.html">bài 31</a> (proxy, self-invocation), <a href="0037-auto-configuration.html">bài 37</a></span><span>Thư mục thực hành: <code>lab/l0039</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 31:</strong> Vì sao <code>this.place()</code> làm <code>@Transactional</code> mất tác dụng?
+<details><summary>Xem lại</summary><p>Spring không sửa class của bạn; nó sinh một <strong>proxy</strong> (<code>…$$SpringCGLIB$$0</code>) bọc bean, và chỉ lời gọi đi <em>qua proxy</em> mới được mở transaction. <code>this.place()</code> gọi thẳng vào object thật, đi vòng qua proxy. Bài này bạn sẽ gặp lại đúng cơ chế đó, với một annotation khác.</p></details></div>
+
+<div class="analogy"><strong>Hình dung:</strong> Bạn đặt món ở quầy. Thu ngân nhận tiền, đưa bạn tờ phiếu rồi gọi người tiếp theo. Việc nấu giao cho bếp làm song song. Nếu thu ngân tự vào bếp nấu xong mới quay lại, cả hàng phải chờ. <code>@Async</code> là "giao cho bếp".</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Cho một method chạy trên luồng khác bằng <code>@Async</code> + <code>@EnableAsync</code>.</li>
+  <li>Đọc tên luồng (<code>main</code> hay <code>task-1</code>) để biết method có thật sự chạy nền không.</li>
+  <li>Nhận ra hai lý do <code>@Async</code> "im lặng không chạy": thiếu <code>@EnableAsync</code>, và self-invocation.</li>
+</ul>
+
+<h2>1 · Hiện tượng: khách chờ 6 giây</h2>
+<p><code>lab/l0039</code> là app không có web. <code>App</code> đặt 3 đơn; mỗi đơn, <code>OrderService.place</code> lưu đơn rồi gọi <code>EmailService.sendConfirmation</code>. Gửi email được giả lập bằng <code>Thread.sleep(2000)</code>. Mỗi dòng in kèm <strong>tên luồng</strong> (<code>Thread.currentThread().getName()</code>), tức "ai đang làm việc này".</p>
+<pre><code>cd lab/l0039
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>[main] lưu đơn #1
+  [main] bắt đầu gửi email đơn #1
+  [main] đã gửi xong email đơn #1
+[main] lưu đơn #2
+  [main] bắt đầu gửi email đơn #2
+  [main] đã gửi xong email đơn #2
+[main] lưu đơn #3
+  [main] bắt đầu gửi email đơn #3
+  [main] đã gửi xong email đơn #3
+&gt;&gt;&gt; Khách chờ: <span class="bad-hl">6002 ms</span></code></pre></div>
+<p>Mọi việc đều do một luồng <code>main</code> làm, lần lượt. Trong app web, đây sẽ là luồng xử lý request: khách bấm "Đặt hàng" và nhìn vòng xoay 2 giây chỉ để chờ email. Mà email đâu cần gửi xong thì mới báo "đặt thành công".</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@Async</code> đặt trên method của một bean: lời gọi method đó trả về ngay, còn phần thân method được giao cho một <strong>thread pool</strong> (nhóm luồng làm sẵn) chạy sau.<a class="cite" href="https://docs.spring.io/spring-framework/reference/integration/scheduling.html#scheduling-annotation-support-async">[Spring Framework: The @Async annotation]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Tự tạo <code>new Thread(...)</code> ở mọi chỗ thì khó kiểm soát số luồng và khó test. <code>@Async</code> để Spring lo thread pool; code nghiệp vụ chỉ cần một annotation.</dd>
+  <dt>Dùng khi</dt><dd>Việc phụ, chậm, người gọi không cần chờ kết quả: gửi email/SMS, ghi log ra hệ thống ngoài, tạo báo cáo.</dd>
+  <dt>Không dùng khi</dt><dd>Người gọi cần kết quả ngay để làm tiếp (trừ kho, tính tiền), hoặc việc đó phải nằm trong cùng transaction với việc chính: method chạy trên luồng khác thì nằm ngoài transaction của luồng gọi.</dd>
+</dl>
+
+<h2>2 · Bước 1: chỉ thêm <code>@Async</code></h2>
+<pre><code>// EmailService.java
+<span class="hl">@Async</span>    // org.springframework.scheduling.annotation.Async
+public void sendConfirmation(int orderId) { ... }</code></pre>
+<p><strong>Đoán trước:</strong> khách chờ bao lâu? Các dòng email in ra trên luồng nào?</p>
+<div class="expect"><pre><code>[main] lưu đơn #3
+  [<span class="bad-hl">main</span>] bắt đầu gửi email đơn #3
+  [main] đã gửi xong email đơn #3
+&gt;&gt;&gt; Khách chờ: <span class="bad-hl">6002 ms</span></code></pre></div>
+<p>Không đổi gì, và cũng không có lỗi hay cảnh báo nào. Annotation chỉ là một <em>nhãn dán</em>; phải có ai đó đọc nhãn và sinh proxy. Người đọc nhãn <code>@Async</code> chỉ được bật khi có <code>@EnableAsync</code>. Đây là cái bẫy thứ nhất: <strong>thiếu <code>@Enable…</code> thì annotation bị lờ đi, không báo lỗi.</strong></p>
+
+<h2>3 · Bước 2: bật <code>@EnableAsync</code></h2>
+<p>Tạo file mới. Tài liệu Spring Boot khuyên không đặt các <code>@Enable…</code> lên class <code>main</code>, mà vào một class cấu hình riêng, để khi chạy test có thể không bật chúng.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/io/caching.html">[Spring Boot: Caching, ghi chú về @EnableCaching]</a></p>
+<pre><code>// AsyncConfig.java
+@Configuration
+<span class="hl">@EnableAsync</span>
+public class AsyncConfig {
+}</code></pre>
+<p><strong>Đoán trước</strong> rồi chạy:</p>
+<div class="expect"><pre><code>[main] lưu đơn #1
+[main] lưu đơn #2
+[main] lưu đơn #3
+  [<span class="hl">task-1</span>] bắt đầu gửi email đơn #1
+  [task-2] bắt đầu gửi email đơn #2
+  [task-3] bắt đầu gửi email đơn #3
+&gt;&gt;&gt; Khách chờ: <span class="hl">3 ms</span>
+  [task-1] đã gửi xong email đơn #1
+  [task-2] đã gửi xong email đơn #2
+  [task-3] đã gửi xong email đơn #3</code></pre></div>
+<p>Đọc output theo thứ tự:</p>
+<ol>
+  <li><code>main</code> lưu cả 3 đơn liền một mạch, khách chờ <strong>3 ms</strong> thay vì 6 giây.</li>
+  <li>Email chạy trên ba luồng <code>task-1</code>, <code>task-2</code>, <code>task-3</code>, song song nhau. Thứ tự các dòng <code>task-…</code> có thể khác ở máy bạn: luồng song song không hứa thứ tự.</li>
+  <li>Dòng "đã gửi xong" in <em>sau</em> "Khách chờ": việc nền vẫn chạy tiếp sau khi <code>main</code> đã trả lời.</li>
+</ol>
+<p>Ai tạo các luồng <code>task-…</code>? Spring Boot auto-configure sẵn một thread pool (bean <code>applicationTaskExecutor</code>, tên luồng bắt đầu bằng <code>task-</code>), và <code>@EnableAsync</code> dùng nó. Đúng mô hình "Boot lùi lại" của bài 37: tự khai báo một bean <code>Executor</code> thì Boot dùng cái của bạn.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/features/task-execution-and-scheduling.html">[Spring Boot: Task Execution and Scheduling]</a></p>
+<div class="remember">Vì sao <code>App</code> có <code>Thread.sleep(2500)</code> ở cuối? App này không có web, nên chạy xong <code>run()</code> là tắt. Dòng sleep giữ app sống đủ lâu để bạn thấy email gửi xong. App web thì chạy liên tục nên không cần.</div>
+
+<h2>4 · Bước 3: bẫy cũ quay lại, self-invocation</h2>
+<p>Giờ thêm việc "báo kho" vào ngay trong <code>OrderService</code>, cũng gắn <code>@Async</code>, và gọi nó từ <code>place</code>:</p>
+<pre><code>// OrderService.java
+public void place(int orderId) {
+    System.out.println("[" + Thread.currentThread().getName() + "] lưu đơn #" + orderId);
+    email.sendConfirmation(orderId);
+    <span class="bad-hl">notifyWarehouse(orderId);</span>          // = this.notifyWarehouse(...)
+}
+
+@Async
+public void notifyWarehouse(int orderId) {
+    System.out.println("  [" + Thread.currentThread().getName() + "] báo kho đơn #" + orderId);
+    try { Thread.sleep(1000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+}</code></pre>
+<p>Để thấy proxy, thêm vào <code>App</code> trước dòng "Khách chờ": <code>System.out.println("&gt;&gt;&gt; orders là: " + orders.getClass().getName());</code>. <strong>Đoán trước:</strong> "báo kho" chạy trên luồng nào?</p>
+<div class="expect"><pre><code>[main] lưu đơn #1
+  [<span class="bad-hl">main</span>] báo kho đơn #1
+  [task-1] bắt đầu gửi email đơn #1
+...
+&gt;&gt;&gt; orders là: dev.lab.OrderService<span class="hl">$$SpringCGLIB$$0</span>
+&gt;&gt;&gt; Khách chờ: <span class="bad-hl">3004 ms</span></code></pre></div>
+<p><code>OrderService</code> đúng là đã có proxy (vì nó có method <code>@Async</code>). Nhưng <code>App</code> gọi <code>place</code> qua proxy; <code>place</code> không có <code>@Async</code> nên proxy cho đi thẳng vào object thật. Ở trong object thật, <code>notifyWarehouse(...)</code> chính là <code>this.notifyWarehouse(...)</code>, không đi qua proxy. Email thì vẫn chạy nền, vì <code>email</code> là bean khác, được tiêm vào dưới dạng proxy. Ba lần báo kho × 1 giây = 3004 ms.</p>
+<p>Cách sửa giống bài 31: đưa method sang một bean khác (đó là thử thách của bài này).</p>
+
+<div class="remember"><strong>Một mô hình cho ba annotation:</strong> <code>@Transactional</code>, <code>@Async</code>, <code>@Cacheable</code> (bài sau) đều hoạt động bằng proxy. Cả ba cùng có hai cách "im lặng không chạy": (1) chưa bật cơ chế proxy (<code>@Enable…</code>; riêng transaction thì Boot bật sẵn khi có JPA), (2) gọi qua <code>this</code>. Gặp annotation "không có tác dụng", kiểm tra hai điều này trước.</div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@Async</code> + <code>@EnableAsync</code>: lời gọi trả về ngay, thân method chạy trên thread pool <code>task-…</code> của Boot.</li>
+  <li>Thiếu <code>@EnableAsync</code> → chạy đồng bộ trên <code>main</code>, không báo lỗi.</li>
+  <li>Self-invocation → chạy đồng bộ, dù bean có proxy. Đưa method sang bean khác.</li>
+  <li>In tên luồng là cách nhanh nhất để biết method có thật sự chạy nền.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q39"></div>
+<script type="application/json" id="q39">[
+ {"q":"Có <code>@Async</code> trên <code>sendConfirmation</code> nhưng không có <code>@EnableAsync</code>. Kết quả?",
+  "options":["App lỗi lúc khởi động vì thiếu cấu hình","Email chạy nền trên luồng task-1","Chạy đồng bộ trên main, không báo lỗi","Email bị bỏ qua, không được gửi đi"],
+  "answer":2,"why":"Không ai đọc nhãn <code>@Async</code> nên không có proxy. Kết quả thật: luồng <code>main</code>, 6002 ms."},
+ {"q":"Output in <code>[task-2] bắt đầu gửi email</code>. Điều đó cho biết gì?",
+  "options":["Method chạy trên thread pool của Spring","Đây là lần gọi thứ hai của method","Method đang chạy trong transaction","Spring đã thử lại method một lần"],
+  "answer":0,"why":"Luồng <code>task-…</code> thuộc thread pool <code>applicationTaskExecutor</code> mà Boot auto-configure."},
+ {"q":"<code>place</code> gọi <code>notifyWarehouse(id)</code> có <code>@Async</code> trong cùng class. Luồng nào chạy nó?",
+  "options":["task-1, vì có @EnableAsync","Luồng mới do proxy tạo riêng","Không chạy, vì Spring chặn lời gọi","main, vì lời gọi không qua proxy"],
+  "answer":3,"why":"Self-invocation: <code>this.notifyWarehouse</code> gọi thẳng object thật. Kết quả thật: <code>[main] báo kho</code>, 3004 ms."},
+ {"q":"Việc nào <strong>không</strong> nên đặt <code>@Async</code>?",
+  "options":["Gửi email xác nhận đơn hàng","Trừ tồn kho trước khi lưu đơn","Gửi SMS báo đơn đang giao","Ghi log ra hệ thống bên ngoài"],
+  "answer":1,"why":"Trừ kho phải xong, và cùng transaction với việc lưu đơn (bài 30); method chạy trên luồng khác thì nằm ngoài transaction đó."},
+ {"q":"<em>(Ôn bài 38)</em> Gõ <code>shop.notify.channel=email</code> khi chỉ có ConsoleSender và SmsSender. Kết quả?",
+  "options":["NoSuchBeanDefinitionException lúc khởi động","Spring chọn ConsoleSender làm mặc định","NoUniqueBeanDefinitionException lúc khởi động","App chạy, lỗi khi gửi tin đầu tiên"],
+  "answer":0,"why":"Thuộc tính có đặt nên <code>matchIfMissing</code> không áp dụng; không điều kiện nào khớp → không có bean."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Sửa bẫy ở bước 3: chuyển <code>notifyWarehouse</code> sang một bean mới <code>WarehouseService</code>, tiêm vào <code>OrderService</code>. Trước khi chạy, ghi ra dự đoán: "báo kho" chạy trên luồng nào, và khách chờ khoảng bao nhiêu ms? Rồi chạy và gửi output vào chat.</p>
+<p>Câu hỏi kèm theo: <em>"Nếu <code>sendConfirmation</code> ném exception khi đang chạy nền (ví dụ máy chủ email sập), <code>place</code> có biết không?"</em> Thử bằng cách thêm <code>throw new RuntimeException("SMTP sập");</code> vào cuối <code>sendConfirmation</code>, rồi cho biết bạn thấy gì trong output. Tôi chưa chạy phần này; gửi output để chúng ta đọc cùng.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/integration/scheduling.html#scheduling-annotation-support-async">Spring Framework Reference: The @Async annotation</a>. Đọc mục này, rồi mục <a href="https://docs.spring.io/spring-framework/reference/integration/scheduling.html#scheduling-annotation-support-exception">Exception Management with @Async</a> (giúp bạn trả lời câu hỏi thử thách).</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@Async</code> trả về kết quả được không (<code>CompletableFuture</code>)?", "thread pool có bao nhiêu luồng, đổi thế nào?", "virtual thread của Java 21 liên quan gì?"</p>
+
+<div class="footer-nav"><a href="0038-conditional-on-property.html">← Bài 38: @ConditionalOnProperty</a><a href="0040-cacheable.html">Bài 40: @Cacheable →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

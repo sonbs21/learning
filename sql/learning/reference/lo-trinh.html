@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../assets/style.css"><title>Lộ trình PostgreSQL</title></head><body>
+<h1>Lộ trình PostgreSQL</h1>
+<p class="subtitle">Từ cơ bản đến tối ưu hiệu năng và phỏng vấn — theo <a href="../MISSION.md">MISSION.md</a>. Thứ tự phần 2 trở đi sẽ chỉnh theo kết quả bài kiểm tra xếp lớp ở bài 1.</p>
+<p>Dữ liệu xuyên suốt: cửa hàng online (<code>customers</code>, <code>products</code>, <code>orders</code>, <code>order_items</code>) — cùng domain với dự án <code>shop/</code> bên java-spring.</p>
+<table>
+<tr><th>Phần</th><th>Nội dung</th><th>Chương roadmap tương ứng</th></tr>
+<tr><td>1 · Môi trường</td><td><a href="../lessons/0001-psql-noi-chuyen-voi-server.html">Bài 1 — psql: nói chuyện với server</a> ✓</td><td>—</td></tr>
+<tr><td>2 · SQL qua bài tập</td><td><a href="../lessons/0002-null-va-logic-ba-gia-tri.html">Bài 2 — NULL và logic ba giá trị</a> ✓<br><a href="../lessons/0003-left-join-on-hay-where.html">Bài 3 — LEFT JOIN: ON hay WHERE</a> ✓<br><a href="../lessons/0004-top-n-moi-nhom-window-function.html">Bài 4 — Top-N mỗi nhóm</a> ✓<br><a href="../lessons/0005-filter-va-having.html">Bài 5 — FILTER và HAVING</a> ✓</td><td>04–08, 16</td></tr>
+<tr><td>3 · Thiết kế</td><td><a href="../lessons/0006-tien-numeric-hay-float.html">Bài 6 — Lưu tiền: numeric hay float</a> ✓<br><a href="../lessons/0007-timestamptz-va-mui-gio.html">Bài 7 — timestamptz và múi giờ</a> ✓<br><a href="../lessons/0008-constraint-database-tu-chan.html">Bài 8 — Constraint: database tự chặn</a> ✓</td><td>09–10</td></tr>
+<tr><td>4 · Transaction (còn deadlock, MVCC — học sau Phần 5)</td><td><a href="../lessons/0009-transaction-tat-ca-hoac-khong.html">Bài 9 — Transaction: tất cả hoặc không</a> ✓<br><a href="../lessons/0010-lost-update-hai-nguoi-cung-tru-kho.html">Bài 10 — Lost update</a> ✓<br>Tiếp: deadlock, MVCC (phiên bản dòng, xmin/xmax), Repeatable Read/Serializable</td><td>11, 20</td></tr>
+<tr><td>5 · Index &amp; EXPLAIN</td><td><a href="../lessons/0011-index-dau-tien.html">Bài 11 — Index đầu tiên</a> ✓<br><a href="../lessons/0012-doc-explain-uoc-luong-va-thuc-te.html">Bài 12 — Đọc EXPLAIN: ước lượng và thực tế</a> ✓<br><a href="../lessons/0013-index-nhieu-cot-thu-tu-cot.html">Bài 13 — Index nhiều cột</a> ✓<br>Tiếp: JOIN trong plan (Nested Loop / Hash / Merge), index-only scan, partial/expression index, statistics &amp; ANALYZE</td><td>12–15</td></tr>
+<tr><td>6 · Vận hành cho developer</td><td>VACUUM/bloat, cấu hình cơ bản, connection pooling, giám sát query chậm (pg_stat_statements)</td><td>21–22, 27–28</td></tr>
+<tr><td>7 · Tính năng nâng cao</td><td>JSONB, full-text search, partitioning, PL/pgSQL &amp; trigger, RLS</td><td>17–19, 23–24</td></tr>
+<tr><td>8 · Phỏng vấn</td><td>Bộ câu hỏi thường gặp, mỗi câu kèm demo trên lab; nối với JPA (N+1, @Transactional, Pageable)</td><td>—</td></tr>
+</table>
+<p>Tham khảo: <a href="psql.html">psql</a> · <a href="sql-bay.html">bẫy SQL</a> · <a href="kieu-du-lieu.html">kiểu dữ liệu</a> · <a href="transaction.html">transaction</a> · <a href="index-explain.html">index &amp; EXPLAIN</a> · <a href="glossary.html">thuật ngữ</a>.</p>
+</body></html>

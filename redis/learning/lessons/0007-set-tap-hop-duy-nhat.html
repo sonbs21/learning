@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 7 · Set: tập hợp không trùng</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Set: đếm người xem không trùng, gắn tag, tìm điểm chung</h1>
+<p class="subtitle">Bài 7 · Phần 2: kiểu dữ liệu · <code>SADD</code>, <code>SISMEMBER</code>, <code>SCARD</code>, <code>SINTER</code> và cách chọn giữa 4 kiểu đã học</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: bài 1–6</span><span>Redis 8.12</span></div>
+
+<div class="callout"><strong>Ôn bài trước:</strong> làm hàng đợi FIFO bằng list thì dùng cặp lệnh nào? Worker chờ việc bằng lệnh gì, và vì sao?
+<details><summary>Xem lại</summary><p><code>LPUSH</code> vào, <code>RPOP</code> ra. Worker dùng <code>BRPOP</code>: không tốn lệnh khi hàng trống, có việc nhận ngay. Hôm nay: một bài toán mà list làm <em>sai</em>.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Dùng set để lưu các phần tử <strong>không trùng</strong> và kiểm tra "có trong đó không" thật nhanh.</li>
+  <li>Tìm phần chung, phần gộp, phần khác nhau giữa các tập (<code>SINTER</code>, <code>SUNION</code>, <code>SDIFF</code>).</li>
+  <li>Chọn đúng kiểu (string, hash, list, set) cho một bài toán mới.</li>
+</ul>
+
+<h2>1 · Câu chuyện</h2>
+<div class="analogy">
+<p>Bài viết số 42 muốn hiện "<strong>bao nhiêu người</strong> đã xem". Một người F5 mười lần vẫn chỉ tính là một người.</p>
+<p>Nếu bạn ghi <em>danh sách</em> từng lượt xem (như list ở bài 6), người F5 mười lần chiếm mười dòng. Cái bạn cần là một <strong>sổ điểm danh</strong>: tên ai đã có thì không ghi thêm lần nữa.</p>
+</div>
+<p>Thử với list trước, để thấy nó sai:</p>
+<pre><code>RPUSH l:views 1.1.1.1 1.1.1.1 2.2.2.2
+LLEN l:views</code></pre>
+<div class="expect"><pre><code>(integer) 3
+(integer) 3</code></pre></div>
+<p>Hai người xem, list đếm ra 3. List giữ mọi phần tử, kể cả trùng.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Set</strong> là <em>"an unordered collection of unique strings (members)"</em>: tập hợp các string <strong>không trùng</strong> và <strong>không có thứ tự</strong>.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/sets/">[Redis sets]</a> Mỗi phần tử gọi là <em>member</em>. Giống <code>HashSet&lt;String&gt;</code> trong Java.</dd>
+  <dt>Sinh ra vì</dt><dd>Rất nhiều câu hỏi chỉ là "đã có X chưa?" hoặc "có bao nhiêu thứ khác nhau?". Set trả lời "có X không" trong O(1), dù set lớn cỡ nào.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/sets/">[Redis sets]</a></dd>
+  <dt>Dùng khi</dt><dd>Theo dõi phần tử duy nhất (<em>"track all unique IP addresses accessing a given blog post"</em>), biểu diễn quan hệ (<em>"the set of all users with a given role"</em>), gắn tag, chống xử lý trùng (đã gửi mã giảm giá cho user này chưa).<a class="cite" href="https://redis.io/docs/latest/develop/data-types/sets/">[Redis sets]</a></dd>
+  <dt>Không dùng khi</dt><dd>Cần thứ tự (dùng list), cần điểm số để xếp hạng (sorted set, bài sau), hoặc cần đếm duy nhất trên số lượng cực lớn mà chấp nhận sai số nhỏ để tiết kiệm RAM (Redis có nhóm kiểu xác suất cho việc này, học sau).</dd>
+</dl>
+
+<h2>2 · Thêm và đếm: <code>SADD</code>, <code>SCARD</code></h2>
+<p><strong>Đoán trước:</strong> thêm <code>1.1.1.1</code> lần thứ hai, <code>SADD</code> trả số mấy?</p>
+<pre><code>SADD post:42:viewers 1.1.1.1 2.2.2.2
+SADD post:42:viewers 1.1.1.1
+SADD post:42:viewers 3.3.3.3 1.1.1.1
+SCARD post:42:viewers</code></pre>
+<div class="expect"><pre><code>(integer) 2
+(integer) 0
+(integer) 1
+(integer) 3</code></pre></div>
+<p><code>SADD</code> trả về số member <em>thực sự được thêm</em>, không tính cái đã có.<a class="cite" href="https://redis.io/docs/latest/commands/sadd/">[SADD]</a> Lần hai trả <code>0</code>: <code>1.1.1.1</code> đã có, không thêm gì. Lần ba trả <code>1</code>: chỉ <code>3.3.3.3</code> là mới. <code>SCARD</code> đếm số member: 3 người, dù có 5 lượt thêm. (Cùng tinh thần với <code>HSET</code> ở bài 5: chỉ đếm cái <em>mới</em>.)</p>
+<div class="remember">Kết quả <code>SADD</code> = 1 nghĩa là "lần đầu thấy", = 0 nghĩa là "đã thấy rồi". Chỉ một lệnh vừa ghi vừa cho biết trùng hay không, và nó nguyên tử (bài 4).</div>
+
+<h2>3 · Kiểm tra và xoá: <code>SISMEMBER</code>, <code>SREM</code></h2>
+<pre><code>SISMEMBER post:42:viewers 2.2.2.2
+SISMEMBER post:42:viewers 9.9.9.9
+SREM post:42:viewers 2.2.2.2 9.9.9.9</code></pre>
+<div class="expect"><pre><code>(integer) 1
+(integer) 0
+(integer) 1</code></pre></div>
+<p><code>SISMEMBER</code>: 1 là có, 0 là không, O(1). <code>SREM</code> trả số member xoá được: <code>9.9.9.9</code> không có nên chỉ xoá được 1. Xoá member cuối thì set tự biến mất, như hash và list.<a class="cite" href="https://redis.io/docs/latest/develop/data-types/sets/">[Redis sets]</a></p>
+
+<h2>4 · Không có thứ tự: đừng trông chờ vào nó</h2>
+<pre><code>SMEMBERS post:42:viewers</code></pre>
+<div class="expect"><pre><code>1) "1.1.1.1"
+2) "3.3.3.3"</code></pre></div>
+<p>Ở đây thứ tự trông "đẹp", nhưng không có gì đảm bảo. Nhìn kết quả gộp ở mục 5: <code>p4 p2 p1 p3</code>, lộn xộn. Code nào cần thứ tự thì tự sắp xếp, hoặc dùng kiểu khác.</p>
+<div class="callout"><strong>Nhớ bài 4:</strong> <code>SMEMBERS</code> trả <em>toàn bộ</em> set, O(N). Docs dặn cẩn thận với set có hàng trăm nghìn member trở lên; khi đó duyệt dần bằng <code>SSCAN</code> (học cùng <code>SCAN</code> sau).<a class="cite" href="https://redis.io/docs/latest/develop/data-types/sets/">[Redis sets]</a></div>
+
+<h2>5 · Phép toán tập hợp: tìm điểm chung</h2>
+<p>Bài toán: trang khuyến mãi muốn hiện sản phẩm vừa "đang giảm giá" vừa "hàng mới". Mỗi tag là một set chứa id sản phẩm:</p>
+<pre><code>SADD tag:sale p1 p2 p3
+SADD tag:new p2 p3 p4
+SINTER tag:sale tag:new
+SUNION tag:sale tag:new
+SDIFF tag:sale tag:new</code></pre>
+<div class="expect"><pre><code>(integer) 3
+(integer) 3
+1) "p2"
+2) "p3"
+1) "p4"
+2) "p2"
+3) "p1"
+4) "p3"
+1) "p1"</code></pre></div>
+<table>
+  <tr><th>Lệnh</th><th>Nghĩa</th><th>Kết quả</th></tr>
+  <tr><td><code>SINTER a b</code></td><td>Có ở <em>cả hai</em> (giao)</td><td>p2, p3: vừa giảm giá vừa mới</td></tr>
+  <tr><td><code>SUNION a b</code></td><td>Có ở <em>ít nhất một</em> (hợp)</td><td>p1, p2, p3, p4 (thứ tự lộn xộn)</td></tr>
+  <tr><td><code>SDIFF a b</code></td><td>Có ở a nhưng <em>không</em> có ở b (hiệu)</td><td>p1: giảm giá nhưng không mới</td></tr>
+</table>
+<p>Một lệnh, chạy trong Redis, không phải kéo hai danh sách về Java rồi tự so. Ví dụ đời thực khác: "bạn chung" giữa hai người dùng = <code>SINTER friends:1 friends:2</code>.</p>
+
+<h2>6 · Chọn kiểu nào? (ôn cả Phần 1 và 2)</h2>
+<table>
+  <tr><th>Câu hỏi về dữ liệu</th><th>Kiểu</th><th>Lệnh chính</th></tr>
+  <tr><td>Một giá trị đơn, bộ đếm, cache nguyên khối</td><td>String</td><td><code>SET … EX</code>, <code>GET</code>, <code>INCR</code></td></tr>
+  <tr><td>Một object phẳng, hay sửa lẻ field</td><td>Hash</td><td><code>HSET</code>, <code>HGET</code>, <code>HINCRBY</code></td></tr>
+  <tr><td>Có thứ tự, lấy ở hai đầu: hàng đợi, "N cái gần nhất"</td><td>List</td><td><code>LPUSH</code>, <code>BRPOP</code>, <code>LTRIM</code></td></tr>
+  <tr><td>Không trùng, "có X không?", đếm duy nhất, giao/hợp</td><td>Set</td><td><code>SADD</code>, <code>SISMEMBER</code>, <code>SINTER</code></td></tr>
+</table>
+
+<div class="callout"><strong>Câu phỏng vấn: "Đếm số người xem duy nhất của một bài viết bằng Redis thế nào?"</strong>
+<p><em>"Dùng set: mỗi lượt xem SADD user id hoặc IP vào post:&lt;id&gt;:viewers, set tự bỏ trùng, SCARD cho số người duy nhất, SISMEMBER kiểm tra một người đã xem chưa, đều O(1). Set giữ từng member nên quy mô cực lớn sẽ tốn nhiều RAM; khi đó, nếu chấp nhận sai số nhỏ, Redis có cấu trúc xác suất chuyên để đếm phần tử duy nhất."</em></p></div>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Set</strong> = tập string không trùng, không thứ tự. Tự tạo khi <code>SADD</code>, tự xoá khi rỗng.</li>
+  <li><code>SADD</code> trả số member <em>mới</em> (0 = đã có). <code>SCARD</code> đếm. <code>SISMEMBER</code> kiểm tra O(1). <code>SREM</code> xoá.</li>
+  <li><code>SINTER</code> / <code>SUNION</code> / <code>SDIFF</code>: giao / hợp / hiệu, chạy ngay trong Redis.</li>
+  <li>Không dựa vào thứ tự. <code>SMEMBERS</code> là O(N): cẩn thận với set lớn.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<p>Lần này câu hỏi trộn cả 4 kiểu. Việc phải tự chọn kiểu (thay vì biết trước đáp án nằm ở bài nào) chính là kỹ năng bạn cần khi đi làm.</p>
+<div class="quiz" data-quiz="q7"></div>
+<script type="application/json" id="q7">[
+ {"q":"Set <code>s</code> có <code>a</code>, <code>b</code>. <code>SADD s b c d</code> trả về gì?",
+  "options":["(integer) 3, số member vừa gửi","(integer) 4, số member trong set","(integer) 2, chỉ đếm member mới","(integer) 1, vì b đã có từ trước"],
+  "answer":2,"why":"Chỉ c và d là mới. SADD không đếm member đã có."},
+ {"q":"Chặn một mã giảm giá bị dùng hai lần bởi cùng một user. Chọn gì?",
+  "options":["Set: SADD coupon:X:used userId","List: RPUSH coupon:X:used userId","String: SET coupon:X:used userId","Hash: HSET coupon:X used userId"],
+  "answer":0,"why":"SADD trả 1 lần đầu, 0 nếu user đã dùng: vừa ghi vừa kiểm tra trùng trong một lệnh nguyên tử."},
+ {"q":"Hàng đợi gửi SMS, worker xử lý theo đúng thứ tự đến. Chọn gì?",
+  "options":["Set, vì nó tự động bỏ trùng","Hash, mỗi SMS là một field riêng","String, nối các SMS vào một chuỗi","List, LPUSH vào và BRPOP lấy ra"],
+  "answer":3,"why":"Cần thứ tự và lấy ở hai đầu: list. Set không có thứ tự."},
+ {"q":"Hồ sơ sản phẩm: tên, giá, tồn kho; tồn kho bị trừ liên tục. Chọn gì?",
+  "options":["List, mỗi thuộc tính một phần tử","Hash, trừ kho bằng HINCRBY âm","Set, mỗi thuộc tính một member","String JSON, đọc sửa rồi ghi lại"],
+  "answer":1,"why":"Object phẳng, sửa lẻ một field liên tục: hash với HINCRBY nguyên tử. JSON string sẽ gặp lost update (bài 5)."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p><strong>Phần A.</strong> Viết ra giấy kết quả từng dòng, rồi chạy để chấm (set <code>s</code>, <code>t</code> đang trống):</p>
+<pre><code>SADD s a b
+SADD s b c
+SCARD s
+SISMEMBER s d
+SREM s a d
+SMEMBERS s
+SADD t c d
+SINTER s t</code></pre>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>(integer) 2
+(integer) 1        ← chỉ c mới
+(integer) 3
+(integer) 0
+(integer) 1        ← chỉ xoá được a
+1) "b"             ← thứ tự có thể khác trên máy bạn
+2) "c"
+(integer) 2
+1) "c"</code></pre>
+</details>
+<p><strong>Phần B.</strong> Trả lời trong chat với teacher (Claude): chọn <em>kiểu</em> và <em>tên key</em> cho từng yêu cầu dưới đây, kèm một câu giải thích:</p>
+<ol>
+  <li>Mỗi user chỉ được nhận email "chúc mừng sinh nhật" một lần mỗi năm.</li>
+  <li>Hiện 10 bình luận mới nhất của bài viết.</li>
+  <li>Lưu cấu hình của một shop: tên, múi giờ, phí ship; thỉnh thoảng sửa phí ship.</li>
+  <li>Đếm tổng số đơn hàng trong ngày hôm nay, tự xoá sau 2 ngày.</li>
+</ol>
+<p>Không có đáp án ở đây, có chủ đích: mình muốn đọc lập luận của bạn.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://redis.io/docs/latest/develop/data-types/sets/">Redis docs: Redis sets</a>. Đọc phần mở đầu, các ví dụ cơ bản và lưu ý về hiệu năng. Sau đó đọc lại <a href="https://redis.io/docs/latest/develop/data-types/compare-data-types/">Compare data types</a>: giờ bạn đã biết 4 kiểu, bảng so sánh ở đó sẽ dễ hiểu hơn nhiều.</p>
+<p>Tra nhanh: <a href="../reference/lenh-co-ban.html">Cheat sheet lệnh</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Có gì chưa rõ cứ hỏi teacher (Claude). Ví dụ: "Set khác sorted set thế nào?", "Cấu trúc xác suất đếm phần tử duy nhất sai số bao nhiêu?".</p>
+
+<div class="footer-nav"><a href="0006-list-hang-doi.html">← Bài 6: List</a><span>Bài 8: sorted set (sắp có)</span></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

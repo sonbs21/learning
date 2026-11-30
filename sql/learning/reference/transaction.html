@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../assets/style.css"><title>Tham khảo — Transaction và khoá</title></head><body>
+<h1>Transaction và khoá — tra nhanh</h1>
+<p class="subtitle">Học ở <a href="../lessons/0009-transaction-tat-ca-hoac-khong.html">bài 9</a> và <a href="../lessons/0010-lost-update-hai-nguoi-cung-tru-kho.html">bài 10</a>. Mức mặc định: Read Committed.</p>
+<h2>Cú pháp</h2>
+<pre><code>BEGIN;                                   -- mở (psql: dấu nhắc shop=*#)
+...
+COMMIT;                                  -- hoặc ROLLBACK;
+BEGIN ISOLATION LEVEL REPEATABLE READ;   -- đổi mức cô lập cho transaction này
+SAVEPOINT sp;  ...  ROLLBACK TO SAVEPOINT sp;   -- huỷ một phần
+SHOW default_transaction_isolation;      -- read committed</code></pre>
+<h2>Những điều đã kiểm chứng trên lab</h2>
+<table>
+<tr><th>Tình huống</th><th>Kết quả</th></tr>
+<tr><td>A UPDATE chưa commit, B SELECT</td><td>B thấy giá trị cũ, không phải chờ</td></tr>
+<tr><td>Lỗi bên trong transaction</td><td><code>current transaction is aborted…</code>, dấu nhắc <code>shop=!#</code>; <code>COMMIT</code> in ra <code>ROLLBACK</code></td></tr>
+<tr><td>Không có BEGIN</td><td>autocommit: mỗi câu lệnh một transaction</td></tr>
+<tr><td>DDL trong transaction</td><td>cũng rollback được (<code>CREATE INDEX</code> biến mất sau ROLLBACK)</td></tr>
+<tr><td>Sequence/identity</td><td>không rollback → id có lỗ hổng</td></tr>
+</table>
+<h2>Lost update và cách sửa</h2>
+<table>
+<tr><th>Cách</th><th>Phiên sau chờ ở</th><th>Kết quả (129, bán 2)</th><th>JPA</th></tr>
+<tr><td>đọc → tính trong app → <code>SET stock = 128</code></td><td>—</td><td>128 ✗</td><td><code>setStock(getStock()-1)</code></td></tr>
+<tr><td><code>SET stock = stock - 1</code></td><td>UPDATE</td><td>127 ✓</td><td><code>@Modifying @Query</code></td></tr>
+<tr><td><code>SELECT … FOR UPDATE</code></td><td>SELECT</td><td>127 ✓</td><td><code>@Lock(PESSIMISTIC_WRITE)</code></td></tr>
+<tr><td>Repeatable Read</td><td>UPDATE → <code>could not serialize access due to concurrent update</code></td><td>128, phải retry</td><td><code>@Version</code> (tương tự, tầng app)</td></tr>
+</table>
+<pre><code>-- trừ kho nếu còn hàng, nguyên tử; UPDATE 0 = hết hàng
+UPDATE products SET stock = stock - 1 WHERE id = $1 AND stock &gt;= 1 RETURNING stock;</code></pre>
+<p>Read Committed: khi phiên đầu commit, phiên đang chờ <strong>đánh giá lại WHERE</strong> trên phiên bản mới của dòng rồi mới cập nhật. Giữ transaction ngắn: khoá dòng được giữ tới COMMIT/ROLLBACK.</p>
+<p>Nguồn: <a href="https://www.postgresql.org/docs/current/tutorial-transactions.html">Tutorial: Transactions</a> · <a href="https://www.postgresql.org/docs/current/transaction-iso.html">Transaction Isolation</a> · <a href="https://www.postgresql.org/docs/current/explicit-locking.html">Explicit Locking</a>.</p>
+</body></html>
