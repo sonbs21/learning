@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 53 · @Autowired</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1><code>@Autowired</code>: nó làm gì, và vì sao khóa học hầu như không dùng nó</h1>
+<p class="subtitle">Bài 53 · Bài bổ sung cho Phần 1. Ba cách tiêm dependency, cái giá của field injection, và lúc nào <code>@Autowired</code> thật sự cần</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0001-vi-sao-can-dependency-injection.html">bài 1</a>, <a href="0002-container-va-component.html">bài 2</a> (container, bean), <a href="0026-unit-test-dau-tien.html">bài 26</a> (unit test)</span><span>Thư mục thực hành: <code>lab/l0053</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 2:</strong> Container tạo <code>OrderService</code> thế nào khi nó cần một <code>MessageSender</code>?
+<details><summary>Xem lại</summary><p>Container tìm các class có <code>@Component</code>, tạo bean theo đúng thứ tự dependency: tạo <code>EmailSender</code> trước, rồi gọi <code>new OrderService(emailSender)</code>. Constructor của <code>OrderService</code> chính là "danh sách thứ tôi cần". Bài 2 có một dòng: <em>"@Autowired không bắt buộc khi class chỉ có một constructor"</em>. Bài này giải thích dòng đó.</p></details></div>
+
+<div class="analogy"><strong>Hình dung:</strong> Thuê một đầu bếp. Cách 1: ghi rõ trong hợp đồng "tôi cần bếp ga và dao" (constructor): chưa có đủ thì không ký, ký xong là nấu được ngay. Cách 2: cho đầu bếp vào bếp trước, rồi đặt dao vào ngăn kéo sau (field injection): nếu ai quên đặt dao, đầu bếp chỉ phát hiện lúc bắt đầu thái rau, và người ngoài muốn thử tay nghề đầu bếp với một con dao khác thì không có cửa nào đưa vào.</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích <code>@Autowired</code> làm gì, và ba chỗ đặt nó: constructor, setter, field.</li>
+  <li>Thấy tận mắt hai cái giá của field injection: lỗi đến muộn, và unit test không đưa được bản giả vào.</li>
+  <li>Biết đúng hai tình huống cần <code>@Autowired</code>: class có nhiều constructor, và field trong class test.</li>
+</ul>
+
+<h2>1 · Hiện tượng: kiểu viết hay gặp trong tutorial cũ</h2>
+<p><code>lab/l0053</code> là lab của bài 2, nhưng <code>OrderService</code> được viết theo kiểu bạn sẽ gặp rất nhiều trên mạng:</p>
+<pre><code>@Component
+public class OrderService {
+
+    <span class="hl">@Autowired</span>
+    private MessageSender sender;   // field injection: kiểu hay gặp trong tutorial cũ
+
+    public void placeOrder(String customer) {
+        System.out.println("Đã tạo đơn hàng cho " + customer);
+        sender.send(customer, "Cảm ơn bạn đã đặt hàng!");
+    }
+}</code></pre>
+<pre><code>cd lab/l0053
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>1. Khởi động Spring
+(Spring đang gọi new EmailSender())
+2. Xin container bean OrderService
+Đã tạo đơn hàng cho an@example.com
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!</code></pre></div>
+<p>Chạy tốt. Không có constructor nào; Spring tạo <code>OrderService</code> bằng constructor rỗng, rồi <em>đặt</em> bean <code>EmailSender</code> thẳng vào field <code>sender</code> (kể cả khi nó <code>private</code>).</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@Autowired</code>: nhãn bảo container "chỗ này cần một bean, hãy tìm bean khớp kiểu và tiêm vào". Đặt được trên constructor, setter, hoặc field.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired.html">[Spring Framework: Using @Autowired]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để container biết <em>chỗ nào</em> cần tiêm. Với field và setter, không có nhãn thì container không có cách nào biết.</dd>
+  <dt>Dùng khi</dt><dd>Class có nhiều constructor và cần chỉ ra cái nào cho Spring dùng; field trong class test (bài 27, 48: <code>@Autowired MockMvc mockMvc;</code>), vì JUnit tự tạo object test.</dd>
+  <dt>Không dùng khi</dt><dd>Class của bạn chỉ có một constructor: Spring tự dùng nó, nhãn là thừa. Đây là trường hợp của gần như mọi service, controller trong khóa học.</dd>
+</dl>
+
+<h2>2 · Bước 1: quên nhãn thì sao?</h2>
+<p>Xóa dòng <code>@Autowired</code> trên field, chạy lại. <strong>Đoán trước:</strong> app có khởi động được không?</p>
+<div class="expect"><pre><code>1. Khởi động Spring
+...
+2. Xin container bean OrderService
+Đã tạo đơn hàng cho an@example.com
+Exception in thread "main" java.lang.<span class="bad-hl">NullPointerException</span>: Cannot invoke "dev.lab.MessageSender.send(String, String)" because "this.sender" is null</code></pre></div>
+<p>App <strong>khởi động bình thường</strong>. Không có nhãn, Spring không đụng tới field, <code>sender</code> vẫn là <code>null</code>, và không ai báo gì. Lỗi chỉ nổ khi có người đặt hàng thật. Với constructor injection, thiếu dependency là app không khởi động được (bài 2: <code>required a bean … could not be found</code>): lỗi đến sớm, lúc deploy, không phải lúc khách đang dùng. Thêm lại <code>@Autowired</code>.</p>
+
+<h2>3 · Bước 2: thử viết unit test</h2>
+<p>Lab có sẵn <code>src/test/java/dev/lab/OrderServiceTest.java</code>, một unit test kiểu bài 26: muốn kiểm tra "đặt hàng thì gửi lời cảm ơn" bằng một <code>MessageSender</code> giả, không gửi email thật.</p>
+<pre><code>MessageSender fake = (to, message) -&gt; sent.add(to + ": " + message);   // bản giả
+
+OrderService service = new OrderService();
+// Làm sao đưa "fake" vào service? Field private, không có constructor nhận nó...
+service.placeOrder("an@example.com");</code></pre>
+<pre><code>mvn -o test</code></pre>
+<div class="expect"><pre><code>[ERROR]   OrderServiceTest.dat_hang_thi_gui_loi_cam_on:18 » <span class="bad-hl">NullPointer</span> Cannot invoke "dev.lab.MessageSender.send(String, String)" because "this.sender" is null
+[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0</code></pre></div>
+<p>Ngoài Spring, không ai đọc nhãn <code>@Autowired</code>. Field là <code>private</code>, không có constructor hay setter nhận nó: bản giả không có cửa nào để vào. Muốn test thì hoặc phải bật cả Spring (chậm, bài 28), hoặc dùng reflection lách vào field private. Cả hai đều là dấu hiệu thiết kế đang chống lại bạn.</p>
+
+<h2>4 · Bước 3: constructor injection, không cần nhãn</h2>
+<p>Viết lại <code>OrderService</code> theo kiểu của khóa học (bài 1–2):</p>
+<pre><code>@Component
+public class OrderService {
+
+    private <span class="hl">final</span> MessageSender sender;
+
+    public OrderService(MessageSender sender) {   // constructor injection, không cần @Autowired
+        this.sender = sender;
+    }
+    ...
+}</code></pre>
+<p>Trong test, thay hai dòng <code>new OrderService();</code> và dòng chú thích bên dưới bằng:</p>
+<pre><code>OrderService service = new OrderService(fake);   // tự new, không cần Spring</code></pre>
+<div class="expect"><pre><code>Đã tạo đơn hàng cho an@example.com
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>App vẫn gửi email, và test xanh. Không có <code>@Autowired</code> nào: <em>"An @Autowired annotation on such a constructor is not necessary if the target bean defines only one constructor."</em><a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired.html">[Spring Framework: Using @Autowired]</a> Thêm nữa, field giờ là <code>final</code>: không ai đổi được nó sau khi tạo.</p>
+<p>Còn có thể viết <code>@Autowired private final MessageSender sender;</code> (field injection mà vẫn <code>final</code>) không? Thử thì trình biên dịch từ chối:</p>
+<div class="expect"><pre><code>[ERROR] …/OrderService.java:[10,33] <span class="bad-hl">variable sender not initialized in the default constructor</span></code></pre></div>
+<p><code>final</code> phải được gán trong constructor; Spring chỉ đặt field <em>sau</em> khi object đã tạo xong. Field injection và <code>final</code> không đi chung được.</p>
+
+<h2>5 · Bước 4: khi nào <code>@Autowired</code> thật sự cần</h2>
+<p>Giả sử ai đó thêm một constructor rỗng "cho tiện", bên cạnh constructor cũ:</p>
+<pre><code>public OrderService() {                       // constructor thứ hai, ví dụ "cho tiện"
+    this.sender = (to, message) -&gt; System.out.println("  [IN RA MÀN HÌNH] " + message);
+}
+
+public OrderService(MessageSender sender) { this.sender = sender; }</code></pre>
+<p><strong>Đoán trước:</strong> Spring dùng constructor nào?</p>
+<div class="expect"><pre><code>Đã tạo đơn hàng cho an@example.com
+  <span class="bad-hl">[IN RA MÀN HÌNH]</span> Cảm ơn bạn đã đặt hàng!</code></pre></div>
+<p>Spring chọn <strong>constructor rỗng</strong>, lặng lẽ, không cảnh báo. Khách không nhận được email nào. Còn nếu constructor thứ hai không phải constructor rỗng (ví dụ <code>OrderService(MessageSender sender, String note)</code>), app không khởi động được:</p>
+<div class="expect"><pre><code>Caused by: org.springframework.beans.BeanInstantiationException: Failed to instantiate [dev.lab.OrderService]: <span class="bad-hl">No default constructor found</span></code></pre></div>
+<p>Tài liệu Spring: <em>"if several constructors are available and there is no primary or default constructor, at least one of the constructors must be annotated with @Autowired in order to instruct the container which one to use."</em> Đặt nhãn lên constructor bạn muốn:</p>
+<pre><code><span class="hl">@Autowired</span>
+public OrderService(MessageSender sender) { this.sender = sender; }</code></pre>
+<div class="expect"><pre><code>  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!</code></pre></div>
+<p>Đã chạy thật với cả hai trường hợp (có constructor rỗng, và có constructor hai tham số): <code>@Autowired</code> trên constructor một tham số làm Spring dùng đúng nó.</p>
+
+<div class="remember"><strong>Quy tắc của khóa học:</strong> mỗi bean <em>một</em> constructor, nhận mọi dependency, gán vào field <code>final</code>, không <code>@Autowired</code>. Nhóm Spring cũng khuyên như vậy: <em>"The Spring team generally advocates constructor injection, as it lets you implement application components as immutable objects and ensures that required dependencies are not null."</em><a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/dependencies/factory-collaborators.html#beans-constructor-vs-setter-injection">[Spring Framework: Constructor-based or setter-based DI?]</a> Gặp <code>@Autowired</code> trên field trong code cũ: đọc hiểu được, nhưng code mới thì viết constructor.</div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@Autowired</code> = "tiêm bean khớp kiểu vào đây"; đặt trên constructor, setter hoặc field.</li>
+  <li>Một constructor → không cần nhãn. Nhiều constructor → nhãn chọn cái Spring dùng; có constructor rỗng thì Spring lặng lẽ chọn nó.</li>
+  <li>Field injection: quên nhãn → <code>null</code>, lỗi lúc chạy; unit test không đưa được bản giả vào; không dùng được <code>final</code>.</li>
+  <li>Constructor injection: thiếu bean → lỗi lúc khởi động; test tự <code>new</code> với bản giả; field <code>final</code>.</li>
+  <li>Chỗ hợp lý cho <code>@Autowired</code> trên field: class test (JUnit tạo object, bạn không viết constructor).</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q53"></div>
+<script type="application/json" id="q53">[
+ {"q":"Field <code>private MessageSender sender;</code> <strong>không</strong> có <code>@Autowired</code>. Chuyện gì xảy ra?",
+  "options":["App không khởi động, báo thiếu bean","Spring vẫn tự tiêm vì có @Component","sender là null, lỗi khi gọi tới","Spring tạo một MessageSender mặc định"],
+  "answer":2,"why":"Kết quả thật: app khởi động bình thường, đặt hàng thì <code>NullPointerException … this.sender is null</code>."},
+ {"q":"<code>OrderService</code> chỉ có một constructor nhận <code>MessageSender</code>, không có <code>@Autowired</code>. Kết quả?",
+  "options":["Spring dùng constructor đó, tiêm bình thường","App lỗi vì thiếu annotation @Autowired","Spring dùng constructor rỗng thay vào","sender là null cho tới khi gọi setter"],
+  "answer":0,"why":"Tài liệu: nhãn không cần thiết khi bean chỉ có một constructor. Đây là kiểu của cả khóa học."},
+ {"q":"Có constructor rỗng và constructor nhận <code>MessageSender</code>, không nhãn nào. Spring làm gì?",
+  "options":["Báo lỗi vì không biết chọn cái nào","Chọn constructor có nhiều tham số hơn","Chọn constructor rỗng, không cảnh báo","Gọi cả hai constructor lần lượt"],
+  "answer":2,"why":"Kết quả thật: in <code>[IN RA MÀN HÌNH]</code> thay vì gửi email. Đặt <code>@Autowired</code> lên constructor bạn muốn."},
+ {"q":"Vì sao field injection làm unit test khó?",
+  "options":["Vì JUnit không chạy được với @Component","Vì field private không có cửa đưa bản giả vào","Vì Spring xoá field khi chạy unit test","Vì bản giả phải là một bean của Spring"],
+  "answer":1,"why":"<code>new OrderService()</code> ngoài Spring thì field vẫn <code>null</code>; không có constructor/setter nào nhận bản giả."},
+ {"q":"<em>(Ôn bài 3)</em> Hai bean cùng kiểu <code>MessageSender</code>, chỗ nhận cần một. Cách nào chỉ định cụ thể và thắng <code>@Primary</code>?",
+  "options":["@Autowired(required = false)","@Qualifier với tên của bean","Đổi tên field thành tên class","Thêm một constructor rỗng mới"],
+  "answer":1,"why":"<code>@Qualifier(\"tên\")</code> chỉ định cụ thể và thắng <code>@Primary</code> (bài 3)."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Cách thứ ba: <strong>setter injection</strong>. Viết lại <code>OrderService</code> với field không <code>final</code>, một constructor rỗng và method <code>@Autowired public void setSender(MessageSender sender)</code>. Chạy app và test (trong test, gọi <code>service.setSender(fake)</code> trước khi đặt hàng). Trước khi chạy, đoán: app có gửi email không, test có xanh không? Rồi trả lời: so với constructor injection, setter injection còn thiếu điều gì (gợi ý: nếu test quên gọi <code>setSender</code> thì sao)?</p>
+<p>Gửi output và câu trả lời vào chat; tôi chưa chạy phần này.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/dependencies/factory-collaborators.html">Spring Framework Reference: Dependency Injection</a>, đọc mục "Constructor-based or setter-based DI?". Sau đó lướt <a href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired.html">Using @Autowired</a> để thấy mọi chỗ đặt được nhãn.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC/DI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@Autowired(required = false)</code> dùng khi nào?", "Lombok <code>@RequiredArgsConstructor</code> liên quan gì?", "hai bean phụ thuộc vòng tròn thì sao?"</p>
+
+<div class="footer-nav"><a href="0002-container-va-component.html">← Bài 2: Container và @Component</a><a href="0003-nhieu-ung-vien-primary-qualifier.html">Bài 3: Nhiều ứng viên →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -20,6 +20,7 @@
   <tr><td>Bean</td><td>Object do container tạo, lắp và quản lý. <strong>Không</strong> phải "JavaBean"</td><td>2</td></tr>
   <tr><td>Component scan</td><td>Spring đi tìm <code>@Component</code> trong package của class <code>@SpringBootApplication</code> và package con</td><td>2</td></tr>
   <tr><td>Inversion of Control (IoC)</td><td>Quyền tạo và lắp object chuyển từ code của bạn sang container. DI là một dạng IoC</td><td>2</td></tr>
+  <tr><td><code>@Autowired</code></td><td>Nhãn "tiêm bean khớp kiểu vào đây" trên constructor/setter/field. Một constructor thì không cần; field injection quên nhãn → <code>null</code></td><td><a href="../lessons/0053-autowired-va-ba-cach-tiem.html">53</a></td></tr>
   <tr><td>Tên bean</td><td><code>@Component</code>: tên class, chữ đầu thường. <code>@Bean</code>: tên method</td><td><a href="../lessons/0003-nhieu-ung-vien-primary-qualifier.html">3</a>, 4</td></tr>
   <tr><td><code>@Primary</code></td><td>"Không ai nói gì thêm thì chọn bean này"</td><td>3</td></tr>
   <tr><td><code>@Qualifier("tên")</code></td><td>"Chỗ này cần đúng bean tên này"; thắng <code>@Primary</code></td><td>3</td></tr>

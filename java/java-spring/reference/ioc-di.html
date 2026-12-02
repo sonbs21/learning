@@ -43,6 +43,16 @@ OrderService s = context.getBean(OrderService.class);</code></pre>
   <tr><td><code>required a single bean, but 2 were found</code></td><td>Nhiều bean cùng khớp</td><td>Chọn một bằng <code>@Primary</code> hoặc <code>@Qualifier</code> (bài 3)</td></tr>
 </table>
 
+<h2><code>@Autowired</code> <span class="cite"><a href="../lessons/0053-autowired-va-ba-cach-tiem.html">Bài 53</a></span></h2>
+<table>
+  <tr><th>Cách tiêm</th><th>Cần <code>@Autowired</code>?</th><th>Thiếu bean thì</th><th>Unit test</th></tr>
+  <tr><td>Constructor (một constructor)</td><td>Không</td><td>Lỗi lúc khởi động</td><td><code>new X(fake)</code>; field <code>final</code></td></tr>
+  <tr><td>Constructor (nhiều constructor)</td><td>Có, trên cái muốn dùng; nếu không, Spring lặng lẽ chọn constructor rỗng</td><td>Lỗi lúc khởi động</td><td>Như trên</td></tr>
+  <tr><td>Setter</td><td>Có</td><td>Quên gọi setter → <code>null</code></td><td>Phải nhớ gọi setter</td></tr>
+  <tr><td>Field</td><td>Có (quên → <code>null</code>, app vẫn chạy)</td><td>NPE lúc chạy</td><td>Không có cửa đưa bản giả vào; không dùng được <code>final</code></td></tr>
+</table>
+<p>Code mới: một constructor, field <code>final</code>, không nhãn. Field <code>@Autowired</code> hợp lý trong class test (<code>@Autowired MockMvc mockMvc;</code>).</p>
+
 <h2>Chọn bean khi có nhiều ứng viên <span class="cite"><a href="../lessons/0003-nhieu-ung-vien-primary-qualifier.html">Bài 3</a></span></h2>
 <table>
   <tr><th>Cách</th><th>Đặt ở</th><th>Nghĩa</th></tr>
