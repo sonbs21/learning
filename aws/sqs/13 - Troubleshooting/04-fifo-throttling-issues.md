@@ -1,0 +1,14 @@
+# Xử lý sự cố throttling của FIFO queue trong Amazon SQS (Troubleshoot FIFO throttling issues in Amazon SQS)
+
+> Nguồn: [Troubleshoot FIFO throttling issues in Amazon SQS](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/troubleshooting-fifo-throttling-issues.html)
+
+Theo mặc định, FIFO queue hỗ trợ 300 transaction mỗi giây (TPS), cho mỗi API action [`SendMessage`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html), [`ReceiveMessage`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html), và [`DeleteMessage`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessage.html). Các request vượt quá 300 TPS sẽ nhận lỗi `ThrottlingException` ngay cả khi trong queue có message khả dụng. Để giảm thiểu điều này, bạn có thể dùng các cách sau:
+
+- [Bật high throughput cho FIFO queue trong Amazon SQS (Enabling high throughput for FIFO queues in Amazon SQS)](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/enable-high-throughput-fifo.html).
+- Dùng các batch action của Amazon SQS API là `SendMessageBatch`, `DeleteMessageBatch`, và `ChangeMessageVisibilityBatch` để tăng giới hạn TPS lên tới 3.000 message mỗi giây cho mỗi API action, đồng thời giảm chi phí. Với API `ReceiveMessage`, hãy đặt tham số `MaxNumberofMessages` để nhận tối đa mười message mỗi transaction. Để biết thêm thông tin, xem [Amazon SQS batch actions](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html).
+- Với FIFO queue có high throughput, hãy làm theo các khuyến nghị để [tối ưu việc sử dụng partition (optimize partition utilization)](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html#data-distribution-partition-limitations). Gửi các message có cùng message group ID theo batch. Xóa message, hoặc thay đổi giá trị visibility timeout của message theo batch, với các receipt handle lấy từ cùng các request `ReceiveMessage` API.
+- Tăng số lượng giá trị [`MessageGroupId`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html#SQS-SendMessage-request-MessageGroupId) duy nhất (unique). Điều này cho phép phân bổ đều giữa các partition của FIFO queue. Để biết thêm thông tin, xem Using the Amazon SQS message group ID.
+
+> **Ghi chú của người dịch:** "3.000 message mỗi giây" đạt được vì mỗi batch request chứa tối đa 10 message: 300 TPS × 10 message = 3.000 message/giây. Tên tham số chính xác trong API là `MaxNumberOfMessages` (chữ "O" viết hoa); bản gốc ghi `MaxNumberofMessages`.
+
+Để biết thêm thông tin, xem [Why doesn't my Amazon SQS FIFO queue return all messages or messages in other message groups?](https://repost.aws/knowledge-center/sqs-fifo-messages-not-returned) trong *AWS Knowledge Center Guide*.
