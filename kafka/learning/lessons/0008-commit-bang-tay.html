@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 8 · Commit bằng tay</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Commit bằng tay: trùng hay mất, bạn chọn</h1>
+<p class="subtitle">Bài 8 · Phần 2 — Java client thuần. At-least-once và at-most-once, tự gây ra bằng một cú crash</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0007-tat-consumer-em.html">bài 7</a> (tắt êm), <a href="0004-committed-offset-va-lag.html">bài 4</a> (committed offset)</span><span>Thư mục thực hành: <code>lab/java</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Tắt consumer bằng Ctrl+C trần gây ra hai hậu quả gì? Cách tắt êm gồm những bước nào?</p>
+<details><summary>Xem lại</summary><p>Group phải chờ <code>session.timeout.ms</code> (45s) mới chia lại partition, và event chưa kịp auto commit bị xử lý lại. Tắt êm: shutdown hook → <code>wakeup()</code> → <code>poll()</code> ném <code>WakeupException</code> → <code>close()</code> trong <code>finally</code>. Xem <a href="0007-tat-consumer-em.html">bài 7</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Tắt auto commit và tự commit bằng <code>commitSync</code>, đúng offset (offset vừa xử lý <strong>+ 1</strong>).</li>
+  <li>Tự gây ra cảnh <strong>xử lý trùng</strong> và cảnh <strong>mất event</strong> bằng một cú crash giả lập.</li>
+  <li>Gọi đúng tên hai cách làm: <em>at-least-once</em> và <em>at-most-once</em>, và biết hệ thống đơn hàng nên chọn cái nào.</li>
+</ul>
+
+<h2>1 · Vấn đề: tắt êm vẫn chưa đủ</h2>
+<p>Bài 7 kết thúc bằng một lời cảnh báo: mất điện hay <code>kill -9</code> thì không có shutdown hook nào chạy, nên <code>close()</code> không kịp commit. Auto commit thì chạy theo đồng hồ (5 giây một lần), chẳng liên quan gì tới việc bạn <em>đã xử lý xong</em> event hay chưa.</p>
+<p>Muốn kiểm soát, ta phải tự trả lời câu hỏi: <strong>commit lúc nào?</strong> Trước khi xử lý event, hay sau khi xử lý xong? Crash thì luôn có thể xảy ra <em>đúng ở khe giữa</em> hai việc đó.</p>
+
+<h2>2 · Câu chuyện: tích vào danh sách việc</h2>
+<div class="analogy">
+<p>Thủ kho có một danh sách đơn cần giữ hàng. Với mỗi đơn, anh làm hai việc: <strong>giữ hàng</strong> trên kệ, và <strong>tích</strong> vào danh sách "đã làm tới đây". Giữa hai việc đó, bất cứ lúc nào cũng có thể mất điện.</p>
+<ul>
+  <li><strong>Làm rồi mới tích.</strong> Mất điện sau khi giữ hàng nhưng trước khi tích: sáng mai người khác thấy đơn chưa tích, lại giữ hàng lần nữa. Kết quả là <em>làm trùng</em>, nhưng không bỏ sót đơn nào.</li>
+  <li><strong>Tích rồi mới làm.</strong> Mất điện sau khi tích nhưng trước khi giữ hàng: sáng mai người khác thấy đơn đã tích nên bỏ qua. Kết quả là <em>bỏ sót</em>, nhưng không làm trùng.</li>
+</ul>
+<p>Không có thứ tự nào tránh được cả hai cùng lúc. Bạn chỉ chọn được mình chấp nhận rủi ro nào.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Giữ hàng</td><td>xử lý event</td></tr>
+  <tr><td>Tích vào danh sách</td><td><code>consumer.commitSync(...)</code></td></tr>
+  <tr><td>Làm rồi mới tích</td><td><span class="term">at-least-once</span>: có thể trùng, không mất</td></tr>
+  <tr><td>Tích rồi mới làm</td><td><span class="term">at-most-once</span>: có thể mất, không trùng</td></tr>
+</table>
+
+<h2>3 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Commit bằng tay</strong>: đặt <code>enable.auto.commit=false</code>, rồi tự gọi <code>consumer.commitSync(...)</code> đúng lúc bạn muốn. Javadoc gọi đây là <em>manual offset control</em>: người dùng tự quyết khi nào một record được coi là đã xử lý xong, rồi mới commit offset của nó.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html">[KafkaConsumer javadoc, Manual Offset Control]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Auto commit chạy theo đồng hồ, không biết event đã xử lý xong chưa. Commit tay gắn việc commit với việc xử lý.</dd>
+  <dt>Dùng khi</dt><dd>Mất một event là không chấp nhận được (đơn hàng, thanh toán, kho): commit <em>sau</em> khi xử lý xong.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng commit sau <em>từng</em> event khi lưu lượng lớn: <code>commitSync</code> chờ broker trả lời, nên rất chậm. Thực tế người ta thường commit sau mỗi lô <code>poll</code>. Lab commit từng event để crash rơi đúng chỗ ta muốn.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>At-least-once / at-most-once</strong>: hai mức đảm bảo khi giao event. Tài liệu Kafka định nghĩa: <em>at most once</em>, event có thể mất nhưng không bao giờ được giao lại; <em>at least once</em>, event không bao giờ mất nhưng có thể được giao lại.<a class="cite" href="https://kafka.apache.org/44/design/design/#message-delivery-semantics">[Message Delivery Semantics]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Xử lý và commit là hai việc tách rời, crash có thể rơi vào giữa. Thứ tự hai việc quyết định bạn nhận rủi ro nào.</dd>
+  <dt>Dùng khi</dt><dd>At-least-once: hầu hết hệ thống nghiệp vụ, kèm xử lý idempotent (bài 9). At-most-once: dữ liệu mà mất một ít cũng không sao, ví dụ số liệu đo đạc, log.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng chọn at-most-once cho đơn hàng: mất event = mất đơn.</dd>
+</dl>
+
+<h2>4 · Đọc code <code>XuLyDon.java</code></h2>
+<p>Mở <code>lab/java/src/main/java/dev/lab/l08/XuLyDon.java</code>. Nó giống <code>DocDonEm</code> của bài 7 (có tắt êm), cộng thêm ba điểm:</p>
+<pre><code>props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");      <span class="hl">// ① tắt auto commit</span>
+...
+for (ConsumerRecord&lt;String, String&gt; r : consumer.poll(Duration.ofSeconds(1))) {
+    dem++;
+    Map&lt;TopicPartition, OffsetAndMetadata&gt; offsetKeTiep =
+        Map.of(new TopicPartition(r.topic(), r.partition()), new OffsetAndMetadata(r.offset() + 1));   <span class="hl">// ②</span>
+    if (commitTruoc) {
+        consumer.commitSync(offsetKeTiep);                       <span class="hl">// ③ at-most-once: tích rồi mới làm</span>
+        if (dem == crashTai) crash();
+        xuLy(r);
+    } else {
+        xuLy(r);                                                 <span class="hl">// ③ at-least-once: làm rồi mới tích</span>
+        if (dem == crashTai) crash();
+        consumer.commitSync(offsetKeTiep);
+    }
+}</code></pre>
+<ol>
+  <li>Tắt auto commit: từ giờ chỉ có <code>commitSync</code> mới lưu vị trí.</li>
+  <li><strong>Offset + 1.</strong> Committed offset phải là offset của event <em>tiếp theo</em> sẽ đọc.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html">[KafkaConsumer javadoc]</a> Đúng như bài 4: đọc xong offset 2 thì <code>CURRENT-OFFSET</code> là 3. (Thử thách cuối bài cho bạn thấy chuyện gì xảy ra khi thiếu +1.)</li>
+  <li><code>crash()</code> gọi <code>Runtime.getRuntime().halt(1)</code>: JVM tắt <em>ngay</em>, không chạy shutdown hook, không <code>close()</code>. Giống mất điện hay <code>kill -9</code>. Crash được đặt đúng vào khe giữa "xử lý" và "commit".</li>
+</ol>
+<p>Cách chạy: tham số đầu là <code>sau</code> (xử lý rồi commit, group <code>kho-sau</code>) hoặc <code>truoc</code> (commit rồi xử lý, group <code>kho-truoc</code>). Tham số thứ hai, nếu có, là số thứ tự của event sẽ bị crash.</p>
+
+<h2>5 · Chuẩn bị</h2>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3
+cd java
+./chay.sh dev.lab.l05.GuiDon</code></pre>
+
+<h2>6 · Bước 1: làm rồi mới tích (at-least-once)</h2>
+<p>Crash ở event thứ 3, ngay sau khi xử lý, trước khi commit:</p>
+<pre><code>./chay.sh dev.lab.l08.XuLyDon sau 3</code></pre>
+<div class="expect"><pre><code>Service kho (group kho-sau, xử lý TRƯỚC khi commit) đã bật, sẽ crash ở event thứ 3
+  xử lý p2/offset 0: don #1 da dat
+  xử lý p2/offset 1: don #1 da thanh toan
+  xử lý p2/offset 2: don #1 da giao
+  💥 CRASH (mất điện): JVM tắt ngay, không close</code></pre></div>
+<p><strong>Đoán trước:</strong> bật lại (không crash nữa). Event đầu tiên được xử lý là event nào?</p>
+<pre><code>./chay.sh dev.lab.l08.XuLyDon sau</code></pre>
+<p>Có thể phải đứng chờ tới khoảng 45 giây: consumer vừa crash chưa rời group (bài 7). Rồi:</p>
+<div class="expect"><pre><code>Service kho (group kho-sau, xử lý TRƯỚC khi commit) đã bật
+  xử lý p2/offset 2: don #1 da giao
+  xử lý p1/offset 0: don #2 da dat
+  xử lý p1/offset 1: don #3 da dat
+  xử lý p1/offset 2: don #2 da thanh toan</code></pre></div>
+<p><code>don #1 da giao</code> (p2/offset 2) bị <strong>xử lý hai lần</strong>: một lần trước crash, một lần sau. Committed offset của partition 2 vẫn là 2, vì lệnh commit ngay sau đó chưa kịp chạy. Không event nào bị bỏ sót. Bấm Ctrl+C để tắt êm.</p>
+<div class="log">
+  <div class="p"><b>Partition 2</b><span><small>0</small>đặt ✓</span><span><small>1</small>thanh toán ✓</span><span class="hl"><small>2</small>giao ✓✓</span><em>← xử lý xong, chưa commit → làm lại</em></div>
+</div>
+
+<h2>7 · Bước 2: tích rồi mới làm (at-most-once)</h2>
+<pre><code>./chay.sh dev.lab.l08.XuLyDon truoc 3</code></pre>
+<div class="expect"><pre><code>Service kho (group kho-truoc, commit TRƯỚC khi xử lý) đã bật, sẽ crash ở event thứ 3
+  xử lý p2/offset 0: don #1 da dat
+  xử lý p2/offset 1: don #1 da thanh toan
+  💥 CRASH (mất điện): JVM tắt ngay, không close</code></pre></div>
+<p><strong>Đoán trước:</strong> event thứ 3 đã được commit nhưng chưa kịp xử lý. Bật lại thì sao?</p>
+<pre><code>./chay.sh dev.lab.l08.XuLyDon truoc</code></pre>
+<div class="expect"><pre><code>Service kho (group kho-truoc, commit TRƯỚC khi xử lý) đã bật
+  xử lý p1/offset 0: don #2 da dat
+  xử lý p1/offset 1: don #3 da dat
+  xử lý p1/offset 2: don #2 da thanh toan</code></pre></div>
+<p><code>don #1 da giao</code> <strong>không bao giờ được xử lý</strong>. Committed offset đã nhảy qua nó, nên với group <code>kho-truoc</code>, event đó coi như đã xong. Không có lỗi, không có cảnh báo: đơn #1 đã giao mà kho không hề biết.</p>
+<div class="log">
+  <div class="p"><b>Partition 2</b><span><small>0</small>đặt ✓</span><span><small>1</small>thanh toán ✓</span><span class="hl"><small>2</small>giao ✗</span><em>← đã commit, chưa xử lý → mất</em></div>
+</div>
+
+<div class="remember">Tài liệu Kafka nói đúng như vậy: đọc, <em>lưu vị trí</em>, rồi mới xử lý là at-most-once, vì khi consumer chết, event có thể không được xử lý. Đọc, xử lý, rồi mới lưu vị trí là at-least-once, vì sau crash vài event đầu tiên nhận được có thể đã được xử lý rồi.<a class="cite" href="https://kafka.apache.org/44/design/design/#message-delivery-semantics">[Message Delivery Semantics]</a> Hệ thống đơn hàng chọn <strong>at-least-once</strong>, rồi xử lý chuyện trùng ở <a href="0009-xu-ly-idempotent.html">bài 9</a>.</div>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Commit tay: <code>enable.auto.commit=false</code> + <code>commitSync(Map.of(partition, new OffsetAndMetadata(offset + 1)))</code>.</li>
+  <li>Committed offset = offset event <strong>tiếp theo</strong> (vừa xử lý + 1).</li>
+  <li>Xử lý rồi mới commit = <strong>at-least-once</strong>: crash ở khe giữa → xử lý trùng.</li>
+  <li>Commit rồi mới xử lý = <strong>at-most-once</strong>: crash ở khe giữa → mất event, im lặng.</li>
+  <li>Không thứ tự nào tránh được cả hai. Đơn hàng chọn at-least-once + xử lý idempotent.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "At-least-once và at-most-once khác nhau thế nào ở phía consumer?"</strong>
+<p><em>"Khác ở thứ tự xử lý và commit offset. Xử lý xong rồi mới commit là at-least-once: nếu consumer chết sau khi xử lý mà trước khi commit, message sẽ được xử lý lại, nên có thể trùng nhưng không mất. Commit trước rồi mới xử lý là at-most-once: chết ở giữa thì message bị bỏ qua, nên không trùng nhưng có thể mất. Muốn kiểm soát thì tắt enable.auto.commit và tự gọi commitSync với offset kế tiếp."</em></p></div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q8"></div>
+<script type="application/json" id="q8">[
+ {"q":"Vừa xử lý xong event ở partition 2, offset 7. Phải commit offset bao nhiêu?",
+  "options":["Offset 6 của partition hai","Offset 0 của partition hai","Offset 7 của partition hai","Offset 8 của partition hai"],
+  "answer":3,"why":"Committed offset là offset của event <em>tiếp theo</em> sẽ đọc: 7 + 1 = 8. Commit 7 thì event offset 7 sẽ bị đọc lại (thử thách cuối bài)."},
+ {"q":"Code xử lý event rồi mới <code>commitSync</code>. Crash đúng giữa hai việc đó. Hậu quả?",
+  "options":["Event đó bị xử lý thêm lần nữa","Event đó bị mất, không ai xử lý","Kafka tự hoàn tác việc xử lý đó","Consumer báo lỗi rồi tự dừng hẳn luôn"],
+  "answer":0,"why":"Offset chưa được commit, nên lần sau đọc lại event đó: at-least-once, có thể trùng nhưng không mất. Bước 1 cho thấy p2/offset 2 bị xử lý hai lần."},
+ {"q":"Trường hợp nào là <strong>at-most-once</strong>?",
+  "options":["Xử lý xong rồi mới commit offset","Commit offset rồi mới xử lý event","Không commit gì, chỉ đọc lại mãi","Commit hai lần cho chắc chắn hơn"],
+  "answer":1,"why":"Commit trước thì crash ở khe giữa làm event bị bỏ qua: có thể mất, nhưng không bao giờ bị giao lại."},
+ {"q":"Vì sao lab dùng <code>Runtime.getRuntime().halt(1)</code> để giả lập crash, chứ không dùng Ctrl+C?",
+  "options":["Vì halt chạy nhanh hơn Ctrl+C nhiều","Vì Ctrl+C không dừng được chương trình","Vì halt không chạy shutdown hook nào","Vì halt tự commit offset rồi tắt"],
+  "answer":2,"why":"Ctrl+C sẽ chạy shutdown hook và tắt êm (bài 7). <code>halt</code> tắt JVM ngay, giống mất điện hay <code>kill -9</code>, đúng loại crash ta muốn thử."},
+ {"q":"(Ôn bài 7) Vì sao lần bật lại sau crash có thể phải đứng chờ khoảng 45 giây?",
+  "options":["Vì consumer cũ vẫn chưa rời group","Vì Kafka phải tạo lại topic mới","Vì Maven tải lại các thư viện","Vì auto commit chạy năm giây một"],
+  "answer":0,"why":"Consumer crash không kịp báo rời group. Kafka chờ <code>session.timeout.ms</code> (45s) mới coi nó đã chết và chia lại partition."}
+]</script>
+
+<h2>10 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Chế độ <code>sau</code> còn một chỗ dễ sai: commit <strong>thiếu +1</strong>. Sửa <code>XuLyDon.java</code>, đổi <code>new OffsetAndMetadata(r.offset() + 1)</code> thành <code>new OffsetAndMetadata(r.offset())</code>. Reset group cho sạch rồi chạy hai lần liên tiếp (không crash), mỗi lần chờ đọc xong rồi Ctrl+C:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+  --group kho-sau --topic don-hang --reset-offsets --to-earliest --execute
+./chay.sh dev.lab.l08.XuLyDon sau
+./chay.sh dev.lab.l08.XuLyDon sau</code></pre>
+<p><strong>Trước khi chạy, hãy đoán:</strong> lần chạy thứ hai in ra những event nào?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật: lần thứ hai in lại <strong>event cuối của mỗi partition</strong>:</p>
+<div class="expect"><pre><code>  xử lý p2/offset 2: don #1 da giao
+  xử lý p1/offset 2: don #2 da thanh toan</code></pre></div>
+<p>Committed offset đang chỉ <em>vào</em> event cuối (2) thay vì <em>sau</em> nó (3), nên group đọc lại từ đó, chạy bao nhiêu lần cũng thấy lại hai event này. <code>--describe --group kho-sau</code> cho thấy <code>CURRENT-OFFSET 2</code>, <code>LOG-END-OFFSET 3</code>, <code>LAG 1</code> ở cả partition 1 và 2: lag không bao giờ về 0.</p>
+<p>Nhớ sửa lại <code>+ 1</code> sau khi thử xong.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Service gửi email xác nhận đơn hàng nên chọn at-least-once hay at-most-once? Còn service đếm lượt xem sản phẩm thì sao? Giải thích."</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: còn "exactly-once" thì sao?</summary>
+<p>Tài liệu Kafka nói Kafka mặc định đảm bảo at-least-once.<a class="cite" href="https://kafka.apache.org/44/design/design/#message-delivery-semantics">[Message Delivery Semantics]</a> "Exactly-once" (đúng một lần) có được, nhưng chỉ trong phạm vi hẹp: khi kết quả xử lý cũng được ghi <em>vào Kafka</em> (dùng transaction), hoặc khi bạn lưu offset <em>cùng chỗ</em> với kết quả xử lý, trong cùng một giao dịch database. Với các hiệu ứng bên ngoài như gửi email hay gọi API thanh toán, cách thực tế là at-least-once cộng xử lý idempotent. Đó là bài 9.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/design/design/#message-delivery-semantics">Apache Kafka Design — Message Delivery Semantics</a>. Đọc đoạn mô tả consumer có thể "đọc, lưu vị trí, rồi xử lý" hoặc "đọc, xử lý, rồi lưu vị trí". Giờ bạn đã tự tay thấy cả hai.</p>
+<p>Tra nhanh: <a href="../reference/java-client.html">Cheat sheet Java client</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "<code>commitSync</code> khác <code>commitAsync</code> thế nào?", "commit theo lô thì crash sẽ trùng bao nhiêu event?", hay "với commit tay, <code>close()</code> có commit gì không?"</p>
+
+<div class="footer-nav"><a href="0007-tat-consumer-em.html">← Bài 7: Tắt consumer êm</a><a href="0009-xu-ly-idempotent.html">Bài 9: Xử lý idempotent →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

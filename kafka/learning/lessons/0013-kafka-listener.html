@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 13 · @KafkaListener</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>@KafkaListener: vòng poll Spring viết hộ bạn</h1>
+<p class="subtitle">Bài 13 · Phần 3 — Spring Kafka. Một hàm có annotation thay cho vòng poll, wakeup, close và commit tay</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0006-consumer-java-vong-poll.html">bài 6</a>–<a href="0008-commit-bang-tay.html">8</a> (vòng poll, tắt êm, commit tay), <a href="0012-kafka-template.html">bài 12</a></span><span>Thư mục thực hành: <code>lab/spring</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Ở bài 6–8, một consumer Java "đàng hoàng" cần những mảnh code nào?</p>
+<details><summary>Xem lại</summary><p><code>Properties</code> (bootstrap, group, deserializer, <code>auto.offset.reset</code>), <code>subscribe</code>, vòng <code>while</code> gọi <code>poll</code> (<a href="0006-consumer-java-vong-poll.html">bài 6</a>). Shutdown hook gọi <code>wakeup()</code>, bắt <code>WakeupException</code> rồi <code>close()</code> (<a href="0007-tat-consumer-em.html">bài 7</a>). Tắt auto commit, xử lý xong mới <code>commitSync</code> (<a href="0008-commit-bang-tay.html">bài 8</a>).</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết được service kho bằng một hàm <code>@KafkaListener</code>.</li>
+  <li>Chỉ ra được Spring đang làm hộ phần nào của bài 6–8.</li>
+  <li>Biết Spring commit offset <em>lúc nào</em>, và vì sao mặc định đó là at-least-once.</li>
+</ul>
+
+<h2>1 · Câu chuyện: tổng đài điện thoại</h2>
+<div class="analogy">
+<p>Bài 6–8 giống tự ngồi trực điện thoại: cứ vài giây nhấc máy xem có ai gọi không (<code>poll</code>), ghi sổ đã xử lý tới đâu (commit), hết ca nhớ báo tổng đài là mình nghỉ (<code>close</code>).</p>
+<p><code>@KafkaListener</code> giống thuê tổng đài: tổng đài tự trực máy, tự ghi sổ, tự báo nghỉ. Bạn chỉ để lại một số máy lẻ, kèm dặn "có cuộc gọi về đơn hàng thì chuyển cho tôi". Mỗi cuộc gọi tới, máy lẻ của bạn reo một lần.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Spring Kafka</th></tr>
+  <tr><td>Tổng đài</td><td><span class="term">listener container</span>: thread riêng chạy vòng poll</td></tr>
+  <tr><td>Số máy lẻ của bạn</td><td>hàm có <code>@KafkaListener</code></td></tr>
+  <tr><td>Mỗi cuộc gọi</td><td>mỗi <code>ConsumerRecord</code></td></tr>
+  <tr><td>Tổng đài ghi sổ</td><td>container commit offset hộ bạn</td></tr>
+</table>
+
+<h2>2 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>@KafkaListener</code></strong>: annotation đặt trên hàm của một bean để tạo một listener endpoint. Nếu bạn không tự khai báo <code>KafkaListenerContainerFactory</code>, Spring Boot tự cấu hình một factory mặc định từ các thuộc tính <code>spring.kafka.listener.*</code>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/messaging/kafka.html#messaging.kafka.receiving">[Boot: Receiving a Message]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Vòng poll, tắt êm và commit là đoạn code giống nhau ở mọi consumer, lại dễ viết sai (bài 7: quên <code>close</code> thì chờ 45 giây; bài 8: thiếu <code>+1</code>). Spring viết đúng một lần cho tất cả.</dd>
+  <dt>Dùng khi</dt><dd>Mọi consumer trong ứng dụng Spring Boot.</dd>
+  <dt>Không dùng khi</dt><dd>Chương trình Java thuần không có Spring: dùng <code>KafkaConsumer</code> như bài 6.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>AckMode</code></strong>: thời điểm container commit offset. Mặc định là <code>BATCH</code>: commit khi <em>mọi</em> record mà <code>poll()</code> trả về đã được xử lý xong. Từ phiên bản 2.3, Spring đặt <code>enable.auto.commit=false</code>, trừ khi bạn tự đặt khác.<a class="cite" href="https://docs.spring.io/spring-kafka/reference/3.3/kafka/receiving-messages/message-listener-container.html#committing-offsets">[Spring Kafka: Committing Offsets]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Auto commit của Kafka chạy theo đồng hồ (5 giây), không theo việc xử lý (bài 7). Spring commit <em>sau</em> khi hàm của bạn chạy xong, chính là thứ tự "xử lý rồi mới commit" ở bài 8.</dd>
+  <dt>Dùng khi</dt><dd>Giữ mặc định <code>BATCH</code>. Có <code>RECORD</code> (commit sau từng record) nếu muốn commit dày hơn, đổi lại tốn thêm một lần gọi broker cho mỗi record.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng bật lại <code>enable.auto.commit=true</code> trong ứng dụng Spring: bạn sẽ mất đúng cái thứ tự an toàn này.</dd>
+</dl>
+
+<h2>3 · Đọc code</h2>
+<p>Service kho nằm trong package riêng <code>dev.lab.kho</code>, là một ứng dụng thứ hai cạnh <code>DatHangApp</code>, giống hai service thật. <code>KhoApp</code> tắt phần web (<code>WebApplicationType.NONE</code>), vì kho chỉ đọc event. Toàn bộ phần Kafka nằm ở <code>KhoListener.java</code>:</p>
+<pre><code>@Component
+public class KhoListener {
+
+    @KafkaListener(topics = "don-hang")                              <span class="hl">// ① subscribe</span>
+    public void nhan(ConsumerRecord&lt;String, String&gt; r) {            <span class="hl">// ② gọi cho TỪNG event</span>
+        System.out.printf("  kho nhận p%d/offset %d: %s%n", r.partition(), r.offset(), r.value());
+    }
+}</code></pre>
+<p>Cùng với ba dòng trong <code>application.properties</code>:</p>
+<pre><code>spring.kafka.bootstrap-servers=localhost:9092
+spring.kafka.consumer.group-id=kho                    <span class="hl">// = group.id</span>
+spring.kafka.consumer.auto-offset-reset=earliest      <span class="hl">// = auto.offset.reset (bài 4)</span></code></pre>
+<table>
+  <tr><th>Bài 6–8 (Java thuần)</th><th>Ai làm trong Spring</th></tr>
+  <tr><td><code>Properties</code> + <code>new KafkaConsumer</code></td><td><code>spring.kafka.consumer.*</code> + factory của Boot</td></tr>
+  <tr><td><code>subscribe(List.of("don-hang"))</code></td><td><code>@KafkaListener(topics = "don-hang")</code> ①</td></tr>
+  <tr><td><code>while (true) { poll(); for (r : records) ... }</code></td><td>container, trên thread riêng; gọi hàm ② cho từng record</td></tr>
+  <tr><td>shutdown hook + <code>wakeup()</code> + <code>close()</code></td><td>container dừng khi Spring tắt ứng dụng</td></tr>
+  <tr><td><code>enable.auto.commit=false</code> + <code>commitSync(offset + 1)</code></td><td>container, theo <code>AckMode.BATCH</code></td></tr>
+</table>
+
+<h2>4 · Chuẩn bị</h2>
+<p>Tiếp tục từ bài 12: Kafka đang chạy, topic <code>don-hang</code> có 6 event, <code>DatHangApp</code> đang chạy ở terminal 1. (Nếu bạn làm thử thách bài 12 thì có thêm <code>don #4</code>, là event thứ 7.) Nếu đã tắt hết, làm lại phần "Chuẩn bị" và "Bước 1" của <a href="0012-kafka-template.html">bài 12</a>.</p>
+
+<h2>5 · Bước 1: bật service kho</h2>
+<p><strong>Đoán trước:</strong> group <code>kho</code> chưa từng đọc, và <code>auto-offset-reset=earliest</code>. Kho sẽ in gì?</p>
+<p>Terminal thứ hai, trong <code>lab/spring</code>:</p>
+<pre><code>./chay.sh kho.KhoApp</code></pre>
+<div class="expect"><pre><code>... dev.lab.kho.KhoApp : Started KhoApp in 1.038 seconds (process running for 1.2)
+... [ntainer#0-0-C-1] o.s.k.l.KafkaMessageListenerContainer : kho: partitions assigned: [don-hang-0, don-hang-1, don-hang-2]
+  kho nhận p2/offset 0: don #1 da dat
+  kho nhận p2/offset 1: don #1 da thanh toan
+  kho nhận p2/offset 2: don #1 da giao
+  kho nhận p1/offset 0: don #2 da dat
+  kho nhận p1/offset 1: don #3 da dat
+  kho nhận p1/offset 2: don #2 da thanh toan</code></pre></div>
+<ul>
+  <li><code>partitions assigned</code>: container đã vào group <code>kho</code> và nhận cả 3 partition. Đây là rebalance ở <a href="0003-consumer-group.html">bài 3</a>.</li>
+  <li>Tên thread <code>ntainer#0-0-C-1</code> (rút gọn của <code>KafkaListenerEndpointContainer#0-0-C-1</code>) cho thấy vòng poll chạy trên một thread riêng của container, không phải <code>main</code>.</li>
+  <li>Thứ tự được giữ <em>trong</em> từng partition, giống bài 6.</li>
+</ul>
+
+<h2>6 · Bước 2: event mới đến khi kho đang chạy</h2>
+<p>Terminal thứ ba:</p>
+<pre><code>curl -X POST localhost:8080/don-hang/don-3 -H 'Content-Type: text/plain' -d 'don #3 da thanh toan'</code></pre>
+<div class="expect"><pre><code>Đã ghi don-3 → partition 1, offset 3</code></pre></div>
+<p>Gần như cùng lúc, ở terminal của kho:</p>
+<div class="expect"><pre><code>  kho nhận p1/offset 3: don #3 da thanh toan</code></pre></div>
+<p>Đây là hệ thống event-driven đầu tiên của bạn: service đặt hàng và service kho không gọi nhau, không biết địa chỉ của nhau. Chúng chỉ cùng biết topic <code>don-hang</code>.</p>
+<p>(Số offset có thể lệch 1 nếu bạn đã làm thử thách bài 12.)</p>
+
+<h2>7 · Bước 3: Ctrl+C, rồi bật lại</h2>
+<p><strong>Đoán trước:</strong> nhớ lại bài 7, Ctrl+C trên consumer Java "trần" làm lần sau phải chờ 45 giây và đọc lại. Lần này thì sao? Bật lại thì kho có in lại event cũ không?</p>
+<p>Ctrl+C ở terminal của kho:</p>
+<div class="expect"><pre><code>... kho: partitions revoked: [don-hang-0, don-hang-1, don-hang-2]
+... kho: Consumer stopped</code></pre></div>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho</code></pre>
+<div class="expect"><pre><code>Consumer group 'kho' has no active members.
+
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID     HOST            CLIENT-ID
+kho             don-hang        1          4               4               0               -               -               -
+kho             don-hang        2          3               3               0               -               -               -</code></pre></div>
+<p>Bật lại <code>./chay.sh kho.KhoApp</code>:</p>
+<div class="expect"><pre><code>... Started KhoApp in 1.035 seconds (process running for 1.196)
+... kho: partitions assigned: [don-hang-0, don-hang-1, don-hang-2]</code></pre></div>
+<ul>
+  <li>Ctrl+C khiến Spring tắt ứng dụng, và container dừng êm: trả partition (<code>revoked</code>), rời group <strong>ngay</strong> (<code>no active members</code>). Đây chính là kết quả của <code>wakeup()</code> + <code>close()</code> ở bài 7, nhưng bạn không viết dòng nào.</li>
+  <li>LAG = 0 và lần bật lại <strong>không in lại</strong> event nào: offset đã được commit sau khi xử lý.</li>
+</ul>
+<div class="remember">Mặc định của Spring Kafka đúng với những gì bạn tự làm ở bài 7–8: tắt auto commit, commit <strong>sau</strong> khi hàm listener chạy xong (at-least-once), và tắt êm khi ứng dụng dừng.</div>
+
+<h2>8 · Bước 4: tự kiểm tra cấu hình Spring đã đặt</h2>
+<p>Đừng tin lời bài học, hãy xem consumer thật được tạo với cấu hình gì. Tắt kho, rồi chạy lại với log cấu hình được bật:</p>
+<pre><code>./chay.sh kho.KhoApp --logging.level.org.apache.kafka.clients.consumer.ConsumerConfig=info | grep -E "enable.auto.commit|auto.offset.reset|group.id|max.poll.records|session.timeout"</code></pre>
+<div class="expect"><pre><code>	auto.offset.reset = earliest
+	<span class="hl">enable.auto.commit = false</span>
+	group.id = kho
+	max.poll.records = 500
+	session.timeout.ms = 45000</code></pre></div>
+<p><code>enable.auto.commit = false</code> dù bạn không hề đặt. <code>max.poll.records</code> và <code>session.timeout.ms</code> vẫn là mặc định của Kafka mà bạn gặp ở bài 6–7. Ctrl+C để thoát.</p>
+
+<h2>9 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@KafkaListener(topics = ...)</code> trên hàm của một bean = subscribe + vòng poll + gọi hàm cho từng record.</li>
+  <li>Cấu hình consumer đặt qua <code>spring.kafka.consumer.*</code> (<code>group-id</code>, <code>auto-offset-reset</code>...).</li>
+  <li>Container chạy vòng poll trên thread riêng, tự dừng êm khi ứng dụng tắt.</li>
+  <li>Spring đặt <code>enable.auto.commit=false</code> và commit theo <code>AckMode.BATCH</code>: sau khi mọi record của một lần <code>poll()</code> đã được xử lý. Kết quả là at-least-once, nên vẫn cần xử lý idempotent (<a href="0009-xu-ly-idempotent.html">bài 9</a>).</li>
+  <li>Hai service chỉ chia sẻ tên topic: đó là "event-driven".</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "@KafkaListener commit offset khi nào?"</strong>
+<p><em>"Từ Spring Kafka 2.3, framework đặt <code>enable.auto.commit=false</code>, và listener container tự commit. <code>AckMode</code> mặc định là <code>BATCH</code>: commit sau khi mọi record của một lần <code>poll()</code> đã được listener xử lý xong. Vậy là at-least-once: nếu ứng dụng chết giữa batch, các record chưa commit sẽ được giao lại, nên listener cần idempotent. Muốn commit sau từng record thì dùng <code>AckMode.RECORD</code>; muốn tự quyết thì dùng <code>MANUAL</code> với <code>Acknowledgment</code>."</em></p></div>
+
+<h2>10 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q13"></div>
+<script type="application/json" id="q13">[
+ {"q": "Trong ứng dụng Spring, ai gọi <code>poll()</code>?", "options": ["Hàm nhan() của KhoListener tự gọi nó", "Thread main của KhoApp sau khởi động", "Listener container, chạy trên một thread riêng", "Broker Kafka chủ động đẩy event sang"], "answer": 2, "why": "Container chạy vòng poll trên thread riêng (<code>KafkaListenerEndpointContainer#0-0-C-1</code>), rồi gọi hàm của bạn cho từng record. Kafka không đẩy: consumer luôn kéo."},
+ {"q": "Với <code>AckMode.BATCH</code> mặc định, offset được commit khi nào?", "options": ["Khi xử lý xong mọi record của poll", "Mỗi năm giây theo đồng hồ hệ thống", "Ngay khi poll() vừa trả về dữ liệu", "Chỉ khi ứng dụng được tắt hẳn đi"], "answer": 0, "why": "BATCH: commit khi mọi record mà <code>poll()</code> trả về đã được xử lý. Mỗi 5 giây là auto commit của Kafka, thứ Spring đã tắt."},
+ {"q": "Ứng dụng kho chết giữa một batch, sau khi xử lý xong 2 trong 5 record. Bật lại thì sao?", "options": ["Ba record còn lại bị mất hẳn", "Cả năm record đều được giao lại", "Chỉ ba record còn lại được giao", "Spring tự hoàn tác hai record đó"], "answer": 1, "why": "Batch chưa xong thì chưa commit, nên cả batch được giao lại, kể cả 2 record đã xử lý. At-least-once: vì vậy vẫn cần idempotent."},
+ {"q": "Vì sao Ctrl+C ở bước 3 không bắt lần sau chờ 45 giây như bài 7?", "options": ["Spring đã giảm session.timeout xuống bằng không", "Spring dừng container êm khi app tắt", "Spring lưu offset vào một file riêng", "Spring không dùng consumer group nào cả"], "answer": 1, "why": "Khi tắt, Spring dừng container: consumer trả partition và rời group ngay (<code>no active members</code>). Bước 4 cho thấy <code>session.timeout.ms</code> vẫn là 45000."},
+ {"q": "(Ôn bài 9) Vì sao listener của Spring vẫn nên xử lý idempotent?", "options": ["Vì Spring tự bật lại auto commit", "Vì Spring commit trước khi xử lý", "Vì BATCH là at-least-once, có thể trùng", "Vì KafkaTemplate luôn gửi trùng mọi event"], "answer": 2, "why": "Commit sau khi xử lý nghĩa là crash ở giữa sẽ gây giao lại. Không mất, nhưng có thể trùng; idempotent biến trùng thành vô hại."}
+]</script>
+
+<h2>11 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Kho đang chạy ở terminal 2. Mở thêm terminal 4 và bật <strong>instance thứ hai</strong> của kho:</p>
+<pre><code>./chay.sh kho.KhoApp</code></pre>
+<p>Đợi chừng 10 giây rồi đặt ba đơn:</p>
+<pre><code>curl -X POST localhost:8080/don-hang/don-1 -H 'Content-Type: text/plain' -d 'don #1 da danh gia'
+curl -X POST localhost:8080/don-hang/don-2 -H 'Content-Type: text/plain' -d 'don #2 da giao'
+curl -X POST localhost:8080/don-hang/don-3 -H 'Content-Type: text/plain' -d 'don #3 da giao'</code></pre>
+<p><strong>Trước khi chạy, hãy đoán:</strong> mỗi instance in gì? Instance cũ có thấy gì đặc biệt khi instance mới vào?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật (event khác bài một chút, nhưng cùng key):</p>
+<div class="expect"><pre><code>== instance cũ (terminal 2)
+kho: partitions revoked: [don-hang-0, don-hang-1, don-hang-2]
+kho: partitions assigned: [don-hang-2]
+  kho nhận p2/offset ...: don #1 ...
+== instance mới (terminal 4)
+kho: partitions assigned: [don-hang-0, don-hang-1]
+  kho nhận p1/offset ...: don #2 ...
+  kho nhận p1/offset ...: don #3 ...</code></pre></div>
+<p>Instance mới vào làm group rebalance: instance cũ trả cả 3 partition rồi nhận lại một phần. Mỗi partition chỉ thuộc một instance, nên đơn #1 chỉ do một instance xử lý, còn đơn #2 và #3 (cùng partition 1) do instance kia. Ai giữ partition nào có thể khác trên máy bạn. Đây chính là <a href="0003-consumer-group.html">bài 3</a>, nhưng là hai bản của một service Spring Boot thật. Đó là cách bạn scale service kho.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Hàm <code>nhan()</code> ném exception (ví dụ database của kho đang sập). Bạn đoán Spring sẽ làm gì với event đó: bỏ qua, thử lại, hay dừng hẳn? Vì sao mỗi lựa chọn đều có cái giá?"</em> (Đây là đề tài bài sau.)</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: listener ném exception thì sao?</summary>
+<p>Container giao exception cho một <em>error handler</em>. Mặc định là <code>DefaultErrorHandler</code>, cấu hình <code>FixedBackOff(0L, 9)</code>: thử lại ngay, không chờ, 9 lần. Sau mười lần thất bại, record bị ghi log ở mức <code>ERROR</code> rồi bị bỏ qua để đi tiếp.<a class="cite" href="https://docs.spring.io/spring-kafka/reference/3.3/kafka/annotation-error-handling.html#default-eh">[Spring Kafka: DefaultErrorHandler]</a> Nghĩa là mặc định, một đơn hàng lỗi có thể chỉ để lại một dòng log rồi biến mất khỏi luồng xử lý. Bài sau sẽ đổi điều đó bằng retry có khoảng nghỉ và <em>dead letter topic</em> (DLT).</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-kafka/reference/3.3/kafka/receiving-messages/message-listener-container.html#committing-offsets">Spring for Apache Kafka — Committing Offsets</a>. Đọc bảng các <code>AckMode</code>, rồi đối chiếu với bài 8.</p>
+<p>Tra nhanh: <a href="../reference/spring-kafka.html">Cheat sheet Spring Kafka</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "nhận thẳng String thay vì ConsumerRecord được không?", "<code>concurrency</code> là gì?", hay "làm sao test listener này?"</p>
+
+<div class="footer-nav"><a href="0012-kafka-template.html">← Bài 12: KafkaTemplate</a><a href="../reference/lo-trinh.html">Lộ trình →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

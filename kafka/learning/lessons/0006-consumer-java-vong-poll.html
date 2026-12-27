@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 6 · Consumer bằng Java: vòng poll</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Consumer bằng Java: vòng <code>poll</code></h1>
+<p class="subtitle">Bài 6 · Phần 2 — Java client thuần. Viết service kho đọc event, rồi chạy hai bản để chia việc</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0005-producer-java.html">bài 5</a> (producer Java), <a href="0003-consumer-group.html">bài 3</a> (consumer group)</span><span>Thư mục thực hành: <code>lab/java</code> · cần <strong>3 cửa sổ terminal</strong></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p><code>send()</code> trả về rồi thì event đã chắc chắn tới Kafka chưa? Quên <code>close()</code> producer thì chuyện gì xảy ra?</p>
+<details><summary>Xem lại</summary><p>Chưa chắc: <code>send()</code> bất đồng bộ, chỉ đưa event vào bộ đệm. Quên <code>close()</code> thì event còn trong bộ đệm mất trong im lặng khi JVM tắt. Xem <a href="0005-producer-java.html">bài 5</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết được consumer Java: <code>subscribe</code> rồi lặp <code>poll</code>.</li>
+  <li>Ghép được từng dòng cấu hình Java với các tuỳ chọn CLI đã học ở Phần 1.</li>
+  <li>Chạy hai bản service kho và thấy chúng tự chia partition, đúng như bài 3.</li>
+</ul>
+
+<h2>1 · Câu chuyện: người đi lấy thư</h2>
+<div class="analogy">
+<p>Ở bài 5, ta là người <em>gửi</em> thư. Giờ ta là nhân viên kho đi <em>lấy</em> thư. Kafka không tự mang thư tới tận bàn. Nhân viên phải tự ra hộp thư, mỗi lần <strong>lấy một xấp</strong>. Nếu hộp trống thì đứng chờ một lúc, quá lâu không có gì thì quay vào. Xử lý xong xấp này thì lại ra lấy xấp tiếp. Cứ thế suốt ca làm việc.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong <code>kafka-clients</code></th></tr>
+  <tr><td>Nhân viên kho</td><td><code>KafkaConsumer</code> trong group <code>kho</code></td></tr>
+  <tr><td>Đăng ký nhận thư của sổ "đơn hàng"</td><td><code>consumer.subscribe(List.of("don-hang"))</code></td></tr>
+  <tr><td>Ra hộp lấy một xấp, chờ tối đa 1 giây</td><td><code>consumer.poll(Duration.ofSeconds(1))</code></td></tr>
+  <tr><td>Một xấp thư</td><td><code>ConsumerRecords</code> (có thể rỗng)</td></tr>
+  <tr><td>Cứ thế suốt ca</td><td>vòng <code>while (true)</code></td></tr>
+</table>
+
+<h2>2 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Vòng poll</strong>: consumer gọi <code>poll(timeout)</code> lặp đi lặp lại. Mỗi lần gọi trả về một <em>lô</em> event (có thể rỗng nếu hết <code>timeout</code> mà chưa có gì). Một lô có tối đa <code>max.poll.records</code> event, mặc định 500.<a class="cite" href="https://kafka.apache.org/44/configuration/consumer-configs/#consumerconfigs_max.poll.records">[max.poll.records]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Consumer tự kéo (pull) event theo tốc độ của mình, không bị đẩy ngập. Chính các lần gọi <code>poll</code> còn báo cho Kafka biết consumer còn sống: <em>"chừng nào bạn còn gọi poll, consumer còn ở trong group"</em>.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html#poll(java.time.Duration)">[poll()]</a></dd>
+  <dt>Dùng khi</dt><dd>Mọi consumer viết bằng <code>kafka-clients</code>. (Spring Kafka ở Phần 3 viết vòng này hộ bạn.)</dd>
+  <dt>Không dùng khi</dt><dd>Đừng gọi một <code>KafkaConsumer</code> từ nhiều thread: nó <strong>không</strong> an toàn khi dùng từ nhiều thread, khác với producer.<a class="cite" href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html#multithreaded">[Multi-threaded processing]</a> Muốn song song thì chạy nhiều consumer (nhiều bản), mỗi cái một thread.</dd>
+</dl>
+
+<h2>3 · Đọc code <code>DocDon.java</code></h2>
+<p>Mở <code>lab/java/src/main/java/dev/lab/l06/DocDon.java</code>. Phần chính:</p>
+<pre><code>props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+props.put(ConsumerConfig.GROUP_ID_CONFIG, "kho");                                         <span class="hl">// ①</span>
+props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");                           <span class="hl">// ②</span>
+props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());   <span class="hl">// ③</span>
+props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+
+try (KafkaConsumer&lt;String, String&gt; consumer = new KafkaConsumer&lt;&gt;(props)) {
+    consumer.subscribe(List.of("don-hang"));                                              <span class="hl">// ④</span>
+    while (true) {
+        ConsumerRecords&lt;String, String&gt; records = consumer.poll(Duration.ofSeconds(1));   <span class="hl">// ⑤</span>
+        // ... in "-- [thời gian] poll trả về N event" nếu lô không rỗng
+        for (ConsumerRecord&lt;String, String&gt; r : records) {
+            System.out.printf("partition %d, offset %d: %s = %s%n", r.partition(), r.offset(), r.key(), r.value());
+        }
+    }
+}</code></pre>
+<p>Mọi dòng cấu hình đều là thứ bạn đã dùng ở Phần 1, chỉ là viết bằng Java:</p>
+<table>
+  <tr><th>Java</th><th>CLI ở Phần 1</th><th>Bài</th></tr>
+  <tr><td>① <code>group.id = "kho"</code></td><td><code>--group kho</code></td><td>3</td></tr>
+  <tr><td>② <code>auto.offset.reset = "earliest"</code></td><td><code>--from-beginning</code> (chỉ có tác dụng khi group chưa có offset)</td><td>4</td></tr>
+  <tr><td>③ <code>StringDeserializer</code></td><td>console consumer mặc định in chuỗi</td><td>5 (chiều ngược của serializer)</td></tr>
+  <tr><td>④ <code>subscribe("don-hang")</code></td><td><code>--topic don-hang</code></td><td>1</td></tr>
+  <tr><td>⑤ <code>poll</code> trong <code>while (true)</code></td><td>console consumer "ngồi chờ" tới khi Ctrl+C</td><td>1</td></tr>
+</table>
+
+<h2>4 · Chuẩn bị</h2>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3
+cd java
+./chay.sh dev.lab.l05.GuiDon        # 6 event như bài 5</code></pre>
+
+<h2>5 · Bước 1: bật service kho</h2>
+<p><strong>Đoán trước:</strong> group <code>kho</code> mới tinh, cấu hình <code>earliest</code>. Service in ra mấy event? Chúng về trong một lần <code>poll</code> hay sáu lần?</p>
+<pre><code>./chay.sh dev.lab.l06.DocDon</code></pre>
+<div class="expect"><pre><code>Service kho đã bật, đang chờ event... (Ctrl+C để tắt)
+-- [4.9s] poll trả về 6 event
+partition 2, offset 0: don-1 = don #1 da dat
+partition 2, offset 1: don-1 = don #1 da thanh toan
+partition 2, offset 2: don-1 = don #1 da giao
+partition 1, offset 0: don-2 = don #2 da dat
+partition 1, offset 1: don-3 = don #3 da dat
+partition 1, offset 2: don-2 = don #2 da thanh toan</code></pre></div>
+<ul>
+  <li><strong>Cả 6 event về trong một lần poll.</strong> Event đã nằm sẵn trong topic, nên <code>poll</code> lấy luôn cả xấp.</li>
+  <li><strong>Mất khoảng 4–5 giây mới có event.</strong> Thời gian này dành cho việc vào group và được giao partition. Các lần <code>poll</code> trước đó trả về lô rỗng.</li>
+  <li>Thứ tự in: hết partition 2 rồi mới tới partition 1. Đúng như bài 2: không có thứ tự chung giữa các partition.</li>
+</ul>
+<p>Để nó chạy tiếp, chờ khoảng <strong>10 giây</strong> rồi mới bấm <kbd>Ctrl+C</kbd>. (Vì sao phải chờ: bài 7.)</p>
+
+<div class="callout"><strong>Chuẩn bị tinh thần:</strong> sau khi Ctrl+C, lần bật lại kế tiếp có thể <em>đứng im tới ~45 giây</em> trước khi đọc được gì. Đây không phải lỗi của bạn mà là hậu quả của cách tắt "bấm Ctrl+C trần", chủ đề của <a href="0007-tat-consumer-em.html">bài 7</a>. Trong bài này, cứ đợi <strong>1 phút</strong> sau mỗi lần Ctrl+C rồi mới làm bước tiếp.</div>
+
+<h2>6 · Bước 2: hai bản service kho</h2>
+<p>Đợi 1 phút. Mở <strong>cửa sổ A</strong> và <strong>cửa sổ B</strong> (đều ở <code>lab/java</code>), chạy cùng một lệnh ở cả hai, cách nhau vài giây:</p>
+<pre><code>./chay.sh dev.lab.l06.DocDon</code></pre>
+<p>Cả hai đều chưa in event nào, vì group <code>kho</code> đã đọc hết 6 event ở bước 1 (committed offset, bài 4). Ở <strong>cửa sổ thứ ba</strong>, xem group:</p>
+<pre><code>docker exec -it kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kho --members</code></pre>
+<div class="expect"><pre><code>GROUP  CONSUMER-ID                         HOST         CLIENT-ID       #PARTITIONS
+kho    consumer-kho-1-3110666d-...         /172.28.0.1  consumer-kho-1  1
+kho    consumer-kho-1-2a2dd5b1-...         /172.28.0.1  consumer-kho-1  2</code></pre></div>
+<p>Hai thành viên: một giữ 1 partition, một giữ 2. <code>HOST</code> giờ là IP của máy bạn nhìn từ trong Docker (chứ không phải <code>127.0.0.1</code> như console consumer chạy trong container).</p>
+<p><strong>Đoán trước:</strong> ở cửa sổ thứ ba, chạy <code>./chay.sh dev.lab.l05.GuiDon</code> để ghi thêm 6 event. Cửa sổ A và B mỗi cửa sổ in gì?</p>
+<table>
+  <tr><th>Cửa sổ A</th><th>Cửa sổ B</th></tr>
+  <tr>
+    <td><pre style="margin:0"><code>-- [27.2s] poll trả về 1 event
+partition 2, offset 3: don-1 = don #1 da dat
+-- [27.2s] poll trả về 1 event
+partition 2, offset 4: don-1 = don #1 da thanh toan
+-- [27.3s] poll trả về 1 event
+partition 2, offset 5: don-1 = don #1 da giao</code></pre></td>
+    <td><pre style="margin:0"><code>-- [19.2s] poll trả về 1 event
+partition 1, offset 3: don-2 = don #2 da dat
+-- [19.2s] poll trả về 1 event
+partition 1, offset 4: don-3 = don #3 da dat
+-- [19.2s] poll trả về 1 event
+partition 1, offset 5: don-2 = don #2 da thanh toan</code></pre></td>
+  </tr>
+</table>
+<p>(Ai giữ partition nào trên máy bạn có thể ngược lại.)</p>
+<ul>
+  <li><strong>A chỉ thấy partition 2, B chỉ thấy partition 1.</strong> Không event nào bị xử lý hai lần. Đây đúng là bài 3, nhưng giờ là code của bạn.</li>
+  <li><strong>Lần này mỗi poll chỉ có 1 event.</strong> <code>GuiDon</code> gửi từng event rồi chờ xác nhận, nên event tới lần lượt, và consumer đang chờ sẵn sẽ nhận ngay từng cái. Ở bước 1 event đã nằm sẵn nên về cả xấp. Kích thước lô phụ thuộc vào lượng event <em>đang chờ</em>.</li>
+  <li>Hai mốc thời gian lệch nhau (27s và 19s) vì A bật trước B khoảng 8 giây.</li>
+</ul>
+<div class="remember">Muốn service kho chạy nhanh gấp đôi? Bật thêm một bản với <strong>cùng <code>group.id</code></strong>. Kafka tự chia partition, code không đổi dòng nào. Giới hạn vẫn như bài 3: số bản làm việc được không quá số partition.</div>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Consumer Java = <code>Properties</code> (bootstrap.servers, <code>group.id</code>, <code>auto.offset.reset</code>, deserializer) → <code>subscribe</code> → lặp <code>poll</code>.</li>
+  <li><code>poll(timeout)</code> trả về một lô (0 tới <code>max.poll.records</code> event). Lô lớn khi có nhiều event đang chờ.</li>
+  <li>Gọi <code>poll</code> đều đặn = báo cho Kafka "tôi còn sống, còn trong group".</li>
+  <li>Consumer <strong>không</strong> an toàn khi dùng từ nhiều thread. Muốn song song: chạy nhiều consumer cùng group.</li>
+  <li>Mọi điều về group và offset ở Phần 1 vẫn y nguyên khi viết bằng Java.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Mô tả một consumer Kafka cơ bản."</strong>
+<p><em>"Tạo KafkaConsumer với bootstrap.servers, group.id và deserializer, subscribe vào topic, rồi lặp gọi poll để lấy từng lô record và xử lý. Việc gọi poll đều đặn cũng giữ consumer ở trong group. KafkaConsumer không thread-safe, nên muốn xử lý song song thì chạy nhiều consumer cùng group.id; Kafka chia partition cho chúng."</em></p></div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q6"></div>
+<script type="application/json" id="q6">[
+ {"q":"<code>consumer.poll(Duration.ofSeconds(1))</code> trả về một lô rỗng. Điều đó có nghĩa gì?",
+  "options":["Consumer đã bị loại ra khỏi group","Topic đã bị xoá hết mọi event","Trong một giây chưa có event mới","Kafka đang bị lỗi kết nối mạng"],
+  "answer":2,"why":"<code>poll</code> chờ tối đa thời gian truyền vào; hết giờ mà chưa có event thì trả lô rỗng. Vòng lặp cứ thế gọi tiếp."},
+ {"q":"Dòng Java nào tương đương với <code>--group kho</code> ở CLI?",
+  "options":["group.id bằng kho","auto.offset.reset bằng kho","subscribe topic kho","client.id bằng kho"],
+  "answer":0,"why":"<code>ConsumerConfig.GROUP_ID_CONFIG</code> = <code>group.id</code>. Hai bản dùng cùng <code>group.id</code> thì chia nhau partition."},
+ {"q":"Muốn xử lý song song nhanh hơn, cách đúng là gì?",
+  "options":["Gọi một consumer từ nhiều thread","Tăng timeout của mỗi lần poll","Đổi group.id sau mỗi lần chạy","Chạy thêm consumer có cùng group.id"],
+  "answer":3,"why":"KafkaConsumer không an toàn khi dùng từ nhiều thread. Chạy thêm consumer cùng group thì Kafka tự chia partition (bước 2). Đổi group.id thì mỗi bản đọc lại toàn bộ."},
+ {"q":"Ở bước 1, vì sao cả 6 event về trong <em>một</em> lần poll, còn ở bước 2 mỗi poll chỉ có 1?",
+  "options":["Bước 2 ghi vào một topic khác hẳn","Bước 1 event đã chờ sẵn trong topic","Bước 1 đã đặt max.poll.records đúng bằng sáu","Bước 2 có hai consumer chạy song song"],
+  "answer":1,"why":"Lô chứa những event đang chờ. Bước 1: 6 event nằm sẵn. Bước 2: event tới lần lượt, consumer nhận từng cái ngay khi tới."},
+ {"q":"(Ôn bài 5) Vì sao bài 5 chạy code bằng <code>chay.sh</code> thay vì <code>mvn exec:java</code>?",
+  "options":["Vì exec:java che mất lỗi quên close","Vì exec:java không biên dịch được code","Vì exec:java không đọc được file pom","Vì exec:java chạy chậm hơn gấp đôi"],
+  "answer":0,"why":"exec:java chạy trong JVM của Maven, còn sống thêm một lúc sau khi main kết thúc, nên event của producer quên close() vẫn kịp tới. Chạy java thuần mới thấy lỗi thật."}
+]</script>
+
+<h2>9 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Tắt cả A và B (Ctrl+C), đợi 1 phút. Sửa <code>DocDon.java</code>: đổi <code>"kho"</code> thành <code>"thong-bao"</code>. Chạy lại <code>./chay.sh dev.lab.l06.DocDon</code>.</p>
+<p><strong>Trước khi chạy, hãy đoán:</strong> service in ra mấy event? Về trong mấy lần poll? Vì sao?</p>
+<details><summary>Xem đáp án</summary>
+<p><strong>Cả 12 event</strong> (6 của bước chuẩn bị + 6 của bước 2), rất có thể trong <strong>một</strong> lần poll. Group <code>thong-bao</code> mới tinh, chưa có committed offset, nên <code>auto.offset.reset=earliest</code> có tác dụng: đọc từ đầu (bài 4). Các group đọc độc lập nhau (bài 3). Và vì 12 event đã chờ sẵn, poll lấy cả xấp.</p>
+<p>Nhớ đổi lại <code>"kho"</code> sau khi thử xong.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Một đồng nghiệp muốn tăng tốc service kho bằng cách tạo một thread pool 10 thread cùng gọi <code>consumer.poll()</code> trên <strong>một</strong> <code>KafkaConsumer</code>. Bạn góp ý gì?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: consumer chạy trên máy bạn nói chuyện với broker trong Docker thế nào?</summary>
+<p>Image <code>apache/kafka</code> mặc định quảng bá (advertise) địa chỉ <code>localhost:9092</code>. <code>docker-compose.yml</code> mở cổng 9092 ra máy bạn, nên code Java trên máy bạn kết nối tới <code>localhost:9092</code> là gặp đúng broker. Broker thấy kết nối tới từ IP cổng mạng Docker (<code>172.28.0.1</code> trong lab), đó là cột <code>HOST</code> bạn thấy ở bước 2.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html">Javadoc <code>KafkaConsumer</code> (4.4)</a>. Đọc hai mục <em>Offsets and Consumer Position</em> và <em>Consumer Groups and Topic Subscriptions</em>: chúng nói lại bài 3, 4 và bài này bằng lời của chính tác giả thư viện.</p>
+<p>Tra nhanh: <a href="../reference/java-client.html">Cheat sheet Java client</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "timeout của poll nên đặt bao nhiêu?", "xử lý một event mất 10 phút thì sao?", hay "<code>subscribe</code> khác <code>assign</code> thế nào?"</p>
+
+<div class="footer-nav"><a href="0005-producer-java.html">← Bài 5: Producer Java</a><a href="0007-tat-consumer-em.html">Bài 7: Tắt consumer êm →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

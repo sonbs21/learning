@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lộ trình học Kafka</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<h1>Lộ trình học Kafka</h1>
+<p class="subtitle">Mục tiêu: hiểu Kafka tận gốc và tự xây một hệ thống event-driven (xem <code>MISSION.md</code>). Lộ trình sẽ được chỉnh theo tiến độ thật của bạn.</p>
+
+<h2>Phần 1 · Kafka là gì (CLI, chưa code)</h2>
+<ol>
+  <li><a href="../lessons/0001-kafka-la-cuon-so-ghi-chep.html">Kafka là một cuốn sổ ghi chép: đọc không làm mất</a> — event, topic, offset, replay.</li>
+  <li><a href="../lessons/0002-partition-va-key.html">Partition và key: một topic chia thành nhiều ngăn</a> — thứ tự chỉ trong partition, cùng key cùng partition.</li>
+  <li><a href="../lessons/0003-consumer-group.html">Consumer group: chia việc trong nhóm, đọc độc lập giữa các nhóm</a> — rebalance, số partition là trần số consumer.</li>
+  <li><a href="../lessons/0004-committed-offset-va-lag.html">Group nhớ mình đọc tới đâu: committed offset và lag</a> — <code>auto.offset.reset</code>, reset offset để replay.</li>
+</ol>
+
+<h2>Phần 2 · Java client thuần</h2>
+<ol start="5">
+  <li><a href="../lessons/0005-producer-java.html">Producer bằng Java: <code>send()</code> chỉ là bỏ thư vào hộp</a> — bất đồng bộ, quên <code>close()</code> là mất event.</li>
+  <li><a href="../lessons/0006-consumer-java-vong-poll.html">Consumer bằng Java: vòng <code>poll</code></a> — cấu hình Java ↔ CLI, hai bản chia partition.</li>
+  <li><a href="../lessons/0007-tat-consumer-em.html">Tắt consumer cho êm: <code>wakeup()</code> rồi <code>close()</code></a> — Ctrl+C trần: chờ 45s và xử lý lại.</li>
+  <li><a href="../lessons/0008-commit-bang-tay.html">Commit bằng tay: trùng hay mất, bạn chọn</a> — at-least-once vs at-most-once, offset + 1.</li>
+  <li><a href="../lessons/0009-xu-ly-idempotent.html">Xử lý idempotent: nhận trùng cũng không sao</a> — event id, "làm" và "ghi nhớ" trong một lần ghi.</li>
+  <li><a href="../lessons/0010-replication.html">Replication: một broker chết, sổ vẫn còn</a> — leader, follower, ISR; cụm 3 broker.</li>
+  <li><a href="../lessons/0011-acks-va-min-insync.html">acks và min.insync.replicas</a> — <code>NOT_ENOUGH_REPLICAS</code>, vì sao <code>acks=1</code> nguy hiểm.</li>
+</ol>
+
+<h2>Phần 3 · Spring Kafka &amp; dự án</h2>
+<ol start="12">
+  <li><a href="../lessons/0012-kafka-template.html">KafkaTemplate: Spring Boot dựng producer hộ bạn</a> — REST đặt hàng phát event, không cần <code>close()</code>.</li>
+  <li><a href="../lessons/0013-kafka-listener.html">@KafkaListener: vòng poll Spring viết hộ bạn</a> — service kho, <code>AckMode.BATCH</code>, tắt êm, scale bằng nhiều instance.</li>
+</ol>
+<p><em>(sắp có)</em> Retry có khoảng nghỉ và dead letter topic (DLT), gửi object JSON. Mốc dự án: cửa hàng online của khoá Spring phát event <code>don-hang</code>; thanh toán, kho, thông báo là các consumer group riêng.</p>
+
+<p>Tra nhanh: <a href="glossary.html">Thuật ngữ</a> · <a href="cli.html">Lệnh CLI</a> · <a href="java-client.html">Java client</a> · <a href="spring-kafka.html">Spring Kafka</a></p>
+</body>
+</html>

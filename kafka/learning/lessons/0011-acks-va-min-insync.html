@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 11 · acks và min.insync.replicas</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>acks và min.insync.replicas: bao giờ thì "đã ghi" thật sự an toàn</h1>
+<p class="subtitle">Bài 11 · Phần 2 — Java client thuần. Producer chọn chờ bao nhiêu bản sao; topic đặt số bản sao tối thiểu</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0010-replication.html">bài 10</a> (leader, ISR), <a href="0005-producer-java.html">bài 5</a> (<code>send().get()</code>)</span><span>Thư mục thực hành: <code>lab/cluster</code>, <code>lab/java</code></span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Cụm 3 broker, tắt hai broker. Cụm còn đọc, ghi được không? Mỗi event lúc đó có mấy bản?</p>
+<details><summary>Xem lại</summary><p>Vẫn đọc ghi được: broker còn lại làm leader mọi partition, ISR chỉ còn nó. Mỗi event mới chỉ có <strong>một bản</strong>. Ổ đĩa đó hỏng là mất. Xem thử thách <a href="0010-replication.html">bài 10</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <code>acks</code> quyết định producer chờ <em>ai</em> xác nhận, và <code>min.insync.replicas</code> quyết định cần <em>tối thiểu</em> bao nhiêu bản.</li>
+  <li>Tự gây ra lỗi <code>NOT_ENOUGH_REPLICAS</code>: Kafka từ chối ghi khi không đủ bản sao.</li>
+  <li>Thấy tận mắt rằng <code>acks=1</code> báo "đã ghi" ngay cả khi chỉ có một bản.</li>
+</ul>
+
+<h2>1 · Câu chuyện: chuyển khoản cần mấy chữ ký</h2>
+<div class="analogy">
+<p>Ngân hàng nhận lệnh chuyển tiền. Thủ quỹ ghi vào sổ chính, hai kế toán chép sang sổ phụ. Khi nào thì báo cho khách "xong rồi"?</p>
+<ul>
+  <li><strong>Không chờ ai</strong>: nhận giấy là báo xong. Nhanh nhất, nhưng thủ quỹ làm rơi giấy thì không ai biết.</li>
+  <li><strong>Chờ thủ quỹ</strong>: thủ quỹ ghi xong sổ chính là báo. Sổ chính cháy trước khi kế toán kịp chép thì mất.</li>
+  <li><strong>Chờ mọi người đang có mặt</strong>: ai đang ngồi bàn đều chép xong mới báo. Chậm hơn, an toàn nhất.</li>
+</ul>
+<p>Còn một cái bẫy: nếu cả hai kế toán nghỉ ốm, "mọi người đang có mặt" chỉ còn mỗi thủ quỹ. Vì vậy ngân hàng đặt thêm luật: <strong>phải có ít nhất 2 chữ ký</strong>, thiếu thì từ chối nhận lệnh.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Không chờ ai / chờ thủ quỹ / chờ mọi người</td><td><code>acks=0</code> / <code>acks=1</code> / <code>acks=all</code> (cấu hình của <em>producer</em>)</td></tr>
+  <tr><td>Người đang có mặt</td><td>các replica trong ISR</td></tr>
+  <tr><td>Luật "ít nhất 2 chữ ký"</td><td><code>min.insync.replicas=2</code> (cấu hình của <em>topic</em>)</td></tr>
+  <tr><td>Từ chối nhận lệnh</td><td>lỗi <code>NOT_ENOUGH_REPLICAS</code></td></tr>
+</table>
+
+<h2>2 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>acks</code></strong> (producer): số xác nhận mà leader phải nhận được trước khi coi một lần ghi là xong.<a class="cite" href="https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_acks">[acks]</a>
+    <ul>
+      <li><code>0</code>: producer không chờ xác nhận nào.</li>
+      <li><code>1</code>: leader ghi vào log của nó rồi trả lời ngay, không chờ follower.</li>
+      <li><code>all</code> (= <code>-1</code>, <strong>mặc định</strong>): leader chờ toàn bộ ISR xác nhận. Đây là đảm bảo mạnh nhất.</li>
+    </ul></dd>
+  <dt>Sinh ra vì</dt><dd>Mỗi hệ thống đánh đổi tốc độ và độ an toàn khác nhau. Log click chuột mất vài dòng không sao; event đơn hàng thì không được mất.</dd>
+  <dt>Dùng khi</dt><dd>Giữ mặc định <code>all</code> cho dữ liệu nghiệp vụ.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng hạ xuống <code>1</code> hay <code>0</code> chỉ để nhanh hơn một chút, nếu mất event là có người mất tiền.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>min.insync.replicas</code></strong> (topic hoặc broker): số replica trong ISR tối thiểu, tính cả leader, để một lần ghi được chấp nhận. Nếu <code>acks=all</code> mà ISR ít hơn con số này, producer nhận exception <code>NotEnoughReplicas</code> (hoặc <code>NotEnoughReplicasAfterAppend</code>). Mặc định là <strong>1</strong>.<a class="cite" href="https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_min.insync.replicas">[min.insync.replicas]</a></dd>
+  <dt>Sinh ra vì</dt><dd><code>acks=all</code> chỉ chờ ISR <em>hiện tại</em>. Khi ISR co lại còn một bản, "all" chỉ còn là một. Đây đúng là cái bẫy ở thử thách bài 10.</dd>
+  <dt>Dùng khi</dt><dd>Công thức phổ biến cho dữ liệu quan trọng: replication factor 3, <code>min.insync.replicas=2</code>, <code>acks=all</code>. Chịu được một broker chết mà vẫn ghi, và mỗi event được xác nhận luôn có ít nhất 2 bản.</dd>
+  <dt>Không dùng khi</dt><dd>Không đặt bằng replication factor (3/3): chỉ cần một broker tắt để bảo trì là cả topic ngừng nhận ghi (thử thách cuối bài).</dd>
+</dl>
+<p>Tài liệu design tóm lại: chỉ khi producer dùng <code>acks=all</code>, <code>min.insync.replicas</code> mới có tác dụng, và nó đảm bảo event được ít nhất chừng ấy replica trong ISR xác nhận.<a class="cite" href="https://kafka.apache.org/44/design/design/#availability-and-durability-guarantees">[Design: Availability and Durability Guarantees]</a></p>
+
+<h2>3 · Đọc code <code>GuiAcks.java</code></h2>
+<p>Mở <code>lab/java/src/main/java/dev/lab/l11/GuiAcks.java</code>. Nó gửi <em>một</em> event <code>don-1 → "don #1 da huy"</code>, với <code>acks</code> lấy từ dòng lệnh:</p>
+<pre><code>props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092,localhost:9093,localhost:9094"); <span class="hl">// ① cả 3 broker</span>
+props.put(ProducerConfig.ACKS_CONFIG, acks);                                  <span class="hl">// ② "all" hoặc "1"</span>
+props.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5000);                    <span class="hl">// ③ rút ngắn chờ</span>
+props.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 10000);
+...
+RecordMetadata meta = producer.send(record).get();   // chờ kết quả, như bài 5
+// thành công → in "ĐÃ GHI → partition, offset"; lỗi → in "THẤT BẠI → exception"</code></pre>
+<ol>
+  <li>Bootstrap liệt kê cả 3 broker, để tắt broker nào producer cũng còn chỗ hỏi đường.</li>
+  <li><code>acks</code> là cấu hình của <em>producer</em>, mỗi producer tự chọn.</li>
+  <li><code>delivery.timeout.ms</code> là giới hạn thời gian để báo thành công hoặc thất bại sau khi gọi <code>send()</code>. Mặc định là 120000 (2 phút); lab hạ xuống 10 giây cho đỡ chờ.<a class="cite" href="https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_delivery.timeout.ms">[delivery.timeout.ms]</a></li>
+</ol>
+
+<h2>4 · Chuẩn bị</h2>
+<p>Tạo topic với <code>min.insync.replicas=2</code> ngay từ đầu:</p>
+<pre><code>cd lab/cluster
+docker compose down
+docker compose up -d
+# đợi ~15 giây
+./kafka.sh kafka-topics --create --topic don-hang --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+./kafka.sh kafka-topics --describe --topic don-hang
+cd ../java</code></pre>
+<div class="expect"><pre><code>Created topic don-hang.
+Topic: don-hang	TopicId: RxWB...	PartitionCount: 3	ReplicationFactor: 3	Configs: <span class="hl">min.insync.replicas=2</span>
+	Topic: don-hang	Partition: 0	Leader: 1	Replicas: 1,2,3	Isr: 1,2,3	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 1	Leader: 2	Replicas: 2,3,1	Isr: 2,3,1	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 2	Leader: 3	Replicas: 3,1,2	Isr: 3,1,2	Elr: 	LastKnownElr: </code></pre></div>
+
+<h2>5 · Bước 1: đủ người, và thiếu một người</h2>
+<pre><code>./chay.sh dev.lab.l11.GuiAcks all
+docker stop kafka-3
+./chay.sh dev.lab.l11.GuiAcks all</code></pre>
+<div class="expect"><pre><code>acks=all: ĐÃ GHI → partition 2, offset 0 (sau 602 ms)
+kafka-3
+acks=all: ĐÃ GHI → partition 2, offset 1 (sau 700 ms)</code></pre></div>
+<p>(Lần chạy thứ hai có thể kèm vài dòng <code>WARN ... could not be established</code>: producer thử kết nối tới broker vừa tắt. Bỏ qua.)</p>
+<p>Tắt một broker, ISR còn 2, vẫn đủ <code>min.insync.replicas=2</code>, nên vẫn ghi được. Đây là lý do chọn 2 chứ không chọn 3.</p>
+
+<h2>6 · Bước 2: thiếu hai người</h2>
+<p><strong>Đoán trước:</strong> tắt thêm <code>kafka-2</code>, ISR còn đúng một. <code>acks=all</code> sẽ thế nào: ghi được với một bản, treo mãi, hay báo lỗi?</p>
+<pre><code>docker stop kafka-2
+../cluster/kafka.sh kafka-topics --describe --topic don-hang
+./chay.sh dev.lab.l11.GuiAcks all</code></pre>
+<div class="expect"><pre><code>	Topic: don-hang	Partition: 0	Leader: 1	Replicas: 1,2,3	Isr: <span class="hl">1</span>	Elr: 2	LastKnownElr:
+	Topic: don-hang	Partition: 1	Leader: 1	Replicas: 2,3,1	Isr: <span class="hl">1</span>	Elr: 2	LastKnownElr:
+	Topic: don-hang	Partition: 2	Leader: 1	Replicas: 3,1,2	Isr: <span class="hl">1</span>	Elr: 2	LastKnownElr:
+... WARN ... Got error produce response with correlation id 5 on topic-partition don-hang-2, retrying (2147483646 attempts left). Error: <span class="hl">NOT_ENOUGH_REPLICAS</span>
+... WARN ... Got error produce response with correlation id 7 on topic-partition don-hang-2, retrying (2147483645 attempts left). Error: NOT_ENOUGH_REPLICAS
+...   (lặp lại nhiều lần)
+acks=all: <span class="hl">THẤT BẠI</span> sau 10657 ms → org.apache.kafka.common.errors.TimeoutException: Expiring 1 record(s) for don-hang-2:10001 ms has passed since batch creation. ...</code></pre></div>
+<ul>
+  <li>Leader <strong>từ chối</strong> với lỗi <code>NOT_ENOUGH_REPLICAS</code>: ISR có 1, ít hơn mức tối thiểu 2.</li>
+  <li>Producer coi đây là lỗi tạm thời nên <strong>tự thử lại</strong>. Mặc định <code>retries</code> là 2147483647, tức gần như vô hạn. Tài liệu khuyên đừng chỉnh <code>retries</code>, mà dùng <code>delivery.timeout.ms</code> để giới hạn thời gian thử lại.<a class="cite" href="https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_retries">[retries]</a></li>
+  <li>Hết 10 giây <code>delivery.timeout.ms</code>, <code>get()</code> ném exception. Code của bạn <strong>biết</strong> là ghi thất bại, nên có thể báo lỗi cho khách hoặc lưu lại để gửi sau. Không có chuyện mất trong im lặng.</li>
+  <li>Cột <code>Elr</code> giờ có số 2. Tạm bỏ qua, xem "Đào sâu".</li>
+</ul>
+
+<h2>7 · Bước 3: cùng tình huống, nhưng <code>acks=1</code></h2>
+<p><strong>Đoán trước:</strong> vẫn chỉ còn một broker. Đổi sang <code>acks=1</code> thì sao?</p>
+<pre><code>./chay.sh dev.lab.l11.GuiAcks 1</code></pre>
+<div class="expect"><pre><code>acks=1: <span class="hl">ĐÃ GHI</span> → partition 2, offset 2 (sau 489 ms)</code></pre></div>
+<p>Thành công! Và đó chính là vấn đề. <code>min.insync.replicas</code> chỉ có tác dụng với <code>acks=all</code>, nên với <code>acks=1</code> leader ghi vào log của mình rồi trả lời ngay. Producer tin là "đã ghi", nhưng event chỉ có <strong>một bản</strong>, trên đúng một ổ đĩa.</p>
+<p>Có một chi tiết đáng xem. Thử đọc partition 2:</p>
+<pre><code>../cluster/kafka.sh kafka-console-consumer --topic don-hang --partition 2 --offset earliest --formatter-property print.offset=true</code></pre>
+<p>Consumer <strong>không in ra event vừa ghi</strong> bằng <code>acks=1</code>. Trong lab của mình, nó đứng im không in gì cả. Lý do: dù <code>acks</code> đặt thế nào, event chỉ hiện ra cho consumer khi đã được chép tới mọi replica trong ISR <em>và</em> điều kiện <code>min.insync.replicas</code> được thoả.<a class="cite" href="https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_min.insync.replicas">[min.insync.replicas]</a> Ctrl+C, rồi bật lại một broker:</p>
+<pre><code>docker start kafka-2
+# đợi ~10 giây
+../cluster/kafka.sh kafka-console-consumer --topic don-hang --partition 2 --offset earliest --formatter-property print.offset=true</code></pre>
+<div class="expect"><pre><code>Offset:0	don #1 da huy
+Offset:1	don #1 da huy
+<span class="hl">Offset:2	don #1 da huy</span></code></pre></div>
+<p>ISR đã đủ 2, nên cả ba event hiện ra, kể cả event <code>acks=1</code>. Lần này may mắn. Nếu ổ đĩa của broker 1 hỏng <em>trước</em> khi broker 2 kịp quay lại, event offset 2 sẽ mất, dù producer đã được báo "ĐÃ GHI".</p>
+<div class="remember"><strong><code>acks=all</code> + <code>min.insync.replicas=2</code></strong>: hoặc event có ít nhất 2 bản, hoặc producer nhận lỗi rõ ràng. <strong><code>acks=1</code></strong>: producer có thể được báo thành công cho một event chỉ nằm trên một máy.</div>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>acks</code> là cấu hình của producer: <code>0</code> không chờ, <code>1</code> chờ leader, <code>all</code> (mặc định) chờ cả ISR.</li>
+  <li><code>acks=all</code> chỉ chờ ISR <em>hiện tại</em>. ISR co còn 1 thì "all" chỉ còn là 1.</li>
+  <li><code>min.insync.replicas</code> (cấu hình topic, mặc định 1) đặt mức sàn: ISR thấp hơn mức này thì <code>acks=all</code> bị từ chối với <code>NOT_ENOUGH_REPLICAS</code>.</li>
+  <li>Producer tự thử lại trong <code>delivery.timeout.ms</code> (mặc định 2 phút), hết hạn thì báo lỗi.</li>
+  <li>Công thức cho dữ liệu quan trọng: RF 3, <code>min.insync.replicas=2</code>, <code>acks=all</code>.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Làm sao để producer Kafka không mất message?"</strong>
+<p><em>"Dùng <code>acks=all</code>, là mặc định từ Kafka 3.0, để leader chờ cả ISR xác nhận. Đặt <code>min.insync.replicas=2</code> với replication factor 3, để ISR co còn một bản thì broker từ chối ghi thay vì nhận với một bản. Để producer tự thử lại trong <code>delivery.timeout.ms</code>, và xử lý exception khi gửi thất bại hẳn. Thêm idempotent producer, cũng là mặc định, để thử lại không ghi trùng."</em></p></div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q11"></div>
+<script type="application/json" id="q11">[
+ {"q": "RF 3, <code>min.insync.replicas=2</code>, ISR đang là <code>1,2,3</code>. Producer <code>acks=all</code> chờ những ai?", "options": ["Chỉ leader của partition đó thôi", "Leader và một follower bất kỳ", "Không chờ ai, trả lời ngay", "Cả ba replica đang trong ISR"], "answer": 3, "why": "<code>acks=all</code> chờ <em>toàn bộ</em> ISR hiện tại. <code>min.insync.replicas</code> chỉ là mức sàn khi ISR co lại, không phải số bản được chờ."},
+ {"q": "Cùng cấu hình, chỉ còn một broker sống. Producer <code>acks=all</code> nhận được gì?", "options": ["Thành công, chỉ với một bản", "Lỗi NOT_ENOUGH_REPLICAS, rồi tự thử lại", "Treo vĩnh viễn, không báo gì", "Event được ghi vào broker khác"], "answer": 1, "why": "ISR (1) ít hơn mức sàn (2), nên leader từ chối. Producer thử lại tới hết <code>delivery.timeout.ms</code> rồi ném exception (bước 2)."},
+ {"q": "Vì sao <code>acks=1</code> vẫn ghi được ở bước 3?", "options": ["Mức sàn chỉ áp dụng cho acks=all", "acks=1 tự bật thêm một replica mới", "Vì broker một là controller của cụm", "acks=1 ghi thẳng ra đĩa cứng ngay"], "answer": 0, "why": "<code>min.insync.replicas</code> chỉ có tác dụng khi producer dùng <code>acks=all</code>. Với <code>acks=1</code>, leader ghi xong là trả lời."},
+ {"q": "Đặt <code>min.insync.replicas</code> bằng replication factor (3/3) có hại gì?", "options": ["Producer buộc phải đổi sang acks=1", "Consumer không đọc được event cũ", "Một broker tắt, ngừng nhận ghi", "Event bị ghi trùng ba lần"], "answer": 2, "why": "Chỉ cần một broker vắng thì ISR còn 2 &lt; 3, mọi lần ghi <code>acks=all</code> đều bị từ chối. Xem thử thách."},
+ {"q": "(Ôn bài 10) <code>Replicas: 3,1,2  Isr: 1</code>. Câu nào đúng?", "options": ["Partition chỉ còn giao cho một broker", "Broker ba đang làm leader partition này", "Hai broker được giao đang vắng mặt", "Partition đã mất hết dữ liệu cũ"], "answer": 2, "why": "Replicas (được giao) vẫn là 3 broker; ISR (đang kịp) chỉ còn broker 1. Broker 3 và 2 đang tắt như ở bước 2."}
+]</script>
+
+<h2>10 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Tiếp tục từ cuối bước 3 (<code>kafka-3</code> vẫn tắt, ISR là <code>1,2</code>). Đổi mức sàn thành 3, rồi ghi bằng <code>acks=all</code>:</p>
+<pre><code>../cluster/kafka.sh kafka-configs --alter --entity-type topics --entity-name don-hang --add-config min.insync.replicas=3
+./chay.sh dev.lab.l11.GuiAcks all</code></pre>
+<p><strong>Trước khi chạy, hãy đoán:</strong> ghi được không? Nếu không thì lỗi gì?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật:</p>
+<div class="expect"><pre><code>Completed updating config for topic don-hang.
+... WARN ... retrying (2147483634 attempts left). Error: NOT_ENOUGH_REPLICAS
+acks=all: THẤT BẠI sau 10448 ms → org.apache.kafka.common.errors.TimeoutException: Expiring 1 record(s) for don-hang-2:10001 ms has passed since batch creation. ...</code></pre></div>
+<p>Hai broker vẫn sống, nhưng ISR 2 &lt; 3 nên bị từ chối. Mức sàn 3/3 nghĩa là một lần bảo trì một broker đủ làm cả topic ngừng nhận đơn hàng. Đặt 2/3 thì vừa an toàn vừa chịu được một broker vắng.</p>
+<p>Dọn dẹp: <code>cd ../cluster &amp;&amp; docker compose down</code>.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Service đặt hàng gọi <code>send().get()</code> và nhận TimeoutException như bước 2. Đơn hàng đó giờ thế nào: chắc chắn chưa ghi, chắc chắn đã ghi, hay không biết? Service nên làm gì tiếp, và việc đó liên quan gì tới bài 9?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: idempotent producer, và cột Elr</summary>
+<p><strong>Idempotent producer.</strong> Producer tự thử lại, mà thử lại thì có thể ghi trùng: broker đã ghi rồi nhưng câu trả lời bị lạc, nên producer gửi lại. Kafka xử lý chuyện này ở phía producer bằng <code>enable.idempotence</code>, mặc định <code>true</code>. Khi bật, producer đảm bảo mỗi message chỉ có đúng một bản trong log. Điều kiện là <code>acks</code> phải là <code>all</code>. Nếu bạn đặt cấu hình xung đột (như <code>acks=1</code>) mà không bật idempotence một cách tường minh, idempotence sẽ tự tắt. Đó là chuyện đã âm thầm xảy ra ở bước 3.<a class="cite" href="https://kafka.apache.org/44/configuration/producer-configs/#producerconfigs_enable.idempotence">[enable.idempotence]</a> Nó chỉ chống trùng do producer <em>thử lại</em>. Nếu chính code của bạn gọi <code>send()</code> hai lần thì vẫn có hai event, nên consumer vẫn cần xử lý idempotent như bài 9.</p>
+<p><strong>Cột Elr</strong> (Eligible Leader Replicas). Ở bước 2, <code>Elr: 2</code> nghĩa là broker 2 vừa rời ISR nhưng vẫn được Kafka ghi nhận là đủ dữ liệu để làm leader an toàn nếu cần. Khi tính năng này bật, nghĩa của <code>min.insync.replicas</code> có thay đổi một chút.<a class="cite" href="https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_min.insync.replicas">[min.insync.replicas]</a> Chi tiết nằm ngoài phạm vi khoá này; chỉ cần nhớ ba quy tắc trong tóm tắt.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/design/design/#availability-and-durability-guarantees">Apache Kafka Design — Availability and Durability Guarantees</a>. Một mục ngắn, nói đúng hai cấu hình trong bài, cộng với unclean leader election từ bài 10.</p>
+<p>Tra nhanh: <a href="../reference/java-client.html">Cheat sheet Java client</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "acks=0 dùng cho việc gì?", "acks=all chậm hơn bao nhiêu?", hay "min.insync.replicas đặt ở broker hay ở topic thì tốt hơn?"</p>
+
+<div class="footer-nav"><a href="0010-replication.html">← Bài 10: Replication</a><a href="0012-kafka-template.html">Bài 12: KafkaTemplate →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

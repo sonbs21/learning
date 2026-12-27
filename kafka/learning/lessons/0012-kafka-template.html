@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 12 · KafkaTemplate</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>KafkaTemplate: Spring Boot dựng producer hộ bạn</h1>
+<p class="subtitle">Bài 12 · Phần 3 — Spring Kafka. Một dòng cấu hình, một bean được inject, và REST API đặt hàng bắt đầu phát event</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0005-producer-java.html">bài 5</a> (KafkaProducer), khoá Spring (REST, DI, auto-configuration)</span><span>Thư mục thực hành: <code>lab/spring</code> (mới)</span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Ở bài 5, để ghi event bằng Java thuần, bạn phải tự làm những bước nào? Quên bước nào thì mất event?</p>
+<details><summary>Xem lại</summary><p>Tạo <code>Properties</code> (bootstrap, serializer cho key và value), <code>new KafkaProducer</code>, gọi <code>send()</code>, rồi <strong>phải <code>close()</code></strong>. <code>send()</code> chỉ bỏ event vào bộ đệm, nên quên <code>close()</code> thì event chưa gửi bị mất. Xem <a href="0005-producer-java.html">bài 5</a>.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết Spring Boot tự tạo những gì khi thấy <code>spring-kafka</code> trong classpath.</li>
+  <li>Viết được một REST endpoint ghi event bằng <code>KafkaTemplate</code>.</li>
+  <li>Nối được từng dòng code Spring về đúng phần Java thuần ở bài 5.</li>
+</ul>
+
+<h2>1 · Câu chuyện: thuê dịch vụ chuyển phát</h2>
+<div class="analogy">
+<p>Bài 5 giống tự lái xe đi giao hàng: bạn tự mua xe, đổ xăng, tối về nhớ cất xe vào gara. Quên cất xe, hàng còn trong thùng xe coi như mất.</p>
+<p>Spring Boot giống ký hợp đồng với một công ty chuyển phát. Bạn chỉ khai báo địa chỉ kho tổng (<code>bootstrap-servers</code>). Công ty tự lo xe, tài xế và cất xe cuối ngày. Mỗi lần có hàng, bạn gọi nhân viên giao nhận (<code>KafkaTemplate</code>) và đưa gói hàng.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Spring Kafka</th></tr>
+  <tr><td>Hợp đồng chuyển phát</td><td>auto-configuration của Spring Boot cho <code>spring-kafka</code></td></tr>
+  <tr><td>Địa chỉ kho tổng</td><td><code>spring.kafka.bootstrap-servers</code></td></tr>
+  <tr><td>Đội xe của công ty</td><td><code>DefaultKafkaProducerFactory</code>: giữ một <code>KafkaProducer</code> dùng chung</td></tr>
+  <tr><td>Nhân viên giao nhận</td><td><code>KafkaTemplate</code>: bean bạn inject và gọi <code>send()</code></td></tr>
+</table>
+
+<h2>2 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong><code>KafkaTemplate</code></strong>: lớp của Spring for Apache Kafka bọc quanh <code>KafkaProducer</code>. Spring Boot tự cấu hình sẵn nó, bạn autowire thẳng vào bean của mình.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/messaging/kafka.html#messaging.kafka.sending">[Boot: Sending a Message]</a> Các hàm <code>send</code> trả về <code>CompletableFuture&lt;SendResult&gt;</code>.<a class="cite" href="https://docs.spring.io/spring-kafka/reference/3.3/kafka/sending-messages.html#overview">[Spring Kafka: KafkaTemplate]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Mọi service đều lặp lại cùng một đoạn: <code>Properties</code>, <code>new KafkaProducer</code>, nhớ <code>close()</code>. Spring gom đoạn đó vào một bean có vòng đời do container quản lý.</dd>
+  <dt>Dùng khi</dt><dd>Ứng dụng Spring Boot cần ghi event vào Kafka.</dd>
+  <dt>Không dùng khi</dt><dd>Chương trình Java thuần không có Spring: dùng <code>KafkaProducer</code> như bài 5.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Thuộc tính <code>spring.kafka.*</code></strong>: Spring Boot hỗ trợ Kafka bằng auto-configuration của <code>spring-kafka</code>, và cấu hình được điều khiển qua các thuộc tính <code>spring.kafka.*</code>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/messaging/kafka.html">[Boot: Apache Kafka Support]</a> Phần lớn chúng ánh xạ thẳng sang cấu hình Kafka có dấu chấm.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/messaging/kafka.html#messaging.kafka.additional-properties">[Boot: Additional Kafka Properties]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để cấu hình nằm trong <code>application.properties</code> (khoá Spring bài 7), đổi theo profile được, thay vì viết cứng trong code.</dd>
+  <dt>Dùng khi</dt><dd>Ví dụ <code>spring.kafka.producer.acks=all</code> chính là <code>acks</code> ở <a href="0011-acks-va-min-insync.html">bài 11</a>.</dd>
+  <dt>Không dùng khi</dt><dd>Không cần khai serializer cho String: Spring Boot đã mặc định <code>StringSerializer</code> cho cả key và value.</dd>
+</dl>
+
+<h2>3 · Đọc code</h2>
+<p>Project mới <code>lab/spring</code> dùng Spring Boot 3.5.16, cùng phiên bản với khoá Spring. Trong <code>pom.xml</code> chỉ có hai dependency: <code>spring-boot-starter-web</code> và <code>spring-kafka</code>. Cấu hình nằm trong <code>src/main/resources/application.properties</code>:</p>
+<pre><code>spring.kafka.bootstrap-servers=localhost:9092     <span class="hl">// thay cho cả khối Properties ở bài 5</span></code></pre>
+<p>Service đặt hàng: <code>src/main/java/dev/lab/dathang/DonHangController.java</code>:</p>
+<pre><code>@RestController
+public class DonHangController {
+
+    private final KafkaTemplate&lt;String, String&gt; kafkaTemplate;     <span class="hl">// ① inject, không new</span>
+
+    public DonHangController(KafkaTemplate&lt;String, String&gt; kafkaTemplate) {
+        this.kafkaTemplate = kafkaTemplate;
+    }
+
+    @PostMapping("/don-hang/{ma}")
+    public String ghi(@PathVariable String ma, @RequestBody String noiDung) {
+        SendResult&lt;String, String&gt; kq = kafkaTemplate.send("don-hang", ma, noiDung)   <span class="hl">// ② topic, key, value</span>
+                .join();                                                                <span class="hl">// ③ chờ broker xác nhận</span>
+        return "Đã ghi %s → partition %d, offset %d%n".formatted(
+                ma, kq.getRecordMetadata().partition(), kq.getRecordMetadata().offset());
+    }
+}</code></pre>
+<table>
+  <tr><th>Bài 5 (Java thuần)</th><th>Bài 12 (Spring)</th></tr>
+  <tr><td><code>props.put(BOOTSTRAP_SERVERS_CONFIG, ...)</code></td><td><code>spring.kafka.bootstrap-servers</code></td></tr>
+  <tr><td><code>props.put(KEY/VALUE_SERIALIZER, StringSerializer)</code></td><td>mặc định của Spring Boot</td></tr>
+  <tr><td><code>new KafkaProducer&lt;&gt;(props)</code></td><td>inject <code>KafkaTemplate</code> ①</td></tr>
+  <tr><td><code>producer.send(new ProducerRecord&lt;&gt;(topic, key, value))</code></td><td><code>kafkaTemplate.send(topic, key, value)</code> ②</td></tr>
+  <tr><td><code>Future.get()</code></td><td><code>CompletableFuture.join()</code> ③</td></tr>
+  <tr><td><code>producer.close()</code> (quên là mất)</td><td>không cần: producer là của factory, Spring dọn khi tắt ứng dụng</td></tr>
+</table>
+<p>Ghi chú: ③ chặn request cho tới khi broker xác nhận, nên client nhận được partition và offset thật. Mặc định, <code>DefaultKafkaProducerFactory</code> tạo <strong>một producer duy nhất</strong> dùng chung cho mọi nơi gọi, đúng như javadoc của <code>KafkaProducer</code> khuyên.<a class="cite" href="https://docs.spring.io/spring-kafka/reference/3.3/kafka/sending-messages.html#producer-factory">[Spring Kafka: DefaultKafkaProducerFactory]</a></p>
+
+<h2>4 · Chuẩn bị</h2>
+<p>Quay lại lab <strong>một broker</strong>. Nếu cụm ở bài 10–11 còn chạy, tắt nó trước (<code>cd lab/cluster &amp;&amp; docker compose down</code>):</p>
+<pre><code>cd lab
+docker compose down
+docker compose up -d
+# đợi ~10 giây
+docker exec -it kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic don-hang --partitions 3
+cd spring
+./chay.sh dathang.DatHangApp</code></pre>
+<p><code>chay.sh</code> giống ở <code>lab/java</code>: biên dịch bằng Maven rồi chạy bằng <code>java</code>, để Ctrl+C tắt ứng dụng gọn. Đợi tới dòng:</p>
+<div class="expect"><pre><code>... Tomcat started on port 8080 (http) with context path '/'
+... Started DatHangApp in 0.896 seconds (process running for 1.03)</code></pre></div>
+<p>Khi khởi động, ứng dụng <em>chưa</em> in dòng nào về Kafka: producer chỉ thật sự được tạo ở lần <code>send()</code> đầu tiên.</p>
+
+<h2>5 · Bước 1: đặt hàng qua REST</h2>
+<p><strong>Đoán trước:</strong> gửi 6 event quen thuộc qua REST thay vì <code>GuiDon</code>. Partition và offset có giống bài 5 không?</p>
+<p>Mở terminal thứ hai, vào <code>lab/spring</code>:</p>
+<pre><code>curl -X POST localhost:8080/don-hang/don-1 -H 'Content-Type: text/plain' -d 'don #1 da dat'
+curl -X POST localhost:8080/don-hang/don-2 -H 'Content-Type: text/plain' -d 'don #2 da dat'
+curl -X POST localhost:8080/don-hang/don-3 -H 'Content-Type: text/plain' -d 'don #3 da dat'
+curl -X POST localhost:8080/don-hang/don-1 -H 'Content-Type: text/plain' -d 'don #1 da thanh toan'
+curl -X POST localhost:8080/don-hang/don-2 -H 'Content-Type: text/plain' -d 'don #2 da thanh toan'
+curl -X POST localhost:8080/don-hang/don-1 -H 'Content-Type: text/plain' -d 'don #1 da giao'</code></pre>
+<div class="expect"><pre><code>Đã ghi don-1 → partition 2, offset 0
+Đã ghi don-2 → partition 1, offset 0
+Đã ghi don-3 → partition 1, offset 1
+Đã ghi don-1 → partition 2, offset 1
+Đã ghi don-2 → partition 1, offset 2
+Đã ghi don-1 → partition 2, offset 2</code></pre></div>
+<ul>
+  <li>Giống hệt bài 5: <code>don-1</code> vào partition 2, <code>don-2</code> và <code>don-3</code> vào partition 1. <code>KafkaTemplate</code> bên dưới vẫn là <code>KafkaProducer</code>, vẫn băm key như <a href="0002-partition-va-key.html">bài 2</a>.</li>
+  <li>Header <code>Content-Type: text/plain</code> để Spring đưa nguyên chuỗi vào <code>@RequestBody String</code>. Thiếu nó, curl gửi dạng form và chuỗi bị mã hoá URL.</li>
+</ul>
+<div class="remember">Spring không thay đổi Kafka. Nó chỉ thay phần <em>dựng</em> và <em>dọn</em> producer. Mọi điều bạn học ở Phần 1–2 (key, partition, acks, idempotence) vẫn đúng y nguyên.</div>
+<p>Để <code>DatHangApp</code> chạy tiếp, bài 13 sẽ dùng nó.</p>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Có <code>spring-kafka</code> trong classpath, Spring Boot tự cấu hình <code>KafkaTemplate</code>; bạn chỉ cần <code>spring.kafka.bootstrap-servers</code>.</li>
+  <li>Inject <code>KafkaTemplate&lt;String, String&gt;</code>, gọi <code>send(topic, key, value)</code>.</li>
+  <li><code>send()</code> vẫn bất đồng bộ: trả <code>CompletableFuture&lt;SendResult&gt;</code>; <code>join()</code> để chờ kết quả.</li>
+  <li>Cấu hình producer đặt bằng <code>spring.kafka.producer.*</code> (ví dụ <code>acks</code>).</li>
+  <li>Không cần <code>close()</code>: factory giữ một producer dùng chung, Spring dọn khi ứng dụng tắt.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Spring Boot gửi message Kafka thế nào?"</strong>
+<p><em>"Thêm <code>spring-kafka</code>, đặt <code>spring.kafka.bootstrap-servers</code>. Spring Boot tự cấu hình <code>ProducerFactory</code> và <code>KafkaTemplate</code>. Inject <code>KafkaTemplate</code> rồi gọi <code>send(topic, key, value)</code>, nó trả về <code>CompletableFuture&lt;SendResult&gt;</code> để xử lý kết quả hoặc lỗi. Bên dưới vẫn là một <code>KafkaProducer</code> dùng chung, nên các cấu hình như <code>acks</code> hay idempotence đặt qua <code>spring.kafka.producer.*</code>."</em></p></div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q12"></div>
+<script type="application/json" id="q12">[
+ {"q": "Vì sao <code>DonHangController</code> không gọi <code>close()</code> mà không mất event?", "options": ["Vì KafkaTemplate gửi đồng bộ từng event", "Vì producer do Spring giữ và dọn", "Vì Spring tự ghi event ra đĩa", "Vì REST không dùng bộ đệm gửi"], "answer": 1, "why": "<code>KafkaTemplate</code> dùng producer của <code>DefaultKafkaProducerFactory</code>, một bean do Spring quản lý vòng đời. <code>send()</code> vẫn bất đồng bộ."},
+ {"q": "Muốn producer của Spring dùng <code>acks=1</code> (đừng làm với đơn hàng!), sửa ở đâu?", "options": ["Tham số thứ tư send()", "Annotation trên lớp DonHangController này", "Cấu hình topic bằng kafka-configs", "Đặt spring.kafka.producer.acks trong file properties"], "answer": 3, "why": "Cấu hình producer đặt qua <code>spring.kafka.producer.*</code>, ánh xạ thẳng sang cấu hình Kafka. <code>acks</code> là cấu hình của producer, không phải của topic."},
+ {"q": "<code>kafkaTemplate.send(...)</code> trả về gì?", "options": ["CompletableFuture chứa kết quả SendResult", "Offset của event vừa ghi", "Không trả gì, kiểu void", "ProducerRecord vừa được ghi xong"], "answer": 0, "why": "Giống <code>KafkaProducer.send()</code>: bất đồng bộ, kết quả đến sau. Bài này dùng <code>join()</code> để chờ."},
+ {"q": "Gửi qua REST thay vì <code>GuiDon</code>, event <code>don-1</code> vào partition nào?", "options": ["Partition do Spring chọn ngẫu nhiên", "Partition không, vì là đầu tiên", "Partition hai, giống như bài năm", "Tuỳ thuộc vào cổng của Tomcat"], "answer": 2, "why": "Bên dưới vẫn là <code>KafkaProducer</code> với cùng cách băm key, nên cùng key luôn vào cùng partition."},
+ {"q": "(Ôn bài 11) RF 3, <code>min.insync.replicas=2</code>, ISR còn 1. Producer <code>acks=all</code> nhận gì?", "options": ["Ghi thành công với một bản", "Lỗi NOT_ENOUGH_REPLICAS, rồi tự thử lại", "Event tự chuyển sang topic khác", "Producer tự động đổi sang acks=1"], "answer": 1, "why": "ISR thấp hơn mức sàn, nên broker từ chối. Producer thử lại tới hết <code>delivery.timeout.ms</code> rồi báo lỗi. Spring cũng vậy: <code>CompletableFuture</code> kết thúc bằng exception."}
+]</script>
+
+<h2>8 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Khách vừa đặt đơn #4:</p>
+<pre><code>curl -X POST localhost:8080/don-hang/don-4 -H 'Content-Type: text/plain' -d 'don #4 da dat'</code></pre>
+<p><strong>Trước khi chạy, hãy đoán:</strong> partition nào, offset bao nhiêu? (Gợi ý: <a href="0002-partition-va-key.html">bài 2</a> đã cho bạn biết <code>don-4</code> đi đâu.)</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật:</p>
+<div class="expect"><pre><code>Đã ghi don-4 → partition 1, offset 3</code></pre></div>
+<p><code>don-4</code> vào partition 1, giống bài 2. Partition 1 đã có 3 event (offset 0–2), nên event mới nhận offset 3.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Endpoint đang dùng <code>join()</code>. Nếu bỏ <code>join()</code> và trả về 'Đã nhận' ngay, khách được lợi gì và mất gì? Khi Kafka từ chối event (như bước 2 của bài 11), ai sẽ biết?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: không chặn request mà vẫn biết lỗi</summary>
+<p><code>join()</code> chặn thread của Tomcat cho tới khi broker trả lời. Với tải lớn, có thể đăng ký callback thay vì chờ: <code>kafkaTemplate.send(...).whenComplete((kq, loi) -&gt; ...)</code>. Tài liệu Spring Kafka gọi đây là đăng ký callback để nhận kết quả bất đồng bộ.<a class="cite" href="https://docs.spring.io/spring-kafka/reference/3.3/kafka/sending-messages.html#overview">[Spring Kafka: KafkaTemplate]</a> Đổi lại, client nhận "đã nhận" trước khi biết event có thật sự vào Kafka hay chưa. Đơn hàng mà mất ở khe này thì khách không hề hay biết. Bài toán "ghi database và phát event cho chắc" có lời giải riêng (transactional outbox), ngoài phạm vi bài này.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/messaging/kafka.html">Spring Boot Reference — Apache Kafka Support</a>. Một trang ngắn: những gì Boot tự cấu hình, gửi, nhận, và các thuộc tính <code>spring.kafka.*</code>.</p>
+<p>Tra nhanh: <a href="../reference/spring-kafka.html">Cheat sheet Spring Kafka</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "gửi object Java thay vì String thì sao?", "<code>KafkaTemplate</code> có an toàn đa luồng không?", hay "test endpoint này thế nào khi không có Kafka?"</p>
+
+<div class="footer-nav"><a href="0011-acks-va-min-insync.html">← Bài 11: acks và min.insync.replicas</a><a href="0013-kafka-listener.html">Bài 13: @KafkaListener →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

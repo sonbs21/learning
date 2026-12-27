@@ -1,0 +1,7 @@
+# Một broker Kafka 4.4.0 chạy chế độ KRaft (không cần ZooKeeper), cấu hình mặc định của image chính thức.
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    container_name: kafka
+    ports:
+      - "9092:9092"

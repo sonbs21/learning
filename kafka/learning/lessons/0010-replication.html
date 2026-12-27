@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 10 · Replication</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Replication: một broker chết, sổ vẫn còn</h1>
+<p class="subtitle">Bài 10 · Phần 2 — Java client thuần. Mỗi partition được chép ra nhiều broker; một bản là leader, các bản còn lại theo sau</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0002-partition-va-key.html">bài 2</a> (partition), <a href="0005-producer-java.html">bài 5</a> (GuiDon)</span><span>Thư mục thực hành: <code>lab/cluster</code> (mới)</span></div>
+
+<div class="callout"><strong>Ôn bài trước (tự trả lời trong đầu trước khi mở)</strong>
+<p>Bài 8–9 lo chuyện <em>consumer</em> crash. Nếu chính <em>broker</em> chứa partition crash thì sao? Với lab một broker từ đầu khoá tới giờ, event có còn không?</p>
+<details><summary>Xem lại</summary><p>Lab một broker chỉ có <strong>một bản</strong> của mỗi partition. Broker đó chết thì không ai đọc ghi được nữa. Nếu ổ đĩa hỏng thì mất luôn. Bài này giải quyết đúng chuyện đó.</p></details>
+</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Dựng được một cụm 3 broker, và tạo topic có <em>replication factor</em> 3.</li>
+  <li>Đọc được ba cột <code>Leader</code>, <code>Replicas</code>, <code>Isr</code> trong <code>--describe</code>.</li>
+  <li>Tắt broker đang làm leader, rồi tận mắt thấy leader chuyển sang broker khác mà không mất event nào.</li>
+</ul>
+
+<h2>1 · Câu chuyện: sổ kế toán có hai bản sao</h2>
+<div class="analogy">
+<p>Cửa hàng ghi sổ ở quầy. Chủ cửa hàng sợ cháy, nên thuê thêm hai người chép sổ. Mỗi người ngồi một phòng riêng, cứ vài giây lại hỏi người ở quầy "có dòng nào mới không?" rồi chép theo.</p>
+<p>Chỉ <strong>người ở quầy</strong> nhận dòng mới từ khách. Hai người kia chỉ chép theo. Chủ cửa hàng có một danh sách những người đang chép <em>kịp</em>. Ai ngủ gật quá lâu thì bị gạch khỏi danh sách.</p>
+<p>Quầy cháy? Chủ cửa hàng chọn một người <em>trong danh sách chép kịp</em> ra ngồi quầy thay. Sổ vẫn đủ, khách vẫn ghi tiếp được.</p>
+</div>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong Kafka</th></tr>
+  <tr><td>Mỗi bản sổ</td><td>một <span class="term">replica</span> của partition, nằm trên một broker</td></tr>
+  <tr><td>Người ở quầy</td><td><span class="term">leader</span>: mọi lệnh ghi đi vào đây</td></tr>
+  <tr><td>Người chép theo</td><td><span class="term">follower</span>: kéo event mới từ leader</td></tr>
+  <tr><td>Danh sách chép kịp</td><td><span class="term">ISR</span> (in-sync replicas)</td></tr>
+  <tr><td>Chủ cửa hàng</td><td><span class="term">controller</span> của cụm</td></tr>
+</table>
+
+<h2>2 · Khái niệm mới</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Replication</strong>: mỗi partition có nhiều bản (replica) trên các broker khác nhau. Số bản là <strong>replication factor</strong>. Trong điều kiện bình thường, mỗi partition có đúng một leader và không hoặc nhiều follower. Mọi lệnh ghi đi vào leader; lệnh đọc mặc định cũng đi vào leader.<a class="cite" href="https://kafka.apache.org/44/design/design/#replication">[Design: Replication]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Máy nào rồi cũng có lúc chết. Có nhiều bản thì một broker chết, partition vẫn còn bản khác để phục vụ.</dd>
+  <dt>Dùng khi</dt><dd>Mọi topic trên môi trường thật. Con số phổ biến là 3.</dd>
+  <dt>Không dùng khi</dt><dd>Lab học trên một máy: từ bài 1 tới bài 9 replication factor là 1, vì chỉ có một broker.</dd>
+</dl>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>ISR</strong> (in-sync replicas): danh sách các replica đang theo kịp leader, do leader theo dõi. Replica nào không đuổi kịp tới cuối log trong một khoảng thời gian cho phép thì bị gỡ khỏi ISR.<a class="cite" href="https://kafka.apache.org/44/design/design/#replication">[Design: Replication]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Khi leader chết, leader mới phải là bản <em>đủ dữ liệu</em>. ISR chính là danh sách ứng viên an toàn.</dd>
+  <dt>Dùng khi</dt><dd>Theo dõi sức khoẻ cụm: ISR ngắn hơn Replicas nghĩa là có bản đang thiếu.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng nhầm ISR với Replicas. Replicas là danh sách <em>được giao</em>, không đổi. ISR là danh sách <em>đang kịp</em>, co giãn theo tình hình.</dd>
+</dl>
+<p>Cam kết của Kafka: một event đã <em>committed</em> sẽ không mất, miễn là luôn còn ít nhất một replica trong ISR sống.<a class="cite" href="https://kafka.apache.org/44/design/design/#replication">[Design: Replication]</a> Bài 11 sẽ nói kỹ "committed" nghĩa là gì.</p>
+
+<h2>3 · Chuẩn bị: cụm 3 broker</h2>
+<p>Từ bài này dùng thư mục mới <code>lab/cluster</code>. Nó có 4 container: một <code>controller</code> (bộ não của cụm, quyết định ai làm leader) và ba broker <code>kafka-1</code>, <code>kafka-2</code>, <code>kafka-3</code>. Controller được tách riêng, nên tắt broker nào cụm cũng vẫn còn bộ não.</p>
+<p>Gõ lệnh CLI giờ dài hơn, vì phải trỏ tới cả 3 broker. Thư mục có sẵn script <code>kafka.sh</code> làm hộ phần đó. <code>./kafka.sh kafka-topics ...</code> tương đương với <code>docker exec -it controller /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:19092,kafka-2:19092,kafka-3:19092 ...</code>.</p>
+<pre><code>cd lab
+docker compose down             # tắt lab một broker cũ (cùng cổng 9092)
+cd cluster
+docker compose up -d
+# đợi ~15 giây
+./kafka.sh kafka-topics --create --topic don-hang --partitions 3 --replication-factor 3</code></pre>
+<div class="expect"><pre><code>Created topic don-hang.</code></pre></div>
+
+<h2>4 · Bước 1: đọc bảng phân công</h2>
+<pre><code>./kafka.sh kafka-topics --describe --topic don-hang</code></pre>
+<div class="expect"><pre><code>Topic: don-hang	TopicId: Bs91...	PartitionCount: 3	ReplicationFactor: 3	Configs: min.insync.replicas=1
+	Topic: don-hang	Partition: 0	Leader: 3	Replicas: 3,1,2	Isr: 3,1,2	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 1	Leader: 1	Replicas: 1,2,3	Isr: 1,2,3	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 2	Leader: <span class="hl">2</span>	Replicas: 2,3,1	Isr: 2,3,1	Elr: 	LastKnownElr: </code></pre></div>
+<ul>
+  <li><strong>Leader</strong>: id của broker làm leader. Ba partition có ba leader khác nhau, nên việc ghi được chia đều cho cả cụm.</li>
+  <li><strong>Replicas</strong>: ba broker giữ bản sao. Số đầu tiên là leader "ưu tiên".</li>
+  <li><strong>Isr</strong>: cả ba đang theo kịp.</li>
+  <li>Tạm bỏ qua <code>Elr</code>, <code>LastKnownElr</code> và <code>min.insync.replicas</code>. Bài 11 sẽ nói tới.</li>
+</ul>
+<div class="callout"><strong>Số của bạn có thể khác.</strong> Kafka chọn broker bắt đầu khi chia replica, nên hai lần tạo topic có thể ra bảng khác nhau. Ở các bước sau, hãy dùng số <em>trên máy bạn</em>.</div>
+
+<p>Ghi 6 event quen thuộc. <code>GuiDon</code> vẫn trỏ <code>localhost:9092</code>, nay là <code>kafka-1</code>:</p>
+<pre><code>cd ../java
+./chay.sh dev.lab.l05.GuiDon
+cd ../cluster</code></pre>
+<div class="expect"><pre><code>Đã ghi don-1 → partition 2, offset 0
+Đã ghi don-2 → partition 1, offset 0
+Đã ghi don-3 → partition 1, offset 1
+Đã ghi don-1 → partition 2, offset 1
+Đã ghi don-2 → partition 1, offset 2
+Đã ghi don-1 → partition 2, offset 2</code></pre></div>
+<p>Dù bạn kết nối vào <code>kafka-1</code>, event của <code>don-1</code> vẫn được ghi vào leader của partition 2. Producer tự hỏi cụm "ai là leader" rồi gửi thẳng tới đó.</p>
+
+<h2>5 · Bước 2: tắt leader của partition 2</h2>
+<p><strong>Đoán trước:</strong> tắt broker đang làm leader của partition 2 (ở đây là <code>kafka-2</code>, máy bạn có thể khác). Cột <code>Leader</code> và <code>Isr</code> sẽ thay đổi thế nào? Ba event của đơn #1 còn đọc được không?</p>
+<pre><code>docker stop kafka-2
+./kafka.sh kafka-topics --describe --topic don-hang</code></pre>
+<div class="expect"><pre><code>WARN Couldn't resolve server kafka-2:19092 from bootstrap.servers as DNS resolution failed for kafka-2 ...
+	Topic: don-hang	Partition: 0	Leader: 3	Replicas: 3,1,2	Isr: <span class="hl">3,1</span>	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 1	Leader: 1	Replicas: 1,2,3	Isr: <span class="hl">1,3</span>	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 2	Leader: <span class="hl">3</span>	Replicas: 2,3,1	Isr: <span class="hl">3,1</span>	Elr: 	LastKnownElr: </code></pre></div>
+<ul>
+  <li>Dòng <code>WARN</code> chỉ báo container <code>kafka-2</code> đã tắt, không tìm thấy. Từ giờ cứ bỏ qua nó.</li>
+  <li>Partition 2 có <strong>leader mới là 3</strong>, được chọn từ ISR, chỉ trong vài giây, không cần ai can thiệp.</li>
+  <li>Broker 2 bị gạch khỏi ISR của <em>cả ba</em> partition. Replicas thì không đổi: broker 2 vẫn được giao giữ bản sao, chỉ là đang vắng.</li>
+</ul>
+<pre><code>./kafka.sh kafka-console-consumer --topic don-hang --from-beginning --formatter-property print.partition=true</code></pre>
+<p>Đợi in xong thì Ctrl+C:</p>
+<div class="expect"><pre><code>Partition:2	don #1 da dat
+Partition:2	don #1 da thanh toan
+Partition:2	don #1 da giao
+Partition:1	don #2 da dat
+Partition:1	don #3 da dat
+Partition:1	don #2 da thanh toan
+^CProcessed a total of 6 messages</code></pre></div>
+<div class="remember">Broker giữ leader chết, nhưng <strong>không event nào mất</strong>: Kafka chọn một bản trong ISR lên làm leader, và producer, consumer tự chuyển sang leader mới.</div>
+
+<h2>6 · Bước 3: bật lại broker 2</h2>
+<p><strong>Đoán trước:</strong> broker 2 vắng mặt một lúc. Bật lại, nó có quay về ISR không? Nó có lấy lại chức leader partition 2 ngay không?</p>
+<pre><code>docker start kafka-2
+# đợi ~10 giây
+./kafka.sh kafka-topics --describe --topic don-hang</code></pre>
+<div class="expect"><pre><code>	Topic: don-hang	Partition: 0	Leader: 3	Replicas: 3,1,2	Isr: <span class="hl">1,2,3</span>	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 1	Leader: 1	Replicas: 1,2,3	Isr: <span class="hl">1,2,3</span>	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 2	Leader: <span class="hl">3</span>	Replicas: 2,3,1	Isr: <span class="hl">1,2,3</span>	Elr: 	LastKnownElr: </code></pre></div>
+<ul>
+  <li>Broker 2 tự chép bù phần thiếu, rồi <strong>quay lại ISR</strong>.</li>
+  <li>Nó <strong>chưa</strong> lấy lại chức leader: partition 2 vẫn do broker 3 làm leader. Phần "Đào sâu" giải thích bao giờ chức đó được trả về.</li>
+</ul>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Replication factor</strong> N: mỗi partition có N bản trên N broker khác nhau.</li>
+  <li>Mỗi partition có một <strong>leader</strong> nhận mọi lệnh ghi; các <strong>follower</strong> kéo dữ liệu từ leader về.</li>
+  <li><strong>ISR</strong> là các bản đang theo kịp. Broker chết hoặc tụt lại thì bị gạch khỏi ISR; chép bù xong thì quay lại.</li>
+  <li>Leader chết: controller chọn leader mới <strong>trong ISR</strong>, nên không mất event đã committed.</li>
+  <li>Producer và consumer tự tìm leader mới. Code của bạn không phải đổi gì.</li>
+</ol>
+</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Kafka chịu lỗi broker thế nào?"</strong>
+<p><em>"Mỗi partition được replicate ra nhiều broker, thường là 3. Một replica làm leader nhận mọi lệnh ghi, còn follower chép theo. Leader theo dõi tập ISR, gồm các replica đang theo kịp. Khi leader chết, controller chọn một replica trong ISR làm leader mới, nên event đã committed không mất. Client tự cập nhật metadata và chuyển sang leader mới."</em></p></div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q10"></div>
+<script type="application/json" id="q10">[
+ {"q": "<code>Replicas: 2,3,1   Isr: 3,1</code>. Câu nào <strong>đúng</strong>?", "options": ["Broker hai đã bị xoá khỏi cụm", "Broker hai đang vắng hoặc tụt lại", "Broker hai đang làm leader partition này", "Partition này chỉ còn hai bản sao"], "answer": 1, "why": "Replicas là danh sách được giao, không đổi. ISR thiếu broker 2 nghĩa là broker 2 đang không theo kịp, ví dụ đang tắt như ở bước 2."},
+ {"q": "Leader của một partition chết. Kafka chọn leader mới từ đâu?", "options": ["Broker đang có ít partition nhất cụm", "Broker đứng đầu danh sách Replicas được giao", "Một replica còn sống nằm trong ISR", "Broker mà producer đang kết nối vào"], "answer": 2, "why": "Chỉ replica trong ISR mới chắc chắn đủ dữ liệu. Ở bước 2, leader mới là 3, vì 3 nằm trong ISR."},
+ {"q": "Topic có replication factor 3, cụm có 3 broker. Tắt <strong>một</strong> broker thì sao?", "options": ["Vẫn đọc ghi bình thường, không mất", "Mất đi một phần ba số event", "Topic tạm khoá tới khi broker bật", "Consumer phải đổi địa chỉ kết nối"], "answer": 0, "why": "Mỗi partition vẫn còn hai bản trong ISR, nên leader được chọn lại và mọi thứ chạy tiếp. Client tự tìm leader mới."},
+ {"q": "Broker 2 bật lại sau khi vắng. Điều gì xảy ra <strong>ngay</strong>?", "options": ["Lấy lại chức leader ngay lập tức", "Chép bù rồi quay lại vào ISR", "Bị xoá khỏi danh sách Replicas luôn", "Xoá dữ liệu cũ, chép lại hết"], "answer": 1, "why": "Bước 3: sau khoảng 10 giây ISR lại là 1,2,3. Còn chức leader của partition 2 thì vẫn ở broker 3."},
+ {"q": "(Ôn bài 9) Kafka giao lại một event đã xử lý. Service idempotent làm gì?", "options": ["Nhận ra event id rồi bỏ qua", "Xử lý lại, ghi thêm dòng mới", "Báo lỗi rồi dừng hẳn consumer luôn", "Gửi trả event ngược lại cho producer"], "answer": 0, "why": "Event id đã có trong database, nên service bỏ qua. Database không có dòng trùng."}
+]</script>
+
+<h2>9 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Tắt luôn <strong>hai</strong> broker, chỉ để lại một (ví dụ còn <code>kafka-2</code>):</p>
+<pre><code>docker stop kafka-1 kafka-3
+./kafka.sh kafka-topics --describe --topic don-hang
+./kafka.sh kafka-console-consumer --topic don-hang --from-beginning</code></pre>
+<p><strong>Trước khi chạy, hãy đoán:</strong> ai làm leader của từng partition? ISR trông thế nào? Consumer đọc được mấy event?</p>
+<details><summary>Xem đáp án</summary>
+<p>Lab thật:</p>
+<div class="expect"><pre><code>	Topic: don-hang	Partition: 0	Leader: 2	Replicas: 3,1,2	Isr: 2	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 1	Leader: 2	Replicas: 1,2,3	Isr: 2	Elr: 	LastKnownElr:
+	Topic: don-hang	Partition: 2	Leader: 2	Replicas: 2,3,1	Isr: 2	Elr: 	LastKnownElr: </code></pre></div>
+<p>Broker 2 gánh cả ba partition, ISR chỉ còn mỗi nó, và consumer vẫn đọc đủ 6 event. Cụm vẫn chạy, nhưng giờ <strong>chỉ còn một bản</strong> của mọi thứ. Nếu ổ đĩa của broker 2 hỏng ngay lúc này, event mới ghi vào sẽ mất. Bài 11 chỉ cách bắt Kafka <em>từ chối ghi</em> trong tình huống này.</p>
+<p>Bật lại cho bài sau: <code>docker start kafka-1 kafka-3</code>.</p>
+</details>
+<p>Sau đó trả lời trong chat với teacher (Claude): <em>"Vì sao Kafka chọn leader mới từ ISR, mà không chọn từ toàn bộ Replicas? Nếu chọn một replica đang tụt lại làm leader thì chuyện gì xảy ra với các event của đơn hàng?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: bao giờ broker 2 lấy lại chức leader?</summary>
+<p>Broker đứng đầu danh sách Replicas là <em>preferred leader</em>. Mặc định <code>auto.leader.rebalance.enable=true</code>, và cứ <code>leader.imbalance.check.interval.seconds</code> = 300 giây, controller kiểm tra một lần rồi trả chức leader về cho preferred leader. Vì vậy sau tối đa khoảng 5 phút, partition 2 lại do broker 2 làm leader. Có thể làm ngay bằng tay với <code>kafka-leader-election.sh --election-type preferred</code>.<a class="cite" href="https://kafka.apache.org/44/operations/basic-kafka-operations/#balancing-leadership">[Operations: Balancing leadership]</a></p>
+<p>Nếu <em>mọi</em> replica trong ISR đều chết thì sao? Mặc định Kafka chờ một replica trong ISR sống lại, thay vì chọn một replica tụt lại. Nhờ vậy dữ liệu nhất quán, nhưng partition tạm không dùng được. Cấu hình <code>unclean.leader.election.enable</code> (mặc định <code>false</code>) đổi lựa chọn đó, và có thể làm mất dữ liệu.<a class="cite" href="https://kafka.apache.org/44/design/design/#unclean-leader-election-what-if-they-all-die">[Design: Unclean leader election]</a></p>
+<p>Kafka không dùng bỏ phiếu theo đa số cho dữ liệu. Thay vào đó, nó duy trì động tập ISR gồm các replica đã theo kịp leader. Nhờ vậy, với f+1 replica, Kafka chịu được f replica chết.<a class="cite" href="https://kafka.apache.org/44/design/design/#replicated-logs-quorums-isrs-and-state-machines-oh-my">[Design: Replicated logs]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://kafka.apache.org/44/design/design/#replication">Apache Kafka Design — Replication</a>. Đọc tới hết phần "Replicated Logs: Quorums, ISRs, and State Machines". Đây là đoạn giải thích vì sao Kafka chọn ISR thay cho bỏ phiếu đa số.</p>
+<p>Tra nhanh: <a href="../reference/cli.html">Lệnh CLI</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+
+<p class="ask">Có gì chưa rõ, cứ hỏi teacher (Claude). Ví dụ: "follower có phục vụ đọc được không?", "replication factor bao nhiêu là đủ?", hay "controller là gì, nó cũng chết được không?"</p>
+
+<div class="footer-nav"><a href="0009-xu-ly-idempotent.html">← Bài 9: Xử lý idempotent</a><a href="0011-acks-va-min-insync.html">Bài 11: acks và min.insync.replicas →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

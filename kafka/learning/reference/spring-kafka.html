@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cheat sheet: Spring Kafka</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<h1>Cheat sheet: Spring Kafka</h1>
+<p class="subtitle">Spring Boot 3.5.16 · spring-kafka 3.3 · lab ở <code>lab/spring</code> (chạy: <code>./chay.sh dathang.DatHangApp</code>, <code>./chay.sh kho.KhoApp</code>)</p>
+
+<h2>Dependency + cấu hình</h2>
+<pre><code>&lt;dependency&gt;
+    &lt;groupId&gt;org.springframework.kafka&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-kafka&lt;/artifactId&gt;
+&lt;/dependency&gt;
+
+spring.kafka.bootstrap-servers=localhost:9092
+spring.kafka.consumer.group-id=kho
+spring.kafka.consumer.auto-offset-reset=earliest
+spring.kafka.producer.acks=all                # mặc định của Kafka đã là all</code></pre>
+
+<h2>Gửi: KafkaTemplate (bài 12)</h2>
+<pre><code>private final KafkaTemplate&lt;String, String&gt; kafkaTemplate;   // inject qua constructor
+
+SendResult&lt;String, String&gt; kq = kafkaTemplate.send("don-hang", key, value).join();  // chờ xác nhận
+kafkaTemplate.send("don-hang", key, value)
+        .whenComplete((kq, loi) -&gt; { if (loi != null) ... });             // không chặn</code></pre>
+
+<h2>Nhận: @KafkaListener (bài 13)</h2>
+<pre><code>@Component
+public class KhoListener {
+    @KafkaListener(topics = "don-hang")
+    public void nhan(ConsumerRecord&lt;String, String&gt; r) { ... }   // gọi cho từng record
+}</code></pre>
+
+<h2>Java thuần ↔ Spring</h2>
+<table>
+  <tr><th>Java thuần (bài 5–8)</th><th>Spring</th></tr>
+  <tr><td><code>Properties</code> + serializer String</td><td><code>spring.kafka.*</code>; String là mặc định</td></tr>
+  <tr><td><code>new KafkaProducer</code> / <code>close()</code></td><td>inject <code>KafkaTemplate</code>; factory giữ một producer dùng chung</td></tr>
+  <tr><td><code>subscribe</code> + vòng <code>poll</code></td><td><code>@KafkaListener</code>; container chạy poll trên thread riêng</td></tr>
+  <tr><td><code>wakeup()</code> + <code>close()</code></td><td>tự động khi ứng dụng tắt (Ctrl+C → revoked, Consumer stopped)</td></tr>
+  <tr><td><code>enable.auto.commit=false</code> + <code>commitSync(offset+1)</code></td><td>Spring đặt sẵn <code>false</code>; <code>AckMode.BATCH</code> commit sau khi xử lý xong lô</td></tr>
+</table>
+
+<h2>Mặc định cần nhớ</h2>
+<table>
+  <tr><th>Thứ</th><th>Mặc định</th></tr>
+  <tr><td><code>enable.auto.commit</code></td><td><code>false</code> (Spring đặt, từ 2.3)</td></tr>
+  <tr><td><code>AckMode</code></td><td><code>BATCH</code>: at-least-once → vẫn cần idempotent</td></tr>
+  <tr><td>Listener ném exception</td><td><code>DefaultErrorHandler</code>, <code>FixedBackOff(0L, 9)</code>: thử lại 9 lần không nghỉ, rồi log ERROR và bỏ qua</td></tr>
+</table>
+
+<div class="footer-nav"><a href="java-client.html">← Java client</a><a href="lo-trinh.html">Lộ trình →</a></div>
+</body>
+</html>
