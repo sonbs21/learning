@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bảng thuật ngữ Redis</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<h1>Bảng thuật ngữ</h1>
+<p class="subtitle">Mọi bài dùng đúng các từ này, đúng nghĩa này. Cột "Bài" là nơi từ đó xuất hiện lần đầu.</p>
+<table>
+  <tr><th>Thuật ngữ</th><th>Nghĩa</th><th>Bài</th></tr>
+  <tr><td><strong>Redis</strong></td><td>Server giữ dữ liệu key → value trong RAM; có thể ghi xuống đĩa để không mất khi khởi động lại.</td><td><a href="../lessons/0001-redis-la-gi-set-get.html">1</a></td></tr>
+  <tr><td><strong>Key</strong></td><td>Tên (chuỗi, duy nhất, phân biệt hoa thường) dùng để cất và lấy một value. Quy ước: <code>loai:id:truong</code>, vd <code>user:1:name</code>.</td><td><a href="../lessons/0001-redis-la-gi-set-get.html">1</a></td></tr>
+  <tr><td><strong>Value</strong></td><td>Nội dung gắn với một key. Bài 1 mới dùng kiểu đơn giản nhất: string.</td><td><a href="../lessons/0001-redis-la-gi-set-get.html">1</a></td></tr>
+  <tr><td><strong>Server</strong></td><td>Process Redis đang chạy, giữ dữ liệu, chờ lệnh ở cổng 6379.</td><td><a href="../lessons/0001-redis-la-gi-set-get.html">1</a></td></tr>
+  <tr><td><strong>Client</strong></td><td>Chương trình gửi lệnh tới server: <code>redis-cli</code>, app Java… Client đến rồi đi, dữ liệu vẫn ở server.</td><td><a href="../lessons/0001-redis-la-gi-set-get.html">1</a></td></tr>
+  <tr><td><strong>redis-cli</strong></td><td>Client dòng lệnh có sẵn của Redis. Chế độ tương tác (dấu nhắc <code>127.0.0.1:6379&gt;</code>) hoặc chạy một lệnh rồi thoát.</td><td><a href="../lessons/0001-redis-la-gi-set-get.html">1</a></td></tr>
+  <tr><td><strong>(nil)</strong></td><td>Kết quả "không có gì", vd <code>GET</code> một key không tồn tại. Không phải lỗi. Trong Java thành <code>null</code>.</td><td><a href="../lessons/0001-redis-la-gi-set-get.html">1</a></td></tr>
+  <tr><td><strong>TTL</strong></td><td>Time to live: thời gian sống còn lại của key. <code>TTL</code> trả số giây, <code>-1</code> = sống mãi, <code>-2</code> = không có key.</td><td><a href="../lessons/0002-ttl-tu-het-han.html">2</a></td></tr>
+  <tr><td><strong>Expire (thời hạn)</strong></td><td>Mốc mà sau đó Redis tự xoá key. Bị xoá bởi lệnh ghi đè/xoá toàn bộ (<code>SET</code>, <code>DEL</code>); giữ nguyên với <code>INCR</code>.</td><td><a href="../lessons/0002-ttl-tu-het-han.html">2</a></td></tr>
+  <tr><td><strong>Race condition</strong></td><td>Kết quả sai vì nhiều client đọc rồi ghi cùng dữ liệu xen kẽ nhau không kiểm soát.</td><td><a href="../lessons/0003-incr-va-tinh-nguyen-tu.html">3</a></td></tr>
+  <tr><td><strong>Lost update</strong></td><td>Dạng race condition: hai client đọc cùng giá trị cũ, một lần cập nhật bị mất, không có lỗi nào.</td><td><a href="../lessons/0003-incr-va-tinh-nguyen-tu.html">3</a></td></tr>
+  <tr><td><strong>Nguyên tử (atomic)</strong></td><td>Thao tác chạy trọn vẹn như một bước; không ai thấy hay chen vào trạng thái nửa chừng. Mỗi lệnh Redis là nguyên tử.</td><td><a href="../lessons/0003-incr-va-tinh-nguyen-tu.html">3</a></td></tr>
+  <tr><td><strong>Một luồng (single-threaded)</strong></td><td>Redis nhận lệnh từ nhiều client nhưng thực thi từng lệnh một trên một luồng chính ("mostly single threaded").</td><td><a href="../lessons/0004-mot-luong-xu-ly-lenh.html">4</a></td></tr>
+  <tr><td><strong>Multiplexing</strong></td><td>Kỹ thuật cho một process phục vụ nhiều kết nối client cùng lúc.</td><td><a href="../lessons/0004-mot-luong-xu-ly-lenh.html">4</a></td></tr>
+  <tr><td><strong>Slowlog</strong></td><td>Nhật ký các lệnh chạy lâu hơn <code>slowlog-log-slower-than</code> (mặc định 10000 µs). Xem bằng <code>SLOWLOG GET</code>.</td><td><a href="../lessons/0004-mot-luong-xu-ly-lenh.html">4</a></td></tr>
+  <tr><td><strong>Hash</strong></td><td>Value chứa nhiều cặp field → value (một tầng). Dùng cho object phẳng, hay sửa lẻ field.</td><td><a href="../lessons/0005-hash-luu-object.html">5</a></td></tr>
+  <tr><td><strong>Field</strong></td><td>Tên một ô bên trong hash. Value của field luôn là string.</td><td><a href="../lessons/0005-hash-luu-object.html">5</a></td></tr>
+  <tr><td><strong>WRONGTYPE</strong></td><td>Lỗi khi dùng lệnh không hợp kiểu value của key (vd <code>GET</code> một hash). Kiểm tra bằng <code>TYPE</code>.</td><td><a href="../lessons/0005-hash-luu-object.html">5</a></td></tr>
+  <tr><td><strong>List</strong></td><td>Danh sách string có thứ tự, nhanh ở hai đầu. Dùng làm hàng đợi, stack, "N cái gần nhất".</td><td><a href="../lessons/0006-list-hang-doi.html">6</a></td></tr>
+  <tr><td><strong>FIFO</strong></td><td>First in, first out: vào trước ra trước. List: <code>LPUSH</code> + <code>RPOP</code>.</td><td><a href="../lessons/0006-list-hang-doi.html">6</a></td></tr>
+  <tr><td><strong>Blocking (lệnh chờ)</strong></td><td>Lệnh như <code>BRPOP</code> giữ kết nối chờ tới khi có dữ liệu hoặc hết timeout. Chỉ kết nối đó chờ, server không bị chặn.</td><td><a href="../lessons/0006-list-hang-doi.html">6</a></td></tr>
+  <tr><td><strong>Set</strong></td><td>Tập string không trùng, không thứ tự. "Có X không?" trong O(1).</td><td><a href="../lessons/0007-set-tap-hop-duy-nhat.html">7</a></td></tr>
+  <tr><td><strong>Member</strong></td><td>Một phần tử của set.</td><td><a href="../lessons/0007-set-tap-hop-duy-nhat.html">7</a></td></tr>
+</table>
+</body>
+</html>
