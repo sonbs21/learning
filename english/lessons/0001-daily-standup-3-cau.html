@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 1 — Nói update daily standup trong 3 câu</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<div class="kicker">Bài 1 · Công việc · Nói · ~25 phút</div>
+<h1>Nói update daily standup trong 3 câu</h1>
+<p class="lead">Học xong bài này, bạn sẽ <strong>nói to được update standup của chính mình</strong> bằng tiếng Anh: hôm qua đã làm gì, hôm nay sẽ làm gì, và có vướng mắc gì không.</p>
+
+<h2>1. Daily standup là gì?</h2>
+<p><strong>Là gì:</strong> một cuộc họp ngắn hằng ngày (thường ≤ 15 phút), mỗi người cập nhật tiến độ cho cả team. Trong Scrum, tên chính thức là <em>Daily Scrum</em>.</p>
+<p><strong>Vì sao có:</strong> để team xem công việc có đang đi đúng hướng tới mục tiêu sprint không, và điều chỉnh kế hoạch sớm. <cite>(<a href="https://www.scrum.org/resources/what-is-a-daily-scrum">Scrum.org</a>)</cite></p>
+<p><strong>Khi nào dùng khung 3 câu:</strong> khi bạn cần nói nhanh, gọn — rất hợp với người mới nói tiếng Anh vì câu ngắn, cấu trúc lặp lại mỗi ngày.</p>
+<p><strong>Khi nào không:</strong> khi team muốn thảo luận sâu một vấn đề. Scrum Guide 2020 đã bỏ “3 câu hỏi bắt buộc” vì nó dễ biến cuộc họp thành báo cáo máy móc <cite>(<a href="https://www.scrum.org/resources/blog/three-daily-scrum-questions-wont-die-making-your-scrum-work-29">Scrum.org</a>)</cite>. Khung 3 câu là <em>điểm xuất phát</em> để bạn nói được, không phải luật.</p>
+
+<h2>2. Khung 3 câu — mỗi câu một thì</h2>
+<p>Điểm mấu chốt: <strong>mỗi phần dùng một thì khác nhau</strong>, vì nó nói về một thời điểm khác nhau.</p>
+<table>
+<tr><th>Phần</th><th>Thì</th><th>Mẫu câu</th><th></th></tr>
+<tr><td>Đã làm (hôm qua)</td><td>Quá khứ đơn: động từ + <b>-ed</b> (hoặc dạng bất quy tắc)</td><td class="en">Yesterday I <b>fixed</b> the login bug.</td><td><button class="say" data-text="Yesterday I fixed the login bug.">Nghe</button></td></tr>
+<tr><td>Sẽ làm (hôm nay)</td><td>Kế hoạch: <b>I'm going to</b> + động từ nguyên mẫu</td><td class="en">Today I'm <b>going to</b> review the API.</td><td><button class="say" data-text="Today I'm going to review the API.">Nghe</button></td></tr>
+<tr><td>Vướng mắc</td><td><b>I'm blocked by</b> + danh từ<br>hoặc <b>No blockers</b></td><td class="en">I'm <b>blocked by</b> the database access.<br>No blockers on my side.</td><td><button class="say" data-text="I'm blocked by the database access. No blockers on my side.">Nghe</button></td></tr>
+</table>
+<div class="box note">
+<b>Vì sao “going to” mà không phải “will”?</b> “Going to” dùng cho dự định đã có từ trước khi nói — đúng với kế hoạch trong ngày của bạn. “I'll…” cũng được dùng và không sai, nhưng “going to” an toàn hơn. <cite>(<a href="https://learnenglish.britishcouncil.org/free-resources/grammar/b1-b2/future-forms-will-be-going-present-continuous">British Council</a>)</cite><br>
+<b>Động từ bất quy tắc hay gặp:</b> do → <span class="en">did</span>, write → <span class="en">wrote</span>, have → <span class="en">had</span>, find → <span class="en">found</span>, make → <span class="en">made</span>.
+</div>
+
+<h2>3. Kiểm tra: câu nào đúng?</h2>
+<p>Chọn trước, rồi mới xem giải thích. Chọn sai cũng không sao — sai rồi sửa giúp nhớ lâu hơn.</p>
+
+<div class="q" data-why="Hôm qua = đã xong → quá khứ đơn: fix → fixed.">
+  <div class="prompt">① Bạn kể việc <b>hôm qua</b> đã làm xong:</div>
+  <div class="opts"><button>I fix the login bug.</button><button data-ok>I fixed the login bug.</button><button>I'm fixing the login bug.</button><button>I'll fix the login bug.</button></div>
+  <div class="fb" aria-live="polite"></div>
+</div>
+
+<div class="q" data-why="Kế hoạch hôm nay → going to + động từ nguyên mẫu (review, không có -ed hay -ing).">
+  <div class="prompt">② Bạn nói kế hoạch <b>hôm nay</b>:</div>
+  <div class="opts"><button>Today I going to review the API.</button><button>Today I'm going to reviewed the API.</button><button data-ok>Today I'm going to review the API.</button><button>Today I'm going to reviewing the API.</button></div>
+  <div class="fb" aria-live="polite"></div>
+</div>
+
+<div class="q" data-why="Cần đủ 3 phần: I'm (I am) + blocked + by. Thiếu 'm' hoặc thiếu -ed đều sai.">
+  <div class="prompt">③ Bạn đang bị chặn vì chưa có quyền vào database:</div>
+  <div class="opts"><button>I blocked by the database access.</button><button>I'm block by the database access.</button><button>I'm blocking by the database access.</button><button data-ok>I'm blocked by the database access.</button></div>
+  <div class="fb" aria-live="polite"></div>
+</div>
+
+<div class="q" data-why="'No blockers on my side' — ngắn, tự nhiên, rất hay dùng. Câu đúng ngữ pháp khác: 'I don't have any blockers'.">
+  <div class="prompt">④ Bạn không có vướng mắc gì:</div>
+  <div class="opts"><button data-ok>No blockers on my side.</button><button>I not have any blockers.</button><button>Blockers is not for me.</button><button>There is no block me.</button></div>
+  <div class="fb" aria-live="polite"></div>
+</div>
+
+<h2>4. Nghe: update của Minh</h2>
+<p>Bấm nghe <b>không nhìn chữ</b>. Có thể nghe lại tối đa 3 lần, rồi trả lời.</p>
+<p><button class="say" data-from="minh">Nghe update của Minh</button></p>
+
+<div class="q" data-why="“Today I'm going to write unit tests for the payment service.”">
+  <div class="prompt">⑤ Hôm nay Minh sẽ làm gì?</div>
+  <div class="opts"><button>Fix the login page</button><button>Finish the payment API</button><button>Review a pull request</button><button data-ok>Write some unit tests</button></div>
+  <div class="fb" aria-live="polite"></div>
+</div>
+<div class="q" data-why="“I'm blocked because I'm waiting for staging access from the DevOps team.” — chú ý: sau 'because' là một mệnh đề (có chủ ngữ + động từ), sau 'by' là danh từ.">
+  <div class="prompt">⑥ Minh đang bị chặn bởi điều gì?</div>
+  <div class="opts"><button>Waiting for code review</button><button data-ok>Waiting for staging access</button><button>Waiting for the designs</button><button>Waiting for test data</button></div>
+  <div class="fb" aria-live="polite"></div>
+</div>
+<details><summary>Xem lời thoại (sau khi đã trả lời)</summary>
+<p class="en" id="minh">Yesterday I finished the payment API and fixed two bugs on the login page. Today I'm going to write unit tests for the payment service. I'm blocked because I'm waiting for staging access from the DevOps team.</p>
+</details>
+
+<h2>5. Nói: update của chính bạn</h2>
+<p>Đây là kết quả chính của bài học. Viết về công việc <b>thật</b> của bạn — tự chia động từ, không chép mẫu.</p>
+<label for="done">Hôm qua bạn đã làm gì? (động từ ở quá khứ đơn, vd: <span class="en">added a new endpoint</span>)</label>
+<input type="text" id="done" placeholder="added a new endpoint for orders">
+<label for="next">Hôm nay bạn sẽ làm gì? (động từ nguyên mẫu, vd: <span class="en">write tests for it</span>)</label>
+<input type="text" id="next" placeholder="write tests for it">
+<label for="block">Vướng mắc? (danh từ sau “by”, để trống nếu không có)</label>
+<input type="text" id="block" placeholder="the missing API key">
+<p><button id="build">Ghép thành update</button></p>
+<blockquote class="en" id="mine" hidden></blockquote>
+<p id="actions" hidden>
+  <button class="say" data-from="mine">Nghe mẫu</button>
+  <button id="speak">🎙 Tôi nói — máy kiểm tra</button>
+</p>
+<div class="heard" id="heard" aria-live="polite"></div>
+<div class="box">
+<b>Luyện tập:</b> nghe mẫu 1 lần → nói theo 3 lần nhìn chữ → <b>che chữ đi</b> và nói 2 lần. Nếu được, ghi âm bằng điện thoại và nghe lại. Từ nào máy gạch đỏ: <a href="https://youglish.com/pronounce/blocked/english">tra trên YouGlish</a> để nghe người thật nói.
+</div>
+
+<h2>6. Ngày mai (để nhớ lâu)</h2>
+<p>Ngày mai, <b>trước khi mở lại bài này</b>, nói to update standup của ngày hôm đó — không nhìn gì cả. Rồi mới mở <a href="../reference/standup-phrases.html">tài liệu tóm tắt</a> để tự kiểm tra. Nhớ lại khi đã hơi quên là cách giúp nhớ lâu nhất.</p>
+
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://learnenglish.britishcouncil.org/free-resources/grammar/b1-b2/future-forms-will-be-going-present-continuous">British Council — Future forms: will, be going to, present continuous</a> (có bài tập miễn phí). Nghe thêm tiếng Anh công sở: <a href="https://www.bbc.co.uk/learningenglish">BBC Learning English — English at Work</a>.</p>
+
+<div class="box note">💬 <b>Có chỗ nào chưa rõ?</b> Hỏi mình ngay trong terminal — ví dụ: “Nói ‘em đang chờ review code’ thế nào?” hoặc dán update của bạn để mình sửa.</div>
+
+<nav class="course"><span>—</span><a href="../reference/standup-phrases.html">Tóm tắt: mẫu câu standup →</a></nav>
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/speech.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const clean = s => s.trim().replace(/[.\s]+$/, '');
+$('build').onclick = () => {
+  const done = clean($('done').value), next = clean($('next').value), block = clean($('block').value);
+  if (!done || !next) { $('heard').textContent = 'Điền ít nhất 2 ô đầu nhé.'; return; }
+  $('mine').textContent = `Yesterday I ${done}. Today I'm going to ${next}. ` + (block ? `I'm blocked by ${block}.` : 'No blockers on my side.');
+  $('mine').hidden = $('actions').hidden = false;
+  $('heard').textContent = '';
+};
+$('speak').onclick = () => Speech.check($('mine').textContent, $('heard'));
+</script>
+</body>
+</html>
