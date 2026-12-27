@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 6 — Lưu tiền: numeric hay float</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 6 — Lưu tiền: numeric hay float</h1>
+<p class="subtitle">Cùng một doanh thu, một kiểu số trả lời đúng, một kiểu số lệch 4.266.000 đồng.</p>
+<div class="meta"><span>~20 phút</span><span>Phần 3 · Thiết kế</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: vì sao <code>count(*) FILTER (WHERE …) / count(*)</code> ra 0, và sửa thế nào?
+<details><summary>Xem lại</summary><p>Hai <code>count</code> là bigint, chia nguyên bỏ phần thập phân. Sửa: <code>100.0 * …</code> hoặc <code>::numeric</code> trước khi chia. (<a href="0005-filter-va-having.html">Bài 5</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Chọn đúng kiểu cho cột tiền, và giải thích được vì sao trong phỏng vấn.</li>
+<li>Thấy tận mắt sai số của <code>real</code>/<code>double precision</code> trên dữ liệu thật.</li>
+<li>Đọc được <code>numeric(p, s)</code>: làm tròn khi nào, báo lỗi khi nào.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Hai cách ghi số tiền vào sổ. Kế toán A ghi <em>từng chữ số</em> bằng bút mực: 38.400 là 3-8-4-0-0, không hơn không kém. Kế toán B ghi bằng thước đo có vạch chia nhị phân: rất nhanh, đo được cả số cực lớn lẫn cực nhỏ, nhưng có những số nằm <em>giữa hai vạch</em> — như 0,1 — nên B ghi số gần nhất. Cộng nhiều lần, những phần lệch nhỏ cộng dồn lại.
+<br><br>
+A = <code>numeric</code>. B = <code>real</code> / <code>double precision</code> (float).
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">numeric(p, s)</span>: số thập phân <em>chính xác</em>, lưu từng chữ số. <code>p</code> = tổng số chữ số, <code>s</code> = số chữ số sau dấu phẩy. Cột <code>price</code> của lab là <code>numeric(12,0)</code>.<a class="cite" href="https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Tiền và các đại lượng cần đúng tuyệt đối không chấp nhận "gần đúng". Docs: numeric "đặc biệt được khuyên dùng để lưu số tiền và các đại lượng cần chính xác".</dd>
+<dt>Dùng khi</dt><dd>Tiền, số lượng có phần lẻ cần chính xác (cân nặng tính phí, tỷ giá), mọi thứ sẽ được cộng dồn và đối soát.</dd>
+<dt>Không dùng khi</dt><dd>Số đếm nguyên (số lượng, id) → <code>integer</code>/<code>bigint</code> nhanh hơn. Đo đạc khoa học, toạ độ, điểm số ML → float là đúng việc. Docs cũng nói rõ: tính toán numeric chậm hơn nhiều so với số nguyên và float.</dd>
+</dl>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">real / double precision</span> (float4 / float8): số dấu phẩy động theo chuẩn IEEE 754. Docs gọi chúng là kiểu "không chính xác": một số giá trị "được lưu dưới dạng xấp xỉ".<a class="cite" href="https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Cần tính nhanh trên phần cứng với dải giá trị rất rộng (khoảng 1E-307 đến 1E+308), chấp nhận sai số nhỏ.</dd>
+<dt>Dùng khi</dt><dd>Đại lượng đo đạc vốn đã có sai số: nhiệt độ, toạ độ GPS, kết quả thống kê.</dd>
+<dt>Không dùng khi</dt><dd>Tiền. Docs: "nếu cần lưu trữ và tính toán chính xác (ví dụ số tiền), hãy dùng kiểu numeric".</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql</code></pre>
+
+<h3>Bước 1 — Phép cộng nổi tiếng nhất</h3>
+<p><strong>Đoán trước:</strong> <code>0.1 + 0.2 = 0.3</code> đúng hay sai?</p>
+<pre><code>SELECT 0.1::float8 + 0.2::float8         AS f,
+       0.1::float8 + 0.2::float8 = 0.3   AS f_eq,
+       0.1::numeric + 0.2                AS n,
+       0.1::numeric + 0.2 = 0.3          AS n_eq;</code></pre>
+<div class="expect">
+<pre class="out">          f          | f_eq |  n  | n_eq
+---------------------+------+-----+------
+ 0.30000000000000004 | f    | 0.3 | t</pre>
+</div>
+<p>0,1 không biểu diễn chính xác được trong hệ nhị phân (giống 1/3 = 0,333… trong hệ thập phân). <code>float8</code> lưu số gần nhất, và phần lệch lộ ra sau phép cộng. <code>::float8</code> nghĩa là ép sang kiểu <code>double precision</code>.</p>
+
+<h3>Bước 2 — Sai số cộng dồn</h3>
+<pre><code>SELECT sum(0.1::float8)  AS tong_float,
+       sum(0.1::numeric) AS tong_numeric
+FROM generate_series(1, 10);</code></pre>
+<div class="expect">
+<pre class="out">     tong_float     | tong_numeric
+--------------------+--------------
+ 0.9999999999999999 |          1.0</pre>
+</div>
+<p><code>generate_series(1, 10)</code> sinh ra 10 dòng. Mười lần 0,1 nhưng tổng float không bằng 1. Hãy tưởng tượng đây là 10 khoản phí 0,1 USD; code đối soát kiểm tra <code>tong = 1</code> sẽ báo sai.</p>
+
+<h3>Bước 3 — Trên dữ liệu thật: tổng doanh thu</h3>
+<p><strong>Đoán trước:</strong> tính tổng doanh thu toàn bộ 249.758 dòng hàng bằng ba kiểu. Kiểu nào lệch?</p>
+<pre><code>SELECT sum(quantity * unit_price)            AS doanh_thu_numeric,
+       sum((quantity * unit_price)::float8)  AS doanh_thu_float8,
+       sum((quantity * unit_price)::real)    AS doanh_thu_real
+FROM order_items;</code></pre>
+<div class="expect">
+<pre class="out"> doanh_thu_numeric | doanh_thu_float8 | doanh_thu_real
+-------------------+------------------+----------------
+      130750214000 |     130750214000 |  1.3075448e+11</pre>
+</div>
+<ul>
+<li><code>numeric</code>: 130.750.214.000 đồng — đúng tuyệt đối.</li>
+<li><code>float8</code>: cũng đúng <em>ở đây</em>. Giá ở lab là số nguyên (không có lẻ đồng) và ít chữ số hơn nhiều so với khoảng 15 chữ số chính xác của float8. Đừng vì thế mà yên tâm: bước 2 cho thấy chỉ cần có phần lẻ là hỏng.</li>
+<li><code>real</code>: 1,3075448 × 10<sup>11</sup> = 130.754.480.000 — <strong>lệch 4.266.000 đồng</strong>. <code>real</code> chỉ đảm bảo khoảng 6 chữ số có nghĩa; doanh thu có 12 chữ số.<a class="cite" href="https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT">[docs]</a></li>
+</ul>
+<p>Kiểm chứng giới hạn của <code>real</code> bằng một số nguyên:</p>
+<pre><code>SELECT 16777217::real AS r, 16777217::float8 AS d;</code></pre>
+<div class="expect">
+<pre class="out">       r       |    d
+---------------+----------
+ 1.6777216e+07 | 16777217</pre>
+</div>
+<p>16.777.217 (= 2<sup>24</sup> + 1) đi vào <code>real</code> rồi đi ra thành 16.777.216. Ngay cả số nguyên cũng không an toàn khi đủ lớn.</p>
+
+<h3>Bước 4 — <code>numeric(p, s)</code> làm tròn và chặn tràn</h3>
+<p><strong>Đoán trước:</strong> cột <code>numeric(12,0)</code> nhận giá trị 1234,5 thì lưu thành gì? Nhận 1.000.000.000.000 (13 chữ số) thì sao?</p>
+<pre><code>CREATE TEMP TABLE gia_thu (gia numeric(12,0));
+INSERT INTO gia_thu VALUES (1234.5);
+SELECT * FROM gia_thu;
+INSERT INTO gia_thu VALUES (1000000000000);</code></pre>
+<div class="expect">
+<pre class="out">CREATE TABLE
+INSERT 0 1
+ gia
+------
+ 1235
+(1 row)
+
+ERROR:  numeric field overflow
+DETAIL:  A field with precision 12, scale 0 must round to an absolute value less than 10^12.</pre>
+</div>
+<ul>
+<li><code>TEMP TABLE</code> — bảng tạm, tự biến mất khi bạn thoát psql. Dùng để thử nghiệm mà không đụng dữ liệu cửa hàng.</li>
+<li><code>1234.5</code> → <code>1235</code>: phần lẻ vượt <code>s = 0</code> bị <em>làm tròn</em> âm thầm, không báo lỗi. Nếu cửa hàng cần lẻ hào, khai báo <code>numeric(14,2)</code> chứ đừng trông chờ làm tròn.</li>
+<li><code>numeric field overflow</code> — "tràn trường số". <code>DETAIL</code>: "trường có độ chính xác 12, scale 0 phải làm tròn thành giá trị tuyệt đối nhỏ hơn 10^12". Phần nguyên vượt giới hạn thì server <em>từ chối</em> — tốt hơn nhiều so với lưu sai.</li>
+</ul>
+
+<h3>Bước 5 — Còn kiểu <code>money</code>?</h3>
+<p>PostgreSQL có kiểu <code>money</code>, nhưng số chữ số thập phân và cách hiển thị phụ thuộc thiết lập <code>lc_monetary</code> của database; docs cảnh báo nạp dump sang database có <code>lc_monetary</code> khác có thể không chạy.<a class="cite" href="https://www.postgresql.org/docs/current/datatype-money.html">[docs]</a> Trên lab:</p>
+<pre><code>SELECT 1.1::money;</code></pre>
+<div class="expect">
+<pre class="out"> money
+-------
+ $1.10</pre>
+</div>
+<p>Ký hiệu đô la xuất hiện vì locale của container. Kết luận thực dụng: dùng <code>numeric</code>, và lưu mã tiền tệ (<code>'VND'</code>, <code>'USD'</code>) ở một cột riêng nếu cần.</p>
+</div>
+
+<div class="remember">
+Tiền → <code>numeric(p, s)</code> (phía Java: <code>BigDecimal</code>). Float (<code>real</code>, <code>double precision</code>) lưu gần đúng; <code>real</code> chỉ khoảng 6 chữ số có nghĩa. <code>numeric(p, s)</code> làm tròn phần lẻ vượt <code>s</code> mà không báo, nhưng báo lỗi khi phần nguyên tràn.
+</div>
+
+<h2>Tóm tắt</h2>
+<table>
+<tr><th>Dữ liệu</th><th>Kiểu nên dùng</th><th>Java</th></tr>
+<tr><td>Tiền, giá, phí</td><td><code>numeric(p, s)</code></td><td><code>BigDecimal</code></td></tr>
+<tr><td>Số lượng, đếm</td><td><code>integer</code></td><td><code>int</code> / <code>Integer</code></td></tr>
+<tr><td>Id, số rất lớn</td><td><code>bigint</code></td><td><code>long</code> / <code>Long</code></td></tr>
+<tr><td>Đo đạc, toạ độ, thống kê</td><td><code>double precision</code></td><td><code>double</code></td></tr>
+<tr><td>Hầu như không bao giờ</td><td><code>real</code>, <code>money</code></td><td>—</td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/kieu-du-lieu.html">reference/kieu-du-lieu.html</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l6"></div>
+<script type="application/json" id="q-l6">[
+{"q":"Phỏng vấn hỏi: \"Cột giá sản phẩm nên dùng kiểu gì trong PostgreSQL?\" Câu trả lời tốt nhất?","options":["double precision vì tính toán nhanh","numeric vì lưu chính xác từng chữ số","real vì tiết kiệm được dung lượng","money vì sinh ra để lưu tiền tệ"],"answer":1,"why":"Docs khuyên numeric cho số tiền. Float lưu gần đúng; money phụ thuộc lc_monetary."},
+{"q":"Cột <code>numeric(10,2)</code> nhận giá trị <code>12.345</code>. Kết quả?","options":["Báo lỗi vì vượt quá scale 2","Lưu nguyên giá trị 12.345","Lưu thành 12.35 sau khi làm tròn","Lưu thành 12.34 sau khi cắt bỏ"],"answer":2,"why":"Phần lẻ vượt scale bị làm tròn âm thầm (đã chạy: <code>12.345::numeric(12,2)</code> → 12.35). Chỉ phần nguyên tràn mới báo lỗi."},
+{"q":"Vì sao <code>sum((quantity * unit_price)::float8)</code> trên lab vẫn ra đúng?","options":["Vì float8 luôn cộng chính xác","Vì PostgreSQL tự đổi sang numeric","Vì giá là số nguyên, đủ nhỏ","Vì hàm sum có cơ chế sửa sai số"],"answer":2,"why":"Số nguyên có ít hơn khoảng 15 chữ số được float8 biểu diễn chính xác. Có phần lẻ như 0.1 là sai số xuất hiện (bước 2)."},
+{"q":"(Ôn bài 5) Điều kiện <code>count(*) &gt; 20</code> để lọc khách có trên 20 đơn đặt ở đâu?","options":["WHERE","ON","FILTER","HAVING"],"answer":3,"why":"Điều kiện trên aggregate lọc nhóm → HAVING."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Không chạy, đoán: <code>SELECT 1234.5::numeric(12,0) AS a, 1234.5::float8::int AS c;</code> ra hai số nào? Gợi ý: hai kiểu dùng <em>hai quy tắc làm tròn khác nhau</em> khi gặp đúng ,5. Gửi dự đoán trong chat rồi chạy.</li>
+<li>Câu hỏi nghĩ (phỏng vấn): app Spring của bạn map cột <code>price numeric(12,0)</code> sang field <code>double price</code> trong entity. Điều gì có thể sai, và sửa thế nào?</li>
+</ol>
+<details>
+<summary>Đáp án câu 1 (đã chạy thật)</summary>
+<pre class="out">  a   |  c
+------+------
+ 1235 | 1234</pre>
+<p><code>numeric</code> làm tròn ,5 ra xa số 0 (1234,5 → 1235). Ép <code>float8</code> sang <code>int</code> làm tròn ,5 về số <em>chẵn</em> gần nhất (1234,5 → 1234; 1235,5 → 1236). Hai cột tiền cùng giá trị nhưng khác kiểu có thể lệch nhau 1 đồng sau khi làm tròn.</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/datatype-numeric.html">PostgreSQL docs — Numeric Types</a>, các mục 8.1.2 (Arbitrary Precision Numbers) và 8.1.3 (Floating-Point Types).</p>
+<p class="ask">Muốn biết thêm về cách JDBC map <code>numeric</code> sang <code>BigDecimal</code>, hay vì sao float lại lệch? Hỏi mình trong chat.</p>
+
+<div class="footer-nav">
+<span><a href="0005-filter-va-having.html">← Bài 5</a></span>
+<span><a href="0007-timestamptz-va-mui-gio.html">Bài 7 →</a></span>
+</div>
+</body>
+</html>

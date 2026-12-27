@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 1 — psql: nói chuyện với server PostgreSQL</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 1 — psql: nói chuyện với server PostgreSQL</h1>
+<p class="subtitle">Dựng phòng lab có dữ liệu cửa hàng, rồi phân biệt việc nào do psql tự làm, việc nào do server làm.</p>
+<div class="meta"><span>~25 phút</span><span>Phần 1 · Môi trường</span><span>Lab: <code>lab/</code></span></div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Bật được một server PostgreSQL 19 có sẵn 100.000 đơn hàng mẫu.</li>
+<li>Dùng <code>psql</code> để xem bảng, xem cấu trúc bảng, đo thời gian query.</li>
+<li>Nói được <em>ai</em> xử lý một dòng lệnh: psql (lệnh bắt đầu bằng <code>\</code>) hay server (SQL).</li>
+</ul>
+</div>
+
+<h2>Vì sao bắt đầu từ đây</h2>
+<p>Toàn bộ khoá học — tối ưu query, transaction, phỏng vấn — đều làm trên một công cụ: <code>psql</code>. Trong phỏng vấn và khi xử lý sự cố production, thường bạn chỉ có một cửa sổ terminal và psql, không có giao diện đồ hoạ. Hiểu rõ psql làm gì và server làm gì sẽ giúp bạn đọc lỗi đúng chỗ.</p>
+
+<div class="analogy">
+Bạn gọi điện thoại cho kho hàng. Câu "đếm giúp tôi số đơn đã giao" được truyền qua điện thoại tới kho, nhân viên kho đếm rồi đọc lại kết quả. Còn "phóng to chữ trên màn hình" hay "bật đồng hồ bấm giờ" thì điện thoại tự làm, kho không hề biết.
+<br><br>
+Điện thoại = <code>psql</code>. Kho = server PostgreSQL. Câu hỏi gửi đi = SQL. Nút trên điện thoại = lệnh bắt đầu bằng <code>\</code>.
+</div>
+
+<h2>Ba khái niệm của bài</h2>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Server PostgreSQL</span>: một chương trình chạy nền, giữ dữ liệu trên đĩa và nhận câu SQL qua mạng (mặc định cổng 5432). Ở lab, nó chạy trong container Docker <code>pg-learn</code>.</dd>
+<dt>Sinh ra vì</dt><dd>Nhiều chương trình (app Spring, psql, công cụ backup) cần đọc ghi cùng một dữ liệu an toàn cùng lúc. Một tiến trình trung tâm giữ dữ liệu và điều phối truy cập.</dd>
+<dt>Dùng khi</dt><dd>Luôn luôn — mọi câu SQL đều được server phân tích, lập kế hoạch và thực thi.</dd>
+<dt>Không dùng khi</dt><dd>Không thể "bỏ qua" server; nhưng việc <em>hiển thị</em> kết quả không phải việc của server.</dd>
+</dl>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">psql</span>: chương trình client dòng lệnh chính thức của PostgreSQL. Nó gửi SQL tới server và in kết quả ra màn hình.<a class="cite" href="https://www.postgresql.org/docs/current/app-psql.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Cần một công cụ luôn có sẵn, chạy được qua SSH, dùng được trong script, để thao tác với server.</dd>
+<dt>Dùng khi</dt><dd>Khám phá schema, chạy thử query, đọc <code>EXPLAIN</code>, chạy file migration, xử lý sự cố.</dd>
+<dt>Không dùng khi</dt><dd>Cần xem trực quan sơ đồ quan hệ lớn — lúc đó DBeaver/pgAdmin tiện hơn. (Nhưng chúng cũng chỉ là client khác, gửi SQL như psql.)</dd>
+</dl>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Meta-command</span> (lệnh gạch chéo): mọi dòng bắt đầu bằng <code>\</code> không có ngoặc kép. Theo docs: "là meta-command của psql, <em>được psql tự xử lý</em>".<a class="cite" href="https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-META-COMMANDS">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Những việc hay làm (liệt kê bảng, xem cột, bật đo giờ) mà viết bằng SQL thì rất dài.</dd>
+<dt>Dùng khi</dt><dd>Gõ tay trong psql để khám phá và cấu hình hiển thị.</dd>
+<dt>Không dùng khi</dt><dd>Trong code Java/JDBC — server không hiểu <code>\dt</code>. App phải gửi SQL thật.</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+
+<div class="lab">
+<h3>Bước 1 — Bật phòng lab</h3>
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+docker compose up -d</code></pre>
+<div class="expect">
+<pre class="out"> Container pg-learn Created
+ Container pg-learn Starting
+ Container pg-learn Started</pre>
+</div>
+<p>Lần đầu, server chạy file <code>seed/01-shop.sql</code> để tạo 4 bảng và dữ liệu mẫu. Việc này mất khoảng 20–30 giây. Nếu bước 2 báo lỗi kết nối, đợi thêm một chút rồi thử lại.</p>
+<p>Cổng là <strong>5433</strong> (không phải 5432) để không đụng Postgres khác trên máy bạn.</p>
+
+<h3>Bước 2 — Mở psql</h3>
+<pre><code>source env.sh
+psql</code></pre>
+<p><code>env.sh</code> đặt sẵn các biến <code>PGHOST</code>, <code>PGPORT</code>, <code>PGUSER</code>, <code>PGPASSWORD</code>, <code>PGDATABASE</code>. Mọi client dùng thư viện libpq (psql, pg_dump…) đều tự đọc các biến này, nên bạn không phải gõ <code>-h localhost -p 5433 -U postgres shop</code>.<a class="cite" href="https://www.postgresql.org/docs/current/libpq-envars.html">[docs]</a></p>
+<div class="expect">
+<pre class="out">psql (19.0 (Ubuntu 19.0-2.pgdg24.04+1))
+Type "help" for help.
+
+shop=#</pre>
+</div>
+<ul>
+<li><code>psql (19.0 (Ubuntu …))</code> — phiên bản <em>của psql</em> trên máy bạn. Nếu server khác phiên bản, psql sẽ in thêm dòng cảnh báo; ở đây cả hai đều là 19 nên không có.</li>
+<li><code>shop=#</code> — dấu nhắc: <code>shop</code> là database đang kết nối, <code>#</code> nghĩa là bạn đang là superuser (user thường thấy <code>&gt;</code>).</li>
+</ul>
+<p class="callout"><strong>Lưu ý về PGPASSWORD</strong> Docs khuyên không dùng biến này ở máy thật vì user khác có thể thấy biến môi trường qua <code>ps</code>; cách đúng là file <code>~/.pgpass</code>. Ở lab học thì chấp nhận được.</p>
+
+<h3>Bước 3 — Có những bảng nào? (<code>\dt</code>)</h3>
+<p><strong>Đoán trước:</strong> seed tạo 4 bảng của cửa hàng. Bạn đoán tên chúng là gì?</p>
+<pre><code>\dt</code></pre>
+<div class="expect">
+<pre class="out">             List of tables
+ Schema |    Name     | Type  |  Owner
+--------+-------------+-------+----------
+ public | customers   | table | postgres
+ public | order_items | table | postgres
+ public | orders      | table | postgres
+ public | products    | table | postgres
+(4 rows)</pre>
+</div>
+<ul>
+<li><code>Schema public</code> — schema là "thư mục" chứa bảng bên trong một database. Không chỉ định gì thì bảng nằm ở <code>public</code>.</li>
+<li><code>Owner postgres</code> — role sở hữu bảng. Role và quyền sẽ học ở phần bảo mật.</li>
+</ul>
+
+<h3>Bước 4 — Bảng <code>orders</code> trông thế nào? (<code>\d tên_bảng</code>)</h3>
+<pre><code>\d orders</code></pre>
+<div class="expect">
+<pre class="out">                                    Table "public.orders"
+   Column    |           Type           | Collation | Nullable |           Default
+-------------+--------------------------+-----------+----------+------------------------------
+ id          | bigint                   |           | not null | generated always as identity
+ customer_id | bigint                   |           | not null |
+ status      | text                     |           | not null |
+ created_at  | timestamp with time zone |           | not null |
+Indexes:
+    "orders_pkey" PRIMARY KEY, btree (id)
+Check constraints:
+    "orders_status_check" CHECK (status = ANY (ARRAY['pending'::text, 'paid'::text, 'shipped'::text, 'cancelled'::text]))
+Foreign-key constraints:
+    "orders_customer_id_fkey" FOREIGN KEY (customer_id) REFERENCES customers(id)
+Referenced by:
+    TABLE "order_items" CONSTRAINT "order_items_order_id_fkey" FOREIGN KEY (order_id) REFERENCES orders(id)</pre>
+</div>
+<p>Đọc từ trên xuống:</p>
+<ul>
+<li><code>generated always as identity</code> — id tự tăng, cách chuẩn SQL (thay cho kiểu <code>serial</code> cũ).</li>
+<li><code>Indexes: "orders_pkey" PRIMARY KEY, btree (id)</code> — khoá chính <em>tự động</em> tạo một index B-tree. Bảng này <strong>chưa có index nào khác</strong>; đó là cố ý, để các bài về hiệu năng tự thêm và đo.</li>
+<li><code>Check constraints</code> — server từ chối mọi <code>status</code> ngoài 4 giá trị này. Bạn viết <code>IN (...)</code> trong seed, Postgres lưu lại dưới dạng <code>= ANY (ARRAY[...])</code> — cùng ý nghĩa.</li>
+<li><code>Foreign-key constraints</code> — mỗi đơn phải trỏ tới một khách hàng có thật.</li>
+<li><code>Referenced by</code> — chiều ngược lại: bảng <code>order_items</code> đang trỏ vào <code>orders</code>.</li>
+</ul>
+
+<h3>Bước 5 — Câu SQL đầu tiên, viết trên nhiều dòng</h3>
+<p><strong>Đoán trước:</strong> trong 100.000 đơn, trạng thái nào nhiều nhất? Và khi bạn nhấn Enter ở cuối dòng thứ nhất (chưa có <code>;</code>), dấu nhắc sẽ ra sao?</p>
+<pre><code>SELECT status, count(*)
+FROM orders
+GROUP BY status
+ORDER BY 2 DESC;</code></pre>
+<p>Sau mỗi Enter giữa chừng, dấu nhắc đổi từ <code>shop=#</code> thành <code>shop-#</code>. Dấu <code>-</code> nghĩa là: "câu lệnh chưa xong, tôi đang chờ thêm". psql chỉ gửi câu lên server khi gặp dấu <code>;</code>.</p>
+<div class="expect">
+<pre class="out">  status   | count
+-----------+-------
+ shipped   | 42754
+ paid      | 28473
+ cancelled | 14439
+ pending   | 14334
+(4 rows)</pre>
+</div>
+<p>Số của bạn phải <em>giống hệt</em>: seed dùng <code>setseed(0.42)</code> nên dữ liệu ngẫu nhiên nhưng cố định. Nếu khác, nghĩa là seed chưa chạy xong hoặc bị chạy lại.</p>
+<p>Nếu kết quả dài hơn màn hình, psql mở trình xem trang và hiện <code>(END)</code> ở cuối; nhấn <kbd>q</kbd> để thoát.</p>
+
+<h3>Bước 6 — Đo thời gian (<code>\timing</code>)</h3>
+<pre><code>\timing on
+SELECT status, count(*) FROM orders GROUP BY status ORDER BY 2 DESC;</code></pre>
+<div class="expect">
+<pre class="out">Timing is on.
+  status   | count
+-----------+-------
+ shipped   | 42754
+ ...
+(4 rows)
+
+Time: 9.254 ms</pre>
+</div>
+<p>Con số của bạn sẽ khác (phụ thuộc máy). Đây là thời gian <em>psql đo</em>, từ lúc gửi câu đến lúc nhận đủ kết quả — gồm cả đường mạng. Server không biết bạn đang bấm giờ. Từ giờ hãy để <code>\timing on</code>: phần tối ưu hiệu năng sẽ cần so sánh trước–sau.</p>
+
+<h3>Bước 7 — Xem một dòng có nhiều cột (<code>\x</code>)</h3>
+<pre><code>\x
+SELECT * FROM customers WHERE id = 1;
+\x</code></pre>
+<div class="expect">
+<pre class="out">Expanded display is on.
+-[ RECORD 1 ]-----------------------------
+id         | 1
+email      | user1@example.com
+full_name  | Hoàng Dũng
+city       | Cần Thơ
+created_at | 2024-02-15 00:34:35.634295+00
+
+Expanded display is off.</pre>
+</div>
+<p>Chế độ mở rộng in mỗi cột trên một dòng — rất tiện khi bảng có nhiều cột. Gõ <code>\x</code> lần nữa để tắt. (Dòng <code>Time:</code> cũng sẽ hiện nếu bạn còn bật <code>\timing</code>.)</p>
+<p>Để ý <code>+00</code> ở cuối thời gian: đó là múi giờ của phiên làm việc (container mặc định UTC). Kiểu <code>timestamptz</code> sẽ có bài riêng.</p>
+
+<h3>Bước 8 — Nhìn trộm: <code>\dt</code> thực ra gửi gì?</h3>
+<p><strong>Đoán trước:</strong> server không hiểu <code>\dt</code>. Vậy làm sao psql biết danh sách bảng?</p>
+<pre><code>\set ECHO_HIDDEN on
+\dt
+\set ECHO_HIDDEN off</code></pre>
+<div class="expect">
+<pre class="out">/**** INTERNAL QUERY ****/
+/* Get matching relations */
+SELECT n.nspname as "Schema",
+  c.relname as "Name",
+  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' ... END as "Type",
+  pg_catalog.pg_get_userbyid(c.relowner) as "Owner"
+FROM pg_catalog.pg_class c
+     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
+WHERE c.relkind IN ('r','p','')
+      AND n.nspname &lt;&gt; 'pg_catalog'
+      AND n.nspname !~ '^pg_toast'
+      AND n.nspname &lt;&gt; 'information_schema'
+  AND pg_catalog.pg_table_is_visible(c.oid)
+ORDER BY 1,2;
+/************************/
+
+             List of tables
+ Schema |    Name     | Type  |  Owner
+ ...</pre>
+</div>
+<p>Đây là điểm mấu chốt của bài: <strong>meta-command là psql tự viết một câu SQL hộ bạn</strong>, gửi lên server, rồi trình bày kết quả cho đẹp. Câu SQL đó đọc các bảng <span class="term">system catalog</span> — <code>pg_class</code> (mọi bảng, index, view…), <code>pg_namespace</code> (các schema) — nơi PostgreSQL tự lưu mô tả về chính nó.<a class="cite" href="https://www.postgresql.org/docs/current/catalogs.html">[docs]</a></p>
+<p>Docs gọi đúng tên công dụng này: "dùng để nghiên cứu hoạt động bên trong của psql".<a class="cite" href="https://www.postgresql.org/docs/current/app-psql.html">[docs]</a> Khi phỏng vấn hỏi "làm sao biết bảng có những index nào bằng SQL", câu trả lời nằm ngay đây.</p>
+
+<h3>Bước 9 — Hai loại lỗi, hai người báo</h3>
+<p><strong>Đoán trước:</strong> hai lệnh dưới đây đều sai. Lỗi nào do psql báo, lỗi nào do server báo?</p>
+<pre><code>\dt khongco
+SELEC 1;</code></pre>
+<div class="expect">
+<pre class="out">Did not find any tables named "khongco".
+ERROR:  syntax error at or near "SELEC"
+LINE 1: SELEC 1;
+        ^</pre>
+</div>
+<ul>
+<li><code>Did not find any tables named "khongco".</code> — "Không tìm thấy bảng nào tên khongco". Đây là psql: nó gửi câu hỏi catalog, server trả về 0 dòng (không có lỗi gì cả), và psql tự viết thông báo này.</li>
+<li><code>ERROR:  syntax error at or near "SELEC"</code> — "lỗi cú pháp tại hoặc gần chữ SELEC". Đây là <em>server</em> báo, nhận ra qua tiền tố <code>ERROR:</code> viết hoa. <code>LINE 1:</code> và dấu <code>^</code> chỉ chỗ server bắt đầu không hiểu.</li>
+</ul>
+
+<h3>Bước 10 — Thoát</h3>
+<pre><code>\q</code></pre>
+<p>Server vẫn chạy nền. Tắt khi không học: <code>docker compose down</code> (dữ liệu được giữ). Muốn làm lại dữ liệu từ đầu: <code>docker compose down -v</code> rồi <code>up -d</code>.</p>
+</div>
+
+<div class="remember">
+Dòng bắt đầu bằng <code>\</code> do <strong>psql</strong> xử lý (nhiều khi nó tự viết SQL đọc <code>pg_catalog</code> rồi gửi đi). Mọi thứ còn lại là SQL, chỉ được gửi khi gặp <code>;</code>, và do <strong>server</strong> xử lý. Lỗi có tiền tố <code>ERROR:</code> là của server.
+</div>
+
+<h2>Tóm tắt lệnh</h2>
+<table>
+<tr><th>Lệnh</th><th>Làm gì</th><th>Ai xử lý</th></tr>
+<tr><td><code>\dt</code></td><td>Liệt kê bảng</td><td>psql (gửi SQL đọc catalog)</td></tr>
+<tr><td><code>\d tên</code> / <code>\d+ tên</code></td><td>Cấu trúc bảng / thêm chi tiết</td><td>psql (gửi nhiều câu SQL)</td></tr>
+<tr><td><code>\timing on</code></td><td>Đo thời gian mỗi câu</td><td>psql (thuần client)</td></tr>
+<tr><td><code>\x</code></td><td>Bật/tắt hiển thị mở rộng</td><td>psql (thuần client)</td></tr>
+<tr><td><code>\set ECHO_HIDDEN on</code></td><td>In câu SQL ẩn sau meta-command</td><td>psql</td></tr>
+<tr><td><code>\q</code></td><td>Thoát</td><td>psql</td></tr>
+<tr><td><code>SELECT …;</code></td><td>Truy vấn</td><td>server</td></tr>
+</table>
+<p>Bảng đầy đủ hơn: <a href="../reference/psql.html">reference/psql.html</a>. Thuật ngữ: <a href="../reference/glossary.html">reference/glossary.html</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l1"></div>
+<script type="application/json" id="q-l1">[
+{"q":"Bạn gõ <code>SELECT count(*)</code>, nhấn Enter, và dấu nhắc thành <code>shop-#</code>. Chuyện gì đang xảy ra?","options":["Server đang chạy câu lệnh rất chậm","psql chờ thêm vì chưa gặp dấu chấm phẩy","Server báo lỗi cú pháp cho câu lệnh này","psql đã chuyển sang chế độ hiển thị mở rộng"],"answer":1,"why":"Dấu <code>-</code> trong dấu nhắc nghĩa là câu lệnh chưa kết thúc. psql chỉ gửi lên server khi gặp <code>;</code>."},
+{"q":"Một bạn viết <code>stmt.execute(\"\\\\dt\")</code> trong JDBC để lấy danh sách bảng. Kết quả?","options":["Lỗi, vì server không hiểu lệnh gạch chéo","Chạy được nhưng chỉ trả về tên của bảng","Chạy được giống hệt như khi gõ trong psql","Chạy được nếu đã bật ECHO_HIDDEN từ trước"],"answer":0,"why":"Meta-command do psql xử lý; server chỉ nhận SQL. Muốn danh sách bảng trong code, hãy query <code>pg_catalog.pg_class</code> hoặc <code>information_schema.tables</code>."},
+{"q":"Lệnh nào hoàn toàn <em>không</em> gửi gì lên server?","options":["<code>\\dt</code> để liệt kê các bảng","<code>\\d orders</code> để xem cấu trúc","<code>\\x</code> để bật hiển thị mở rộng","<code>SELECT 1;</code> để kiểm tra kết nối"],"answer":2,"why":"<code>\\x</code> chỉ đổi cách psql in kết quả. <code>\\dt</code> và <code>\\d</code> đều gửi SQL đọc catalog (bạn đã thấy ở bước 8)."},
+{"q":"Thông báo nào chắc chắn đến từ <em>server</em>?","options":["<code>Did not find any tables named \"x\".</code>","<code>Expanded display is on.</code>","<code>Timing is on.</code>","<code>ERROR:  syntax error at or near \"x\"</code>"],"answer":3,"why":"Tiền tố <code>ERROR:</code> là lỗi server gửi về. Ba dòng còn lại do psql tự in."}
+]</script>
+
+<h2>Bài kiểm tra xếp lớp</h2>
+<p>Bạn tự nhận SQL "khá vững". 8 câu dưới đây trải từ cơ bản đến các phần sau của khoá. <strong>Sai cũng hoàn toàn bình thường</strong> — mục đích là để mình biết nên dạy kỹ phần nào và lướt phần nào. Làm xong, hãy báo lại cho mình điểm và những câu sai (hoặc câu đúng nhưng đoán mò).</p>
+<div class="quiz" data-quiz="q-xep-lop"></div>
+<script type="application/json" id="q-xep-lop">
+[
+{
+"q": "<code>SELECT NULL = NULL;</code> trả về gì?",
+"options": [
+"<code>true</code>, vì hai giá trị giống nhau",
+"<code>false</code>, vì NULL không bằng gì",
+"<code>NULL</code>, vì so sánh với NULL",
+"Báo lỗi vì không được so sánh NULL"
+],
+"answer": 2,
+"why": "So sánh bất kỳ với NULL cho ra NULL (\"không biết\"). Muốn kiểm tra dùng <code>IS NULL</code> hoặc <code>IS NOT DISTINCT FROM</code>. Đã chạy thật: cột <code>eq</code> trống."
+},
+{
+"q": "Cột <code>x</code> có các giá trị 1, NULL, 3. <code>count(*)</code> và <code>count(x)</code> lần lượt là?",
+"options": [
+"3 và 2",
+"3 và 3",
+"2 và 2",
+"2 và 3"
+],
+"answer": 0,
+"why": "<code>count(*)</code> đếm dòng; <code>count(x)</code> bỏ qua dòng có x là NULL. Đã chạy thật: 3 và 2."
+},
+{
+"q": "<code>FROM customers c LEFT JOIN orders o ON o.customer_id = c.id WHERE o.status = 'paid'</code> — điều gì xảy ra với khách chưa có đơn nào?",
+"options": [
+"Vẫn có trong kết quả với cột đơn NULL",
+"Có trong kết quả nhưng bị lặp hai lần",
+"Câu lệnh báo lỗi vì sai cú pháp JOIN",
+"Bị loại vì WHERE lọc mất dòng NULL"
+],
+"answer": 3,
+"why": "Khách không có đơn có <code>o.status</code> là NULL, và <code>NULL = 'paid'</code> không phải true nên bị WHERE loại → LEFT JOIN thành như INNER JOIN. Muốn giữ, đặt điều kiện vào <code>ON</code>."
+},
+{
+"q": "Mức cô lập (isolation level) mặc định của transaction trong PostgreSQL là?",
+"options": [
+"Read Uncommitted",
+"Read Committed",
+"Repeatable Read",
+"Serializable"
+],
+"answer": 1,
+"why": "<code>SHOW default_transaction_isolation;</code> trên lab trả về <code>read committed</code>."
+},
+{
+"q": "Giá trị 10, 20, 20, 30 sắp tăng dần. <code>rank()</code> cho dòng 30 là bao nhiêu?",
+"options": [
+"3",
+"2",
+"4",
+"1"
+],
+"answer": 2,
+"why": "<code>rank()</code> cho hai số 20 cùng hạng 2 rồi <em>nhảy</em> sang 4. <code>dense_rank()</code> mới cho 3, <code>row_number()</code> cũng cho 4. Đã chạy thật."
+},
+{
+"q": "Có index B-tree trên <code>email</code>. Câu <code>WHERE lower(email) = 'a@b.com'</code> có dùng index đó để tìm không?",
+"options": [
+"Không, vì biểu thức khác cột đã đánh index",
+"Có, vì index vẫn nằm trên cột email",
+"Có, nhưng chỉ khi bảng có ít dữ liệu",
+"Không, vì B-tree không hỗ trợ chuỗi text"
+],
+"answer": 0,
+"why": "Index lưu giá trị <code>email</code>, không lưu <code>lower(email)</code>. Cần index biểu thức <code>ON (lower(email))</code>. Sẽ đo thật ở phần index."
+},
+{
+"q": "Chạy <code>EXPLAIN ANALYZE DELETE FROM orders WHERE id = 5;</code> thì đơn số 5 sẽ ra sao?",
+"options": [
+"Vẫn còn, vì EXPLAIN chỉ lập kế hoạch",
+"Bị xoá rồi tự khôi phục khi in xong",
+"Báo lỗi vì không EXPLAIN được DELETE",
+"Bị xoá thật, vì ANALYZE chạy câu lệnh"
+],
+"answer": 3,
+"why": "<code>ANALYZE</code> thực thi câu lệnh để đo thời gian thật. Muốn an toàn: bọc trong <code>BEGIN; … ROLLBACK;</code>."
+},
+{
+"q": "Trong PostgreSQL, <code>UPDATE</code> một dòng thì bên dưới xảy ra gì?",
+"options": [
+"Ghi đè trực tiếp lên chỗ cũ của dòng đó",
+"Xoá hẳn dòng cũ rồi chèn vào cuối bảng",
+"Tạo phiên bản dòng mới, bản cũ dọn sau",
+"Ghi vào log, cuối ngày mới cập nhật bảng"
+],
+"answer": 2,
+"why": "Đó là MVCC: bản cũ vẫn còn cho các transaction khác đang đọc, sau đó VACUUM dọn. Đây là gốc của nhiều câu hỏi phỏng vấn (bloat, VACUUM)."
+}
+]
+</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Chạy <code>\d order_items</code>. Khoá chính của bảng này gồm những cột nào? Theo bạn, vì sao không cần cột <code>id</code> riêng?</li>
+<li>Bật <code>\set ECHO_HIDDEN on</code> rồi chạy lại <code>\d order_items</code>. Đếm xem psql gửi bao nhiêu câu <code>INTERNAL QUERY</code>, và tìm bảng catalog nào chứa các <em>ràng buộc</em> (constraint).</li>
+<li>Viết một câu SQL (không dùng <code>\</code>) liệt kê tên và loại các ràng buộc của <code>order_items</code> từ bảng catalog vừa tìm được.</li>
+</ol>
+<p>Trả lời câu 1 trong chat trước khi mở đáp án.</p>
+<details>
+<summary>Đáp án (đã chạy thật trên lab)</summary>
+<p>1. <code>PRIMARY KEY, btree (order_id, product_id)</code>. Một đơn không có cùng một sản phẩm hai lần, nên cặp này đã là định danh duy nhất của một dòng hàng.</p>
+<p>2. Với PG 19 trên lab: <strong>14</strong> câu (con số có thể khác ở phiên bản khác). Ràng buộc nằm trong <code>pg_catalog.pg_constraint</code>.</p>
+<pre><code>SELECT conname, contype
+FROM pg_constraint
+WHERE conrelid = 'order_items'::regclass
+ORDER BY 1;</code></pre>
+<pre class="out">             conname             | contype
+---------------------------------+---------
+ order_items_order_id_fkey       | f
+ order_items_order_id_not_null   | n
+ order_items_pkey                | p
+ order_items_product_id_fkey     | f
+ order_items_product_id_not_null | n
+ order_items_quantity_check      | c
+ order_items_quantity_not_null   | n
+ order_items_unit_price_not_null | n</pre>
+<p><code>f</code> = foreign key, <code>p</code> = primary key, <code>c</code> = check, <code>n</code> = not-null.<a class="cite" href="https://www.postgresql.org/docs/current/catalog-pg-constraint.html">[docs]</a> Điều thú vị: từ PostgreSQL 18, <code>NOT NULL</code> cũng được lưu thành ràng buộc có tên trong <code>pg_constraint</code><a class="cite" href="https://www.postgresql.org/docs/release/18.0/">[release notes]</a>; ở bản cũ hơn bạn sẽ chỉ thấy 4 dòng. <code>'order_items'::regclass</code> đổi tên bảng thành mã định danh (oid) của nó.</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/app-psql.html">PostgreSQL docs — psql</a>, đọc phần <em>Meta-Commands</em> và lướt danh sách lệnh <code>\d…</code>. Đọc thêm nếu thích: <a href="https://www.postgresql.org/docs/current/catalogs.html">System Catalogs</a>.</p>
+<p class="ask">Có chỗ nào chưa rõ — một dòng output, một thuật ngữ, hay lỗi khi bật lab — cứ hỏi mình ngay trong chat. Mình là giáo viên của bạn cho khoá này.</p>
+
+<div class="footer-nav">
+<span><a href="../reference/lo-trinh.html">Lộ trình</a></span>
+<span><a href="0002-null-va-logic-ba-gia-tri.html">Bài 2 →</a></span>
+</div>
+
+</body>
+</html>

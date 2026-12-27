@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 8 — Constraint: để database tự chặn dữ liệu sai</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 8 — Constraint: để database tự chặn dữ liệu sai</h1>
+<p class="subtitle">Năm loại ràng buộc, năm mã lỗi 23xxx — và vì sao id nhảy cóc sau mỗi lần INSERT thất bại.</p>
+<div class="meta"><span>~20 phút</span><span>Phần 3 · Thiết kế</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: vì sao <code>created_at::date = '2025-10-01'</code> có thể ra số khác nhau cho hai người chạy cùng câu?
+<details><summary>Xem lại</summary><p>Nó tính "ngày" theo <code>TimeZone</code> của phiên; 166 đơn ở UTC, 171 ở giờ Việt Nam. Dùng khoảng có <code>+07</code>. (<a href="0007-timestamptz-va-mui-gio.html">Bài 7</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Đọc được lỗi vi phạm ràng buộc: loại gì, ràng buộc nào, dòng nào.</li>
+<li>Nhận ra năm mã SQLSTATE 23xxx — chính là thứ Spring bọc thành <code>DataIntegrityViolationException</code>.</li>
+<li>Giải thích được vì sao id có "lỗ hổng", và vì sao điều đó bình thường.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Cửa hàng có hai lớp kiểm tra hàng nhập kho: nhân viên quầy (code Java của bạn) và bảo vệ ở cửa kho (database). Nhân viên quầy có thể quên, có thể có nhiều quầy viết khác nhau, có người nhập thẳng bằng psql. Bảo vệ ở cửa kho thì kiểm tra <em>mọi</em> thùng hàng, theo đúng một bộ luật, không ngoại lệ.
+<br><br>
+Constraint là bộ luật của người bảo vệ đó.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Constraint</span> (ràng buộc): luật khai báo trên bảng mà server kiểm tra ở <em>mỗi</em> lần INSERT/UPDATE/DELETE. Vi phạm → câu lệnh bị từ chối.<a class="cite" href="https://www.postgresql.org/docs/current/ddl-constraints.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Kiểm tra trong code ứng dụng có thể bị bỏ sót (một API quên validate, một script sửa dữ liệu tay, hai request chạy cùng lúc). Dữ liệu sai đã vào thì rất khó dọn.</dd>
+<dt>Dùng khi</dt><dd>Mọi bất biến "không bao giờ được sai" của dữ liệu: giá &gt; 0, email không trùng, đơn phải thuộc khách có thật.</dd>
+<dt>Không dùng khi</dt><dd>Luật nghiệp vụ hay thay đổi hoặc cần thông báo lỗi thân thiện cho người dùng (ví dụ "mật khẩu ít nhất 8 ký tự") — để ở tầng ứng dụng (<code>@Valid</code>). Thường dùng <em>cả hai</em>: validation để báo lỗi đẹp, constraint để chặn chắc.</dd>
+</dl>
+
+<table>
+<tr><th>Loại</th><th>Luật</th><th>SQLSTATE</th><th>Ở lab</th></tr>
+<tr><td><code>CHECK</code></td><td>Biểu thức phải đúng</td><td><code>23514</code> check_violation</td><td><code>price &gt; 0</code>, <code>status IN (…)</code></td></tr>
+<tr><td><code>UNIQUE</code></td><td>Không trùng giá trị</td><td><code>23505</code> unique_violation</td><td><code>customers.email</code></td></tr>
+<tr><td><code>FOREIGN KEY</code></td><td>Phải trỏ tới dòng có thật</td><td><code>23503</code> foreign_key_violation</td><td><code>orders.customer_id</code></td></tr>
+<tr><td><code>NOT NULL</code></td><td>Không được thiếu</td><td><code>23502</code> not_null_violation</td><td>hầu hết các cột</td></tr>
+<tr><td><code>PRIMARY KEY</code></td><td>UNIQUE + NOT NULL</td><td>23505 / 23502</td><td>các cột <code>id</code></td></tr>
+</table>
+<p>Mã SQLSTATE là chuẩn chung, không phụ thuộc ngôn ngữ thông báo — ứng dụng nên dựa vào mã chứ không đọc chữ.<a class="cite" href="https://www.postgresql.org/docs/current/errcodes-appendix.html">[docs]</a></p>
+
+<h2>Thực hành từng bước</h2>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql
+\set VERBOSITY verbose</code></pre>
+<p><code>\set VERBOSITY verbose</code> bảo psql in thêm mã lỗi và tên ràng buộc (mặc định chỉ in hai dòng đầu). Dưới đây mình lược bỏ dòng <code>LOCATION</code> (vị trí trong mã nguồn C của PostgreSQL, không cần cho bài này).</p>
+
+<h3>Bước 1 — CHECK: giá phải lớn hơn 0</h3>
+<p><strong>Đoán trước:</strong> thêm sản phẩm giá 0 đồng. Ràng buộc nào sẽ lên tiếng?</p>
+<pre><code>INSERT INTO products (name, category, price, stock) VALUES ('Áo lỗi', 'Áo', 0, 5);</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  23514: new row for relation "products" violates check constraint "products_price_check"
+DETAIL:  Failing row contains (1001, Áo lỗi, Áo, 0, 5, null).
+SCHEMA NAME:  public
+TABLE NAME:  products
+CONSTRAINT NAME:  products_price_check</pre>
+</div>
+<ul>
+<li><code>23514</code> — mã của check_violation.</li>
+<li>"dòng mới của bảng products vi phạm ràng buộc check <code>products_price_check</code>". Tên do Postgres tự đặt theo mẫu <code>bảng_cột_check</code> vì seed không đặt tên.</li>
+<li><code>DETAIL: Failing row contains (1001, …)</code> — dòng bị từ chối, theo thứ tự cột. Cột cuối <code>null</code> là <code>discount_price</code> từ bài 2 (nếu bạn chưa chạy <code>l0002.sql</code> thì không có). Để ý con số <strong>1001</strong> — ta sẽ quay lại ở bước 6.</li>
+</ul>
+
+<h3>Bước 2 — UNIQUE: email không được trùng</h3>
+<pre><code>INSERT INTO customers (email, full_name, city, created_at)
+VALUES ('user1@example.com', 'Trùng', 'Hà Nội', now());</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  23505: duplicate key value violates unique constraint "customers_email_key"
+DETAIL:  Key (email)=(user1@example.com) already exists.</pre>
+</div>
+<p>"giá trị khoá trùng vi phạm ràng buộc unique". <code>DETAIL</code> nói rõ giá trị nào đã tồn tại. Đây là cách đúng để chống đăng ký trùng email: kiểm tra <code>SELECT … WHERE email = ?</code> trong code rồi mới INSERT vẫn để lọt khi hai request đến cùng lúc — bài 10 sẽ cho thấy vì sao.</p>
+
+<h3>Bước 3 — FOREIGN KEY khi thêm: đơn của khách không tồn tại</h3>
+<pre><code>INSERT INTO orders (customer_id, status, created_at) VALUES (999999, 'paid', now());</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  23503: insert or update on table "orders" violates foreign key constraint "orders_customer_id_fkey"
+DETAIL:  Key (customer_id)=(999999) is not present in table "customers".</pre>
+</div>
+<p>"Khoá (customer_id)=(999999) không có trong bảng customers." Không có FK, bạn sẽ có những "đơn mồ côi" mà báo cáo JOIN âm thầm bỏ qua.</p>
+
+<h3>Bước 4 — FOREIGN KEY khi xoá: sản phẩm đã có người mua</h3>
+<p><strong>Đoán trước:</strong> FK nằm trên bảng <code>order_items</code>. Xoá ở bảng <code>products</code> có bị chặn không?</p>
+<pre><code>DELETE FROM products WHERE id = 1;</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  23503: update or delete on table "products" violates foreign key constraint "order_items_product_id_fkey" on table "order_items"
+DETAIL:  Key (id)=(1) is still referenced from table "order_items".</pre>
+</div>
+<p>FK canh cả hai chiều: không cho thêm dòng con trỏ tới chỗ trống, và không cho xoá dòng cha khi còn dòng con trỏ vào ("vẫn đang được tham chiếu từ bảng order_items"). Hành vi khi xoá cha có thể đổi bằng <code>ON DELETE CASCADE</code> / <code>SET NULL</code> — xem thử thách. Bạn đã gặp đúng mã lỗi này (dưới H2) ở <code>java-spring</code> bài 24.</p>
+
+<h3>Bước 5 — CHECK và NOT NULL khi sửa / thiếu cột</h3>
+<pre><code>UPDATE orders SET status = 'refunded' WHERE id = 1;
+INSERT INTO customers (email, city, created_at) VALUES ('moi@example.com', 'Hà Nội', now());</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  23514: new row for relation "orders" violates check constraint "orders_status_check"
+DETAIL:  Failing row contains (1, 9972, refunded, 2025-09-09 19:07:10.74647+00).
+ERROR:  23502: null value in column "full_name" of relation "customers" violates not-null constraint
+DETAIL:  Failing row contains (10002, moi@example.com, null, Hà Nội, 2026-11-27 13:40:01.346702+00, null).</pre>
+</div>
+<p>Ràng buộc kiểm tra cả UPDATE, không chỉ INSERT. Lệnh thứ hai không nhắc tới <code>full_name</code>, cột không có DEFAULT nên nhận NULL, và bị chặn. (Thời gian <code>now()</code> trên máy bạn sẽ khác.)</p>
+
+<h3>Bước 6 — Vì sao id nhảy cóc?</h3>
+<p><strong>Đoán trước:</strong> sản phẩm lớn nhất đang có id 1000, và bước 1 đã thất bại. Sản phẩm hợp lệ tiếp theo nhận id mấy?</p>
+<pre><code>SELECT max(id) FROM products;
+INSERT INTO products (name, category, price, stock) VALUES ('Áo mới', 'Áo', 100000, 5) RETURNING id;</code></pre>
+<div class="expect">
+<pre class="out"> max
+------
+ 1000
+
+  id
+------
+ 1002</pre>
+</div>
+<p><strong>1002</strong>, không phải 1001. Ở bước 1, server đã <em>lấy</em> số 1001 từ sequence của cột identity (bạn thấy nó trong <code>Failing row contains (1001, …)</code>) rồi mới kiểm tra CHECK. Câu lệnh thất bại, nhưng số đã lấy thì không trả lại. Docs: transaction bị huỷ hay database sập "có thể tạo ra lỗ hổng trong dãy giá trị đã cấp".<a class="cite" href="https://www.postgresql.org/docs/current/functions-sequence.html">[docs]</a></p>
+<p>Đây là thiết kế có chủ đích: nếu phải trả số lại, mọi giao dịch đang chèn sẽ phải chờ nhau. Hệ quả: <strong>đừng dùng id để đếm số dòng</strong> hay để đánh "số hoá đơn liên tục" theo luật kế toán. <code>RETURNING id</code> trả về giá trị vừa được tạo — tiện cho ứng dụng, khỏi phải SELECT lại.</p>
+<p>Dọn dòng thử:</p>
+<pre><code>DELETE FROM products WHERE name = 'Áo mới';</code></pre>
+</div>
+
+<div class="remember">
+Constraint chặn dữ liệu sai ở <em>mọi</em> đường ghi, kể cả khi code quên. Lỗi có mã SQLSTATE: <code>23514</code> CHECK, <code>23505</code> UNIQUE, <code>23503</code> FK, <code>23502</code> NOT NULL. Số identity đã cấp không được trả lại khi lệnh thất bại → id có lỗ hổng là bình thường.
+</div>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l8"></div>
+<script type="application/json" id="q-l8">[
+{"q":"Ứng dụng nhận lỗi SQLSTATE <code>23505</code>. Nên báo gì cho người dùng?","options":["Giá trị bạn nhập đã tồn tại rồi","Dữ liệu bạn nhập bị thiếu trường","Mục bạn trỏ tới không còn tồn tại","Giá trị bạn nhập nằm ngoài phạm vi"],"answer":0,"why":"23505 = unique_violation. 23502 thiếu (NOT NULL), 23503 trỏ tới chỗ không có (FK), 23514 ngoài phạm vi (CHECK)."},
+{"q":"Xoá một khách hàng đã có đơn hàng (FK mặc định, không khai báo ON DELETE). Kết quả?","options":["Khách bị xoá, các đơn cũng bị xoá theo","Khách bị xoá, cột customer_id thành NULL","Bị từ chối với lỗi khoá ngoại 23503","Khách bị xoá, đơn hàng vẫn giữ nguyên"],"answer":2,"why":"Mặc định FK chặn xoá dòng cha còn dòng con tham chiếu (bước 4). CASCADE/SET NULL phải khai báo rõ."},
+{"q":"Bảng có id từ 1 đến 1000, không ai xoá dòng nào, nhưng dòng mới nhận id 1002. Giải thích hợp lý nhất?","options":["Bảng bị lỗi và cần phải chạy VACUUM","Có lần chèn thất bại đã lấy mất 1001","Sequence luôn tăng hai đơn vị mỗi lần","Có ai đó đã xoá dòng 1001 trong bảng"],"answer":1,"why":"Sequence cấp số trước khi kiểm tra ràng buộc; lệnh thất bại không trả số lại (bước 6)."},
+{"q":"(Ôn bài 7) Cột ghi thời điểm khách đặt đơn nên dùng kiểu gì?","options":["timestamp","date","text","timestamptz"],"answer":3,"why":"Thời điểm sự kiện → timestamptz (lưu UTC, hiển thị theo TimeZone). timestamp âm thầm bỏ múi giờ."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Thử <code>INSERT</code> khách với email <code>'USER1@example.com'</code> (chữ hoa). Có bị chặn không? Vì sao? Nếu cửa hàng coi email không phân biệt hoa thường, bạn sửa thế nào ở tầng database? (Gợi ý: ràng buộc duy nhất có thể đặt trên một <em>biểu thức</em> bằng unique index, xem <a href="https://www.postgresql.org/docs/current/indexes-expressional.html">Indexes on Expressions</a>.) Làm thử trong <code>BEGIN; … ROLLBACK;</code> để không để lại gì.</li>
+<li>Câu hỏi nghĩ: nếu FK <code>order_items.product_id</code> được khai báo <code>ON DELETE CASCADE</code>, lệnh ở bước 4 sẽ làm gì với dữ liệu bán hàng? Điều đó có tốt cho một cửa hàng không?</li>
+</ol>
+<details>
+<summary>Đáp án câu 1 (đã chạy thật)</summary>
+<p>Không bị chặn: <code>UNIQUE (email)</code> so sánh chính xác từng ký tự, <code>USER1@…</code> khác <code>user1@…</code>. Sửa bằng unique index trên biểu thức:</p>
+<pre><code>BEGIN;
+CREATE UNIQUE INDEX customers_email_lower_key ON customers (lower(email));
+INSERT INTO customers (email, full_name, city, created_at)
+VALUES ('USER1@example.com', 'Hoa', 'Hà Nội', now());
+ROLLBACK;</code></pre>
+<pre class="out">BEGIN
+CREATE INDEX
+ERROR:  duplicate key value violates unique constraint "customers_email_lower_key"
+DETAIL:  Key (lower(email))=(user1@example.com) already exists.
+ROLLBACK</pre>
+<p>Để ý: sau <code>ROLLBACK</code>, index cũng biến mất — trong PostgreSQL, lệnh DDL (<code>CREATE INDEX</code>, <code>ALTER TABLE</code>) cũng nằm trong transaction. Đó là đề tài của bài tiếp theo.</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/ddl-constraints.html">PostgreSQL docs — Constraints</a> (mục 5.5; phần Foreign Keys có các lựa chọn ON DELETE). Tra mã lỗi: <a href="https://www.postgresql.org/docs/current/errcodes-appendix.html">Appendix A. Error Codes</a>.</p>
+<p class="ask">Muốn biết Spring dịch các mã 23xxx thành exception nào, hay cách bắt 23505 để trả 409? Hỏi mình trong chat.</p>
+
+<div class="footer-nav">
+<span><a href="0007-timestamptz-va-mui-gio.html">← Bài 7</a></span>
+<span><a href="0009-transaction-tat-ca-hoac-khong.html">Bài 9 →</a></span>
+</div>
+</body>
+</html>

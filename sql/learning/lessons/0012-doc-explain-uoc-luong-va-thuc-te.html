@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 12 — Đọc EXPLAIN: ước lượng và thực tế</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 12 — Đọc EXPLAIN: ước lượng và thực tế</h1>
+<p class="subtitle">Planner đoán 500 dòng, thực tế 166. Một chữ <code>::date</code> làm nó đoán mò — và bỏ qua index bạn vừa tạo.</p>
+<div class="meta"><span>~25 phút</span><span>Phần 5 · Index &amp; EXPLAIN</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: trong plan, <code>Buffers: shared hit=752</code> nghĩa là gì? Có index trên cột lọc mà planner vẫn chọn Seq Scan — khi nào điều đó hợp lý?
+<details><summary>Xem lại</summary><p>Đụng tới 752 trang 8 kB, tất cả đã có trong bộ đệm. Hợp lý khi điều kiện lấy phần lớn bảng. (<a href="0011-index-dau-tien.html">Bài 11</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Đọc được từng con số trong một dòng plan: <code>cost</code>, <code>rows</code>, <code>actual time</code>, <code>loops</code>.</li>
+<li>So ước lượng với thực tế để phát hiện planner đang đoán sai.</li>
+<li>Viết điều kiện để planner vừa đoán đúng, vừa dùng được index (không bọc cột trong hàm hay phép ép kiểu).</li>
+</ul>
+</div>
+
+<div class="analogy">
+Trước khi đi chợ, bạn ước "mua đồ hết khoảng 200 nghìn" để quyết định đi xe máy hay đi bộ. Về nhà, nhìn hoá đơn: 650 nghìn. Ước sai không có tội, nhưng nếu lần nào cũng ước sai gấp ba, bạn sẽ liên tục chọn sai phương tiện.
+<br><br>
+Planner cũng vậy: nó <em>ước lượng</em> số dòng để chọn cách đọc (Seq Scan hay index, kiểu JOIN nào). <code>EXPLAIN ANALYZE</code> in cả "dự toán" lẫn "hoá đơn" cạnh nhau.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Ước lượng số dòng</span> (row estimate): số dòng planner <em>đoán</em> mỗi bước sẽ trả về, dựa trên thống kê về dữ liệu mà lệnh <code>ANALYZE</code> (thường do autovacuum tự chạy) thu thập. Docs: planner cần ước lượng số dòng mà truy vấn lấy ra để chọn được kế hoạch tốt.<a class="cite" href="https://www.postgresql.org/docs/current/planner-stats.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Planner phải chọn kế hoạch <em>trước khi</em> chạy, nên không thể biết chắc. Nó so chi phí dự kiến của các cách làm và chọn cách rẻ nhất.</dd>
+<dt>Dùng khi</dt><dd>Mỗi khi đọc plan của một query chậm: tìm node có <code>rows</code> ước lượng lệch xa <code>rows</code> thực tế (gấp 10, 100 lần). Đó thường là nơi planner chọn sai.</dd>
+<dt>Không dùng khi</dt><dd>Đừng săn lệch nhỏ (190 so với 166 là rất tốt). Và đừng so <code>cost</code> với mili-giây — chúng khác đơn vị.</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql</code></pre>
+
+<h3>Bước 1 — Mổ xẻ một dòng plan</h3>
+<p>Câu hỏi quen thuộc từ <a href="0007-timestamptz-va-mui-gio.html">bài 7</a>: số đơn ngày 1/10 (phiên đang ở UTC).</p>
+<pre><code>EXPLAIN ANALYZE SELECT * FROM orders WHERE created_at::date = '2025-10-01';</code></pre>
+<div class="expect">
+<pre class="out"> Seq Scan on orders  (cost=0.00..2252.00 rows=500 width=31) (actual time=0.052..9.484 rows=166.00 loops=1)
+   Filter: ((created_at)::date = '2025-10-01'::date)
+   Rows Removed by Filter: 99834
+   Buffers: shared hit=752
+ Planning Time: 0.154 ms
+ Execution Time: 9.514 ms</pre>
+</div>
+<p>Dòng đầu có hai cặp ngoặc. Ngoặc thứ nhất là <strong>dự toán</strong> (có cả khi chỉ chạy <code>EXPLAIN</code>), ngoặc thứ hai là <strong>hoá đơn</strong> (chỉ có với <code>ANALYZE</code>):<a class="cite" href="https://www.postgresql.org/docs/current/using-explain.html">[docs]</a></p>
+<table>
+<tr><th>Phần</th><th>Giá trị</th><th>Nghĩa</th></tr>
+<tr><td><code>cost=0.00..2252.00</code></td><td>khởi động..tổng</td><td>Chi phí dự kiến để ra dòng đầu tiên .. để ra hết. Đơn vị tuỳ ý của planner, quy ước theo "số lần đọc một trang đĩa" — <em>không phải</em> mili-giây.</td></tr>
+<tr><td><code>rows=500</code></td><td>ước lượng</td><td>Planner đoán node này trả 500 dòng.</td></tr>
+<tr><td><code>width=31</code></td><td>byte</td><td>Độ rộng trung bình một dòng kết quả.</td></tr>
+<tr><td><code>actual time=0.052..9.484</code></td><td>ms</td><td>Thời gian thật để ra dòng đầu .. ra hết.</td></tr>
+<tr><td><code>rows=166.00</code></td><td>thực tế</td><td>Số dòng thật sự trả về (trung bình mỗi lần chạy node).</td></tr>
+<tr><td><code>loops=1</code></td><td>số lần</td><td>Node được chạy mấy lần. Trong JOIN kiểu Nested Loop, node bên trong có thể chạy hàng nghìn lần — khi đó thời gian thật ≈ <code>actual time × loops</code>.</td></tr>
+</table>
+<p>Đặt hai con số <code>rows</code> cạnh nhau: <strong>500 dự toán, 166 thực tế</strong> — lệch gấp 3.</p>
+
+<h3>Bước 2 — Vì sao planner đoán 500?</h3>
+<p>Thống kê của PostgreSQL được thu thập cho <em>cột</em> <code>created_at</code>: phân bố giá trị, các mốc chia đều… Nhưng điều kiện của bạn so sánh <code>created_at::date</code> — một <em>biểu thức</em> mới, không có thống kê nào. Planner đành dùng một tỷ lệ mặc định: 500 / 100.000 = 0,5% bảng, bất kể bạn hỏi ngày nào.</p>
+<p>Viết lại bằng khoảng thời gian, so sánh trực tiếp trên cột:</p>
+<pre><code>EXPLAIN ANALYZE SELECT * FROM orders
+WHERE created_at &gt;= '2025-10-01' AND created_at &lt; '2025-10-02';</code></pre>
+<div class="expect">
+<pre class="out"> Seq Scan on orders  (cost=0.00..2252.00 rows=190 width=31) (actual time=0.023..2.827 rows=166.00 loops=1)
+   Filter: ((created_at &gt;= '2025-10-01 00:00:00+00'::timestamp with time zone) AND (created_at &lt; '2025-10-02 00:00:00+00'::timestamp with time zone))
+   Rows Removed by Filter: 99834
+   Buffers: shared hit=752</pre>
+</div>
+<p><strong>190 dự toán, 166 thực tế</strong> — gần đúng, vì giờ planner tra được thống kê của cột <code>created_at</code>. (Ước lượng trên máy bạn có thể lệch vài dòng: <code>ANALYZE</code> chỉ lấy mẫu ngẫu nhiên một phần bảng.) Để ý dòng <code>Filter</code>: PostgreSQL đã đổi chuỗi <code>'2025-10-01'</code> thành <code>timestamptz</code> theo múi giờ phiên (<code>+00</code>).</p>
+
+<h3>Bước 3 — Thêm index: ai được dùng, ai không?</h3>
+<p><strong>Đoán trước:</strong> tạo index trên <code>created_at</code>. Câu nào trong hai câu trên sẽ dùng nó?</p>
+<pre><code>CREATE INDEX orders_created_at_idx ON orders (created_at);
+EXPLAIN ANALYZE SELECT * FROM orders WHERE created_at::date = '2025-10-01';</code></pre>
+<div class="expect">
+<pre class="out"> Seq Scan on orders  (cost=0.00..2252.00 rows=500 width=31) (actual time=0.053..7.650 rows=166.00 loops=1)
+   Filter: ((created_at)::date = '2025-10-01'::date)
+   Rows Removed by Filter: 99834
+   Buffers: shared hit=752</pre>
+</div>
+<pre><code>EXPLAIN ANALYZE SELECT * FROM orders
+WHERE created_at &gt;= '2025-10-01' AND created_at &lt; '2025-10-02';</code></pre>
+<div class="expect">
+<pre class="out"> Bitmap Heap Scan on orders  (cost=6.24..444.74 rows=190 width=31) (actual time=0.038..0.112 rows=166.00 loops=1)
+   Recheck Cond: (… created_at &gt;= … AND created_at &lt; …)
+   Heap Blocks: exact=145
+   Buffers: shared hit=145 read=2
+   -&gt;  Bitmap Index Scan on orders_created_at_idx  (cost=0.00..6.19 rows=190 width=0) (actual time=0.025..0.025 rows=166.00 loops=1)
+         Index Cond: (… created_at &gt;= … AND created_at &lt; …)
+ Execution Time: 0.123 ms</pre>
+</div>
+<p>(Mình rút gọn các điều kiện dài thành <code>…</code>.) Câu dùng <code>::date</code> vẫn <strong>Seq Scan</strong>, đọc cả 752 trang, dù index nằm ngay đó. Index lưu các giá trị <code>created_at</code> đã sắp xếp; nó không biết gì về <code>created_at::date</code> — giống câu 6 bài kiểm tra xếp lớp với <code>lower(email)</code>. Câu dùng khoảng thì dùng index: 147 trang, <strong>0,12 ms so với 7,7 ms</strong>.</p>
+<p>Quy tắc thực hành: <strong>để cột "trần" một bên dấu so sánh</strong>, biến đổi giá trị ở phía bên kia. <code>created_at &gt;= X</code> tốt; <code>f(created_at) = Y</code> thì cả thống kê lẫn index thường đều không giúp được (trừ khi bạn tạo index trên chính biểu thức đó, như thử thách bài 8).</p>
+<p>Dọn dẹp:</p>
+<pre><code>DROP INDEX orders_created_at_idx;</code></pre>
+</div>
+
+<details class="deep">
+<summary>Con số cost 2252 từ đâu ra?</summary>
+<p>Với Seq Scan, cost tổng ≈ (số trang × <code>seq_page_cost</code>) + (số dòng × <code>cpu_tuple_cost</code>) + (số dòng × số phép so sánh × <code>cpu_operator_cost</code>). Mặc định 1.0, 0.01, 0.0025.<a class="cite" href="https://www.postgresql.org/docs/current/using-explain.html#USING-EXPLAIN-BASICS">[docs]</a></p>
+<p>Ở bài 11 (một phép so sánh <code>customer_id = 42</code>): 752 + 100.000 × 0,01 + 100.000 × 0,0025 = <strong>2002</strong>. Ở đây có hai phép (ép kiểu + so sánh, hoặc <code>&gt;=</code> và <code>&lt;</code>): 752 + 1000 + 500 = <strong>2252</strong>. Planner chỉ so các cost với nhau để chọn kế hoạch; đừng cố đổi nó ra giây.</p>
+</details>
+
+<div class="remember">
+Mỗi node: <code>(cost=khởi động..tổng rows=ước_lượng)</code> rồi <code>(actual time=… rows=thực_tế loops=n)</code>. Ước lượng lệch xa thực tế → planner dễ chọn sai. Bọc cột trong hàm/ép kiểu (<code>created_at::date</code>, <code>lower(email)</code>) làm mất cả thống kê lẫn index → để cột trần, viết điều kiện dạng khoảng.
+</div>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l12"></div>
+<script type="application/json" id="q-l12">[
+{"q":"Node có <code>cost=0.00..2252.00</code> và <code>actual time=0.05..9.48</code>. Kết luận nào đúng?","options":["Cost 2252 nghĩa là chạy hết 2252 ms","Cost và thời gian là hai đơn vị khác","Cost lớn hơn thời gian nên planner sai","Cost luôn bằng thời gian chia cho 237"],"answer":1,"why":"Cost là đơn vị tuỳ ý của planner (quy ước theo lần đọc trang), chỉ dùng để so các kế hoạch với nhau."},
+{"q":"Đâu là dấu hiệu planner đang <em>đoán sai</em> đáng lo?","options":["rows=190 ước lượng, rows=166 thực tế","loops=1 trên node Seq Scan của bảng","rows=12 ước lượng, rows=30000 thực tế","Buffers: shared hit=752 trên bảng nhỏ"],"answer":2,"why":"Lệch gấp hàng nghìn lần dễ khiến planner chọn sai cách đọc hay kiểu JOIN. 190 so với 166 là ước lượng tốt."},
+{"q":"Có index trên <code>created_at</code>. Điều kiện nào dùng được index đó?","options":["Ép created_at sang date rồi so sánh","Cắt created_at về đầu ngày rồi so","Đổi created_at thành chuỗi rồi so","Để created_at trần và so theo khoảng"],"answer":3,"why":"Chỉ điều kiện để cột trần mới khớp với index; ba cách còn lại đều bọc cột trong biểu thức."},
+{"q":"(Ôn bài 11) PostgreSQL có tự tạo index cho cột khoá ngoại phía tham chiếu không?","options":["Có, luôn luôn","Có, khi bảng lớn","Không, phải tự tạo","Không, vì bị cấm"],"answer":2,"why":"Chỉ PRIMARY KEY và UNIQUE tự tạo index."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Đếm khách có email ở tên miền <code>example.com</code> theo hai cách: <code>WHERE email LIKE '%@example.com'</code> và <code>WHERE right(email, 12) = '@example.com'</code>. So sánh <code>rows</code> ước lượng với thực tế của từng cách. Cách nào planner đoán tốt hơn? Gửi hai plan trong chat.</li>
+<li>Câu hỏi nghĩ (phỏng vấn): đồng nghiệp viết <code>WHERE EXTRACT(YEAR FROM created_at) = 2025</code> và than "đã đánh index created_at mà vẫn chậm". Bạn giải thích và sửa thế nào?</li>
+</ol>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/using-explain.html">PostgreSQL docs — Using EXPLAIN</a>, mục EXPLAIN Basics và EXPLAIN ANALYZE (dài nhưng là tài liệu chuẩn nhất). Góc nhìn developer: <a href="https://use-the-index-luke.com/sql/where-clause/functions">Use The Index, Luke! — Functions in WHERE</a>.</p>
+<p class="ask">Plan nào trong bài còn khó đọc? Dán nó vào chat, mình sẽ "dịch" từng dòng cùng bạn.</p>
+
+<div class="footer-nav">
+<span><a href="0011-index-dau-tien.html">← Bài 11</a></span>
+<span><a href="0013-index-nhieu-cot-thu-tu-cot.html">Bài 13 →</a></span>
+</div>
+</body>
+</html>

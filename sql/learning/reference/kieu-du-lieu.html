@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../assets/style.css"><title>Tham khảo — Kiểu dữ liệu</title></head><body>
+<h1>Kiểu dữ liệu — chọn nhanh</h1>
+<p class="subtitle">Dữ liệu nào → kiểu nào, và cái bẫy đi kèm. Học ở <a href="../lessons/0006-tien-numeric-hay-float.html">bài 6</a> và <a href="../lessons/0007-timestamptz-va-mui-gio.html">bài 7</a>.</p>
+<h2>Số</h2>
+<table>
+<tr><th>Dữ liệu</th><th>Kiểu</th><th>Java</th><th>Bẫy</th></tr>
+<tr><td>Tiền, giá, phí</td><td><code>numeric(p, s)</code></td><td><code>BigDecimal</code></td><td>phần lẻ vượt <code>s</code> bị làm tròn âm thầm; phần nguyên tràn → <code>numeric field overflow</code></td></tr>
+<tr><td>Số lượng, đếm</td><td><code>integer</code></td><td><code>int</code></td><td>chia hai số nguyên bỏ phần thập phân (<code>841/5743 = 0</code>)</td></tr>
+<tr><td>Id, số lớn</td><td><code>bigint</code></td><td><code>long</code></td><td><code>count(*)</code> và <code>sum(integer)</code> trả về <code>bigint</code></td></tr>
+<tr><td>Đo đạc, toạ độ</td><td><code>double precision</code></td><td><code>double</code></td><td><code>0.1 + 0.2 = 0.30000000000000004</code></td></tr>
+<tr><td>Tránh</td><td><code>real</code>, <code>money</code></td><td></td><td><code>real</code> ~6 chữ số (doanh thu lab lệch 4.266.000đ); <code>money</code> phụ thuộc <code>lc_monetary</code></td></tr>
+</table>
+<p>Tỷ lệ phần trăm từ count: <code>round(100.0 * a / b, 2)</code> hoặc <code>a::numeric / b</code>.</p>
+<h2>Thời gian</h2>
+<table>
+<tr><th>Dữ liệu</th><th>Kiểu</th><th>Java</th></tr>
+<tr><td>Thời điểm sự kiện (created_at, paid_at)</td><td><code>timestamptz</code></td><td><code>Instant</code> / <code>OffsetDateTime</code></td></tr>
+<tr><td>Ngày không có giờ (ngày sinh)</td><td><code>date</code></td><td><code>LocalDate</code></td></tr>
+<tr><td>Giờ trong ngày (giờ mở cửa)</td><td><code>time</code></td><td><code>LocalTime</code></td></tr>
+<tr><td>Tránh cho sự kiện</td><td><code>timestamp</code> (không tz)</td><td>âm thầm bỏ <code>+07</code></td></tr>
+</table>
+<pre><code>SHOW TimeZone;                              -- múi giờ phiên (lab: Etc/UTC)
+SET TimeZone = 'Asia/Ho_Chi_Minh';          -- chỉ cho phiên này
+-- Đơn trong ngày 1/10 giờ VN, đúng với mọi TimeZone, dùng được index:
+WHERE created_at &gt;= '2025-10-01 00:00+07' AND created_at &lt; '2025-10-02 00:00+07'
+-- Hiển thị / nhóm theo ngày VN:
+(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date</code></pre>
+<p><code>created_at::date</code>, <code>date_trunc('day'|'month', created_at)</code> tính theo <strong>TimeZone của phiên</strong>: trên lab, "ngày 1/10" ra 166 đơn ở UTC và 171 ở giờ VN.</p>
+<p>Nguồn: <a href="https://www.postgresql.org/docs/current/datatype-numeric.html">Numeric Types</a> · <a href="https://www.postgresql.org/docs/current/datatype-datetime.html">Date/Time Types</a> · <a href="https://wiki.postgresql.org/wiki/Don%27t_Do_This">Wiki: Don't Do This</a>.</p>
+</body></html>

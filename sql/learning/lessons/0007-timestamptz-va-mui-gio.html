@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 7 — Thời gian: timestamptz và múi giờ</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 7 — Thời gian: timestamptz và múi giờ</h1>
+<p class="subtitle">"Hôm nay có bao nhiêu đơn?" — câu trả lời là 166 hay 171, tuỳ ai hỏi.</p>
+<div class="meta"><span>~20 phút</span><span>Phần 3 · Thiết kế</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: cột giá tiền nên dùng kiểu gì, và <code>numeric(12,0)</code> nhận 1234,5 thì lưu thành gì?
+<details><summary>Xem lại</summary><p><code>numeric</code> (Java: <code>BigDecimal</code>). 1234,5 được làm tròn âm thầm thành 1235. (<a href="0006-tien-numeric-hay-float.html">Bài 6</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Giải thích được <code>timestamptz</code> lưu gì và hiển thị gì.</li>
+<li>Viết đúng truy vấn "đơn trong ngày X theo giờ Việt Nam".</li>
+<li>Biết vì sao <code>timestamp</code> (không có tz) là bẫy, và trả lời được câu này khi phỏng vấn.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Một cuộc gọi video lúc 8 giờ sáng ở Hà Nội cũng là 1 giờ sáng ở London. Đó là <em>một khoảnh khắc</em>, chỉ có hai cách đọc đồng hồ.
+<br><br>
+<code>timestamptz</code> lưu chính khoảnh khắc đó, và khi in ra thì "đọc đồng hồ" theo múi giờ của người đang xem. <code>timestamp</code> (không tz) chỉ lưu con số trên mặt đồng hồ — "8:00" — mà không nhớ đó là đồng hồ ở đâu.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">timestamptz</span> (<code>timestamp with time zone</code>): một <em>thời điểm tuyệt đối</em>. Docs: mọi giá trị ngày giờ có múi giờ "được lưu bên trong ở dạng UTC", rồi được đổi sang giờ địa phương theo tham số <code>TimeZone</code> trước khi gửi về client.<a class="cite" href="https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-TIMEZONES">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Hệ thống có người dùng, server và app ở nhiều múi giờ. Nếu chỉ lưu "giờ trên đồng hồ", không ai biết hai sự kiện cái nào xảy ra trước.</dd>
+<dt>Dùng khi</dt><dd>Hầu như mọi cột ghi lại "chuyện gì đó xảy ra lúc nào": <code>created_at</code>, <code>paid_at</code>, <code>shipped_at</code>. Cột <code>orders.created_at</code> của lab là timestamptz.</dd>
+<dt>Không dùng khi</dt><dd>Giá trị không phải một thời điểm: ngày sinh (<code>date</code>), giờ mở cửa hằng ngày (<code>time</code>), lịch hẹn "9 giờ sáng theo giờ địa phương, dù luật múi giờ có đổi" — khi đó lưu <code>timestamp</code> kèm tên múi giờ ở cột riêng.</dd>
+</dl>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">timestamp</span> (<code>timestamp without time zone</code>): ngày + giờ "trên mặt đồng hồ", không gắn với múi giờ nào. Docs: PostgreSQL "sẽ âm thầm bỏ qua mọi thông tin múi giờ" trong dữ liệu nhập vào kiểu này.<a class="cite" href="https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-INPUT-TIME-STAMPS">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Chuẩn SQL có kiểu này; nhiều hệ thống cũ dùng nó.</dd>
+<dt>Dùng khi</dt><dd>Hiếm khi — xem dòng "Không dùng khi" ở thẻ trên. Wiki chính thức của PostgreSQL có hẳn mục "Don't use timestamp (without time zone)".<a class="cite" href="https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29">[wiki]</a></dd>
+<dt>Không dùng khi</dt><dd>Ghi thời điểm sự kiện, kể cả khi bạn định "lưu toàn bộ theo UTC".</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<div class="lab">
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql</code></pre>
+
+<h3>Bước 1 — Phiên của bạn đang ở múi giờ nào?</h3>
+<pre><code>SHOW TimeZone;
+SELECT id, created_at FROM orders WHERE id = 99536;</code></pre>
+<div class="expect">
+<pre class="out"> TimeZone
+----------
+ Etc/UTC
+
+  id   |          created_at
+-------+-------------------------------
+ 99536 | 2025-10-14 17:39:18.777191+00</pre>
+</div>
+<p>Container đặt mặc định UTC, nên giờ hiện với đuôi <code>+00</code>. Đây là đơn của khách 4 mà bạn đã gặp ở <a href="0003-left-join-on-hay-where.html">bài 3</a>.</p>
+
+<h3>Bước 2 — Đổi múi giờ của phiên</h3>
+<p><strong>Đoán trước:</strong> đổi phiên sang giờ Việt Nam (UTC+7). Dữ liệu trên đĩa có thay đổi không? Giá trị in ra là gì?</p>
+<pre><code>SET TimeZone = 'Asia/Ho_Chi_Minh';
+SELECT id, created_at FROM orders WHERE id = 99536;</code></pre>
+<div class="expect">
+<pre class="out">SET
+  id   |          created_at
+-------+-------------------------------
+ 99536 | 2025-10-15 00:39:18.777191+07</pre>
+</div>
+<p>Cùng một dòng, cùng một khoảnh khắc, nhưng giờ in ra là <strong>ngày 15</strong> thay vì ngày 14. Không có gì trên đĩa thay đổi; chỉ cách "đọc đồng hồ" đổi. <code>SET</code> chỉ áp dụng cho phiên psql này — thoát ra là hết. (Để ý: <code>TimeZone</code> là tham số của <em>server</em> cho phiên, không phải meta-command của psql như ở bài 1.)</p>
+
+<h3>Bước 3 — Bẫy thật: "đơn trong ngày 1/10"</h3>
+<p><strong>Đoán trước:</strong> chạy cùng một câu dưới hai múi giờ. Số có giống nhau không?</p>
+<pre><code>RESET TimeZone;     -- về lại UTC
+SELECT count(*) AS don_ngay_1_10 FROM orders WHERE created_at::date = '2025-10-01';
+
+SET TimeZone = 'Asia/Ho_Chi_Minh';
+SELECT count(*) AS don_ngay_1_10 FROM orders WHERE created_at::date = '2025-10-01';</code></pre>
+<div class="expect">
+<pre class="out"> don_ngay_1_10
+---------------
+           166
+
+ don_ngay_1_10
+---------------
+           171</pre>
+</div>
+<p>Cùng câu SQL, cùng dữ liệu, hai đáp án. <code>created_at::date</code> lấy "ngày trên đồng hồ" <em>theo múi giờ của phiên</em>. "Ngày 1/10" theo giờ Việt Nam là từ 17:00 ngày 30/9 đến 17:00 ngày 1/10 theo UTC — một khoảng khác hẳn.</p>
+<p>Trong production, chuyện này xảy ra khi máy chủ ứng dụng, công cụ BI và người chạy psql tay mỗi bên một múi giờ: báo cáo "doanh thu hôm qua" lệch nhau mà không ai sai cú pháp.</p>
+
+<h3>Bước 4 — Cách viết không phụ thuộc phiên</h3>
+<p>Ghi rõ ranh giới ngày kèm độ lệch múi giờ, và so sánh theo <em>khoảng nửa mở</em> <code>[đầu, cuối)</code>:</p>
+<pre><code>RESET TimeZone;     -- cố ý để phiên ở UTC
+SELECT count(*) FROM orders
+WHERE created_at &gt;= '2025-10-01 00:00+07'
+  AND created_at &lt;  '2025-10-02 00:00+07';</code></pre>
+<div class="expect">
+<pre class="out"> count
+-------
+   171</pre>
+</div>
+<p>Phiên ở UTC nhưng vẫn ra 171 — đúng "ngày 1/10 giờ Việt Nam" — vì ranh giới đã mang sẵn <code>+07</code>. Thêm một lợi ích sẽ gặp ở phần index: so sánh trực tiếp cột <code>created_at</code> thì index trên cột này dùng được, còn <code>created_at::date = …</code> là một biểu thức (giống <code>lower(email)</code> trong bài kiểm tra xếp lớp).</p>
+
+<h3>Bước 5 — <code>timestamp</code> âm thầm vứt múi giờ</h3>
+<p><strong>Đoán trước:</strong> cùng chuỗi <code>'2025-10-01 08:00+07'</code>, ép sang hai kiểu.</p>
+<pre><code>SELECT '2025-10-01 08:00+07'::timestamptz AS tz,
+       '2025-10-01 08:00+07'::timestamp   AS no_tz;</code></pre>
+<div class="expect">
+<pre class="out">           tz           |        no_tz
+------------------------+---------------------
+ 2025-10-01 01:00:00+00 | 2025-10-01 08:00:00</pre>
+</div>
+<ul>
+<li><code>tz</code>: hiểu đúng "8 giờ ở UTC+7", in theo phiên UTC thành 01:00+00. Cùng khoảnh khắc.</li>
+<li><code>no_tz</code>: giữ "08:00" và <em>bỏ</em> <code>+07</code> — không lỗi, không cảnh báo. Giờ không ai biết đó là 8 giờ ở đâu; nếu sau này đọc nó như UTC thì lệch 7 tiếng.</li>
+</ul>
+<p>Cả hai kiểu đều chiếm 8 byte (<code>pg_column_size</code> trên lab ra 8 và 8), nên không có lý do "tiết kiệm" để chọn <code>timestamp</code>.</p>
+
+<h3>Bước 6 — Xem giờ ở múi khác mà không đổi phiên: <code>AT TIME ZONE</code></h3>
+<pre><code>SELECT created_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS gio_vn,
+       pg_typeof(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')
+FROM orders WHERE id = 99536;</code></pre>
+<div class="expect">
+<pre class="out">           gio_vn           |          pg_typeof
+----------------------------+-----------------------------
+ 2025-10-15 00:39:18.777191 | timestamp without time zone</pre>
+</div>
+<p><code>timestamptz AT TIME ZONE 'vùng'</code> trả về "giờ trên đồng hồ ở vùng đó" — kiểu <code>timestamp</code>, không có đuôi múi giờ.<a class="cite" href="https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-ZONECONVERT">[docs]</a> Dùng để <em>hiển thị</em> hoặc nhóm theo ngày địa phương (<code>(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date</code>), không dùng để lưu lại.</p>
+</div>
+
+<div class="remember">
+Thời điểm sự kiện → <code>timestamptz</code> (lưu UTC, hiển thị theo <code>TimeZone</code> của phiên). Lọc theo ngày → khoảng nửa mở có độ lệch rõ ràng: <code>&gt;= '… 00:00+07' AND &lt; '…(ngày sau) 00:00+07'</code>. <code>timestamp</code> không tz âm thầm bỏ múi giờ — tránh dùng cho sự kiện.
+</div>
+
+<h2>Tóm tắt</h2>
+<table>
+<tr><th>Muốn</th><th>Viết</th></tr>
+<tr><td>Xem múi giờ phiên</td><td><code>SHOW TimeZone;</code></td></tr>
+<tr><td>Đổi múi giờ phiên</td><td><code>SET TimeZone = 'Asia/Ho_Chi_Minh';</code></td></tr>
+<tr><td>Đơn trong một ngày (giờ VN)</td><td><code>created_at &gt;= '2025-10-01 00:00+07' AND created_at &lt; '2025-10-02 00:00+07'</code></td></tr>
+<tr><td>Hiển thị giờ VN</td><td><code>created_at AT TIME ZONE 'Asia/Ho_Chi_Minh'</code></td></tr>
+<tr><td>Phía Java</td><td><code>OffsetDateTime</code> / <code>Instant</code> cho <code>timestamptz</code></td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/kieu-du-lieu.html">reference/kieu-du-lieu.html</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l7"></div>
+<script type="application/json" id="q-l7">[
+{"q":"Sau <code>SET TimeZone = 'Asia/Ho_Chi_Minh'</code>, dữ liệu cột <code>created_at</code> trên đĩa thay đổi thế nào?","options":["Bị cộng thêm bảy giờ cho mọi dòng","Không đổi, chỉ cách hiển thị thay đổi","Bị chuyển sang kiểu timestamp thường","Chỉ đổi với những dòng ghi sau lệnh"],"answer":1,"why":"timestamptz lưu UTC; TimeZone chỉ quyết định cách đổi sang giờ địa phương khi gửi về client."},
+{"q":"Cách nào đếm đúng đơn \"ngày 1/10 theo giờ Việt Nam\" bất kể TimeZone của phiên?","options":["Ép created_at sang date rồi so với ngày","Cắt created_at về đầu ngày bằng date_trunc","So created_at với khoảng có ghi rõ +07","Đổi created_at thành chuỗi rồi so sánh"],"answer":2,"why":"Ba cách còn lại đều tính \"ngày\" theo múi giờ của phiên. Ranh giới có <code>+07</code> là thời điểm tuyệt đối."},
+{"q":"<code>'2025-10-01 08:00+07'::timestamp</code> cho ra gì?","options":["Lỗi vì timestamp không nhận múi giờ","01:00:00 sau khi đã quy đổi về UTC","08:00:00+07 giữ nguyên cả múi giờ","08:00:00 và múi giờ bị bỏ đi mất"],"answer":3,"why":"Docs: với timestamp không tz, PostgreSQL âm thầm bỏ qua thông tin múi giờ. Đã chạy thật: <code>2025-10-01 08:00:00</code>."},
+{"q":"(Ôn bài 6) Doanh thu tính bằng <code>real</code> trên lab lệch bao nhiêu so với numeric?","options":["Không lệch đồng nào","Lệch đúng 1 đồng","Lệch 4.266.000 đồng","Lệch 0,000001 đồng"],"answer":2,"why":"<code>real</code> chỉ khoảng 6 chữ số có nghĩa; doanh thu 12 chữ số → 130.754.480.000 so với 130.750.214.000."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Viết báo cáo số đơn theo <strong>ngày giờ Việt Nam</strong> cho 3 ngày 1–3/10/2025, sao cho kết quả <em>không đổi</em> dù phiên đang ở UTC hay Asia/Ho_Chi_Minh. Ngày 1/10 phải ra 171. Gửi câu SQL và output trong chat.</li>
+<li>Câu hỏi nghĩ: ở <a href="0005-filter-va-having.html">bài 5</a>, báo cáo tỷ lệ huỷ dùng <code>date_trunc('month', created_at)</code> với phiên UTC. Nếu giám đốc ở Việt Nam đọc báo cáo, những đơn nào có thể đang bị tính sai tháng?</li>
+</ol>
+<details>
+<summary>Gợi ý câu 1</summary>
+<p>Nhóm theo <code>(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date</code>, và lọc bằng khoảng có <code>+07</code> như bước 4. Thử chạy dưới cả hai múi giờ để tự kiểm chứng.</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/datatype-datetime.html">PostgreSQL docs — Date/Time Types</a> (mục Time Stamps và Time Zones), rồi <a href="https://wiki.postgresql.org/wiki/Don%27t_Do_This">PostgreSQL Wiki — Don't Do This</a> (phần Date/Time Storage; cả trang đáng đọc để chuẩn bị phỏng vấn).</p>
+<p class="ask">Muốn nối sang phía Spring/JPA — <code>Instant</code>, <code>OffsetDateTime</code>, <code>hibernate.jdbc.time_zone</code>? Hỏi mình trong chat.</p>
+
+<div class="footer-nav">
+<span><a href="0006-tien-numeric-hay-float.html">← Bài 6</a></span>
+<span><a href="0008-constraint-database-tu-chan.html">Bài 8 →</a></span>
+</div>
+</body>
+</html>

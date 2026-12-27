@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 9 — Transaction: tất cả hoặc không gì cả</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 9 — Transaction: tất cả hoặc không gì cả</h1>
+<p class="subtitle">Mở hai terminal, sửa ở một bên, và xem bên kia thấy gì — trước và sau COMMIT.</p>
+<div class="meta"><span>~25 phút</span><span>Phần 4 · Transaction</span><span>Lab: hai cửa sổ psql</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: lỗi SQLSTATE <code>23503</code> là vi phạm ràng buộc nào? Vì sao id có thể nhảy từ 1000 lên 1002?
+<details><summary>Xem lại</summary><p>23503 = foreign key. Lần INSERT thất bại đã lấy số 1001 từ sequence và không trả lại. (<a href="0008-constraint-database-tu-chan.html">Bài 8</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Gom nhiều câu lệnh thành một đơn vị bằng <code>BEGIN</code> … <code>COMMIT</code> / <code>ROLLBACK</code>.</li>
+<li>Chứng minh được bằng hai phiên psql: thay đổi chưa commit thì phiên khác không thấy.</li>
+<li>Hiểu lỗi <code>current transaction is aborted</code> — và vì sao <code>COMMIT</code> lúc đó lại in ra <code>ROLLBACK</code>.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Đặt một đơn hàng gồm ba việc: tạo đơn, ghi các dòng hàng, trừ kho. Giống chuyển khoản ngân hàng: trừ tài khoản A và cộng tài khoản B phải cùng xảy ra. Nếu đang làm dở mà mất điện, ngân hàng không được để tiền "biến mất ở giữa". Hoặc cả hai bước thành công, hoặc như chưa từng có gì.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Transaction</span>: nhóm nhiều bước thành "một thao tác tất-cả-hoặc-không". Docs: các trạng thái trung gian giữa các bước "không hiển thị với các transaction đồng thời khác", và nếu có lỗi khiến transaction không hoàn tất thì không bước nào có hiệu lực.<a class="cite" href="https://www.postgresql.org/docs/current/tutorial-transactions.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Một thao tác nghiệp vụ thường cần nhiều câu SQL. Không có transaction, lỗi ở giữa (hoặc app bị kill) để lại dữ liệu nửa vời: đơn có mà không có dòng hàng, kho bị trừ mà đơn không tồn tại.</dd>
+<dt>Dùng khi</dt><dd>Mọi khi có từ hai thao tác ghi trở lên phải đúng cùng nhau. Trong Spring: <code>@Transactional</code> (java-spring bài 30) mở và đóng transaction quanh một method.</dd>
+<dt>Không dùng khi</dt><dd>Không thể "không dùng": thiếu <code>BEGIN</code>, mỗi câu lệnh tự là một transaction riêng (autocommit). Điều cần tránh là transaction <em>dài</em> — giữ khoá lâu, chặn người khác (bài 10).</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<p>Mở <strong>hai</strong> cửa sổ terminal, cả hai đều chạy:</p>
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql</code></pre>
+<p>Gọi chúng là <strong>A</strong> và <strong>B</strong>. Ta dùng sản phẩm id 7 (tồn kho ban đầu 101).</p>
+
+<div class="lab">
+<h3>Bước 1 — ROLLBACK: làm như chưa từng làm (chỉ cần terminal A)</h3>
+<pre><code>BEGIN;
+UPDATE products SET stock = stock - 2 WHERE id = 7;
+SELECT id, stock FROM products WHERE id = 7;
+ROLLBACK;
+SELECT id, stock FROM products WHERE id = 7;</code></pre>
+<div class="expect">
+<pre class="out">BEGIN
+UPDATE 1
+ id | stock
+----+-------
+  7 |    99
+
+ROLLBACK
+ id | stock
+----+-------
+  7 |   101</pre>
+</div>
+<p>Bên trong transaction, A thấy chính thay đổi của mình (99). <code>ROLLBACK</code> huỷ mọi thứ từ <code>BEGIN</code>; tồn kho quay về 101. Để ý dấu nhắc trong lúc transaction đang mở: <code>shop=*#</code> — dấu <code>*</code> nghĩa là "đang ở trong transaction".</p>
+
+<h3>Bước 2 — Phiên khác có thấy thay đổi chưa commit không?</h3>
+<p><strong>Đoán trước:</strong> A trừ kho nhưng chưa commit. B đọc tồn kho thì thấy 101 hay 99?</p>
+<div class="timeline">
+  <div class="tl-head">Terminal A</div><div class="tl-head">Terminal B</div>
+  <div class="tl-a"><pre><code>BEGIN;
+UPDATE products SET stock = stock - 2
+WHERE id = 7;</code></pre><pre class="out">BEGIN
+UPDATE 1</pre></div><div class="tl-b"></div>
+  <div class="tl-a"></div><div class="tl-b"><pre><code>SELECT stock FROM products WHERE id = 7;</code></pre><pre class="out"> stock
+-------
+   101</pre></div>
+  <div class="tl-a"><pre><code>COMMIT;</code></pre><pre class="out">COMMIT</pre></div><div class="tl-b"></div>
+  <div class="tl-a"></div><div class="tl-b"><pre><code>SELECT stock FROM products WHERE id = 7;</code></pre><pre class="out"> stock
+-------
+    99</pre></div>
+</div>
+<p>Trước <code>COMMIT</code>, B vẫn thấy <strong>101</strong> — B không bao giờ đọc được dữ liệu "nháp" của A (PostgreSQL không có "dirty read" ở bất kỳ mức cô lập nào).<a class="cite" href="https://www.postgresql.org/docs/current/transaction-iso.html">[docs]</a> B cũng không bị chặn: đọc thường không phải chờ người đang ghi. Ngay khi A commit, câu SELECT tiếp theo của B thấy <strong>99</strong>.</p>
+<p>Trả tồn kho về như cũ (ở terminal nào cũng được):</p>
+<pre><code>UPDATE products SET stock = 101 WHERE id = 7;</code></pre>
+
+<h3>Bước 3 — Một đơn hàng gồm nhiều câu lệnh, và một lỗi ở giữa</h3>
+<p>Tạo đơn cho khách 1 gồm hai dòng hàng; dòng thứ hai cố ý trỏ tới sản phẩm không tồn tại. Làm trong terminal A:</p>
+<pre><code>BEGIN;
+INSERT INTO orders (customer_id, status, created_at)
+VALUES (1, 'pending', now()) RETURNING id;</code></pre>
+<div class="expect">
+<pre class="out">BEGIN
+   id
+--------
+ 100002</pre>
+</div>
+<p>Id của bạn có thể khác (xem bước 6 của bài 8). Thay <code>100002</code> bên dưới bằng id bạn nhận được:</p>
+<pre><code>INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (100002, 7, 1, 93000);
+INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (100002, 999999, 1, 10000);</code></pre>
+<div class="expect">
+<pre class="out">INSERT 0 1
+ERROR:  insert or update on table "order_items" violates foreign key constraint "order_items_product_id_fkey"
+DETAIL:  Key (product_id)=(999999) is not present in table "products".</pre>
+</div>
+<p><strong>Đoán trước:</strong> đơn hàng và dòng hàng thứ nhất đã chèn thành công. Giờ chạy một câu SELECT bình thường thì sao?</p>
+<pre><code>SELECT count(*) FROM orders;</code></pre>
+<div class="expect">
+<pre class="out">ERROR:  current transaction is aborted, commands ignored until end of transaction block</pre>
+</div>
+<p>"Transaction hiện tại đã bị huỷ, các lệnh sẽ bị bỏ qua cho tới khi kết thúc khối transaction." Sau một lỗi, PostgreSQL đánh dấu cả transaction là hỏng: mọi lệnh tiếp theo đều bị từ chối, kể cả SELECT. Dấu nhắc đổi thành <code>shop=!#</code>. Lý do: phần đã làm và phần lỗi không thể tách rời — "tất cả hoặc không".</p>
+<p><strong>Đoán trước:</strong> giờ gõ <code>COMMIT</code> thì có lưu được đơn và dòng hàng thứ nhất không?</p>
+<pre><code>COMMIT;
+SELECT count(*) FROM orders;</code></pre>
+<div class="expect">
+<pre class="out">ROLLBACK
+ count
+--------
+ 100000</pre>
+</div>
+<p>Gõ <code>COMMIT</code> nhưng server trả lời <code>ROLLBACK</code>: một transaction đã hỏng chỉ có thể kết thúc bằng rollback. Số đơn vẫn là 100.000 — đơn 100002 và dòng hàng hợp lệ của nó cũng biến mất. Đúng điều ta muốn: không có đơn hàng nửa vời.</p>
+<p>Trong Spring, đây là lý do một exception bên trong method <code>@Transactional</code> làm rollback toàn bộ — và vì sao "bắt exception rồi chạy tiếp câu SQL khác" trong cùng transaction sẽ gặp đúng lỗi <code>current transaction is aborted</code>.</p>
+
+<h3>Bước 4 — Không có BEGIN thì sao?</h3>
+<p>Mọi câu lệnh bạn chạy ở bài 1–8 đều không có <code>BEGIN</code>. Khi đó psql ở chế độ <span class="term">autocommit</span>: mỗi câu lệnh là một transaction riêng, tự commit nếu thành công.<a class="cite" href="https://www.postgresql.org/docs/current/app-psql.html">[docs]</a> Vì vậy lệnh UPDATE thất bại ở bước 5 bài 8 không cần ROLLBACK, còn <code>UPDATE … SET stock = 101</code> ở trên có hiệu lực ngay. JDBC cũng mặc định autocommit cho tới khi Spring (hoặc bạn) gọi <code>setAutoCommit(false)</code>.</p>
+</div>
+
+<div class="remember">
+<code>BEGIN</code> … <code>COMMIT</code>: tất cả có hiệu lực cùng lúc; <code>ROLLBACK</code>: như chưa từng làm. Phiên khác chỉ thấy thay đổi <em>sau</em> khi commit. Một lỗi trong transaction → transaction hỏng (<code>shop=!#</code>), mọi lệnh bị từ chối, <code>COMMIT</code> thành <code>ROLLBACK</code>. Không có <code>BEGIN</code> = autocommit từng câu.
+</div>
+
+<h2>Tóm tắt</h2>
+<table>
+<tr><th>Dấu nhắc psql</th><th>Nghĩa</th></tr>
+<tr><td><code>shop=#</code></td><td>Không ở trong transaction (autocommit)</td></tr>
+<tr><td><code>shop=*#</code></td><td>Đang trong transaction, chưa commit</td></tr>
+<tr><td><code>shop=!#</code></td><td>Transaction đã hỏng — chỉ còn cách <code>ROLLBACK</code></td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/transaction.html">reference/transaction.html</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l9"></div>
+<script type="application/json" id="q-l9">[
+{"q":"A đã <code>UPDATE</code> nhưng chưa <code>COMMIT</code>. B chạy <code>SELECT</code> cùng dòng đó. B thấy gì?","options":["Giá trị mới mà A vừa mới cập nhật","Giá trị cũ trước khi A cập nhật","Lỗi vì dòng đang bị A khoá lại","Không có dòng nào được trả về cả"],"answer":1,"why":"PostgreSQL không cho đọc dữ liệu chưa commit. SELECT thường cũng không bị chặn bởi UPDATE của người khác."},
+{"q":"Trong transaction, một INSERT lỗi. Bạn chạy tiếp <code>SELECT 1;</code>. Kết quả?","options":["Trả về 1 như bình thường","Tự động ROLLBACK rồi trả 1","Lỗi transaction đã bị huỷ","Tự động COMMIT phần đã làm"],"answer":2,"why":"Sau lỗi, mọi lệnh bị từ chối với <code>current transaction is aborted</code> cho tới khi ROLLBACK."},
+{"q":"Ở trạng thái <code>shop=!#</code>, bạn gõ <code>COMMIT</code>. Server làm gì?","options":["Lưu các lệnh thành công trước lỗi","Báo lỗi và vẫn giữ transaction mở","Lưu tất cả trừ đúng câu lệnh lỗi","Rollback toàn bộ và in ra ROLLBACK"],"answer":3,"why":"Transaction hỏng chỉ có thể kết thúc bằng rollback; psql in <code>ROLLBACK</code>."},
+{"q":"(Ôn bài 8) Lỗi <code>23505</code> báo hiệu điều gì?","options":["Giá trị bị trùng với dòng khác","Cột bắt buộc đang bị bỏ trống","Khoá ngoại trỏ tới dòng không có","Giá trị vi phạm điều kiện CHECK"],"answer":0,"why":"23505 = unique_violation."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Đọc <a href="https://www.postgresql.org/docs/current/sql-savepoint.html">docs SAVEPOINT</a>, rồi viết lại bước 3 sao cho: dòng hàng lỗi bị bỏ, nhưng đơn và dòng hàng hợp lệ <em>vẫn được commit</em>. Gửi chuỗi lệnh và output trong chat. (Sau đó nhớ xoá dòng hàng và đơn thử.)</li>
+<li>Câu hỏi nghĩ: chạy <code>BEGIN; DELETE FROM order_items;</code> trong terminal A và để đó. Terminal B đếm <code>order_items</code> thấy bao nhiêu? Sau đó nhớ <code>ROLLBACK</code> ở A! Từ đây, bạn rút ra cách thử một câu lệnh nguy hiểm một cách an toàn như thế nào?</li>
+</ol>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/tutorial-transactions.html">PostgreSQL docs — Tutorial: Transactions</a> (ngắn, có cả ví dụ savepoint), rồi phần đầu của <a href="https://www.postgresql.org/docs/current/transaction-iso.html">Transaction Isolation</a> — chuẩn bị cho bài 10.</p>
+<p class="ask">Thắc mắc về cách <code>@Transactional</code> của Spring ánh xạ xuống <code>BEGIN</code>/<code>COMMIT</code>? Hỏi mình — có thể bật log SQL để xem tận mắt.</p>
+
+<div class="footer-nav">
+<span><a href="0008-constraint-database-tu-chan.html">← Bài 8</a></span>
+<span><a href="0010-lost-update-hai-nguoi-cung-tru-kho.html">Bài 10 →</a></span>
+</div>
+</body>
+</html>

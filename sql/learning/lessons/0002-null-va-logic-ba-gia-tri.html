@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 2 — NULL và logic ba giá trị</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 2 — NULL và logic ba giá trị</h1>
+<p class="subtitle">Vì sao <code>NOT IN</code> có thể trả về 0 dòng dù đáp án đúng là 7.500 dòng.</p>
+<div class="meta"><span>~25 phút</span><span>Phần 2 · SQL qua bài tập</span><span>Lab: <code>lab/l0002.sql</code></span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Không mở lại bài 1, hãy tự trả lời: dấu nhắc <code>shop-#</code> nghĩa là gì? Lỗi có tiền tố <code>ERROR:</code> do ai báo?
+<details><summary>Xem lại</summary><p><code>shop-#</code>: câu lệnh chưa xong, psql đang chờ <code>;</code>. <code>ERROR:</code> do server báo. (<a href="0001-psql-noi-chuyen-voi-server.html">Bài 1</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Đoán đúng kết quả của mọi phép so sánh có NULL.</li>
+<li>Giải thích được vì sao <code>WHERE</code> "nuốt" các dòng NULL.</li>
+<li>Nhận ra bẫy <code>NOT IN</code> + NULL — một câu hỏi phỏng vấn kinh điển — và sửa bằng <code>NOT EXISTS</code>.</li>
+</ul>
+</div>
+
+<h2>Câu chuyện</h2>
+<div class="analogy">
+Bạn hỏi nhân viên kho: "Sản phẩm này có giá khuyến mãi bằng 38.400 không?" Nếu sản phẩm <em>chưa được nhập giá khuyến mãi</em>, nhân viên trung thực sẽ không nói "có" cũng không nói "không" — họ nói "<strong>tôi không biết</strong>".
+<br><br>
+SQL cũng trung thực như vậy. NULL không phải số 0, không phải chuỗi rỗng: nó là "không biết". Và mọi câu hỏi so sánh với một thứ không biết đều có câu trả lời "không biết".
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">NULL</span>: dấu hiệu "giá trị không biết / không có". Một cột cho phép NULL nếu không có ràng buộc <code>NOT NULL</code>.</dd>
+<dt>Sinh ra vì</dt><dd>Dữ liệu thật thường thiếu: khách chưa có số điện thoại, đơn chưa giao nên chưa có ngày giao. Dùng 0 hay <code>''</code> để thay sẽ lẫn với giá trị thật (giá 0 đồng? điện thoại rỗng?).</dd>
+<dt>Dùng khi</dt><dd>Giá trị thực sự có thể chưa có hoặc không áp dụng: <code>discount_price</code>, <code>shipped_at</code>, <code>referred_by</code>.</dd>
+<dt>Không dùng khi</dt><dd>Cột luôn phải có giá trị (email, giá bán, trạng thái) — đặt <code>NOT NULL</code> để server chặn ngay từ lúc ghi.</dd>
+</dl>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Logic ba giá trị</span>: điều kiện trong SQL có thể ra <code>true</code>, <code>false</code> hoặc <code>NULL</code> ("không biết").<a class="cite" href="https://www.postgresql.org/docs/current/functions-logical.html">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>Hệ quả trực tiếp của NULL: so sánh với "không biết" thì không thể kết luận đúng hay sai. Docs: "<code>7 = NULL</code> cho ra null, <code>7 &lt;&gt; NULL</code> cũng vậy".<a class="cite" href="https://www.postgresql.org/docs/current/functions-comparison.html">[docs]</a></dd>
+<dt>Dùng khi</dt><dd>Luôn có hiệu lực — bạn không bật tắt được. Việc của bạn là nhớ nó khi viết <code>WHERE</code>, <code>JOIN … ON</code>, <code>NOT IN</code>, <code>CHECK</code>.</dd>
+<dt>Không dùng khi</dt><dd>Muốn coi hai NULL là "bằng nhau" → dùng <code>IS NOT DISTINCT FROM</code> thay cho <code>=</code>.</dd>
+</dl>
+
+<div class="big-idea">WHERE chỉ giữ dòng có điều kiện là <strong>true</strong>. Dòng ra <code>false</code> <em>hoặc NULL</em> đều bị bỏ.<a class="cite" href="https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-WHERE">[docs]</a></div>
+
+<h2>Thực hành từng bước</h2>
+<div class="lab">
+
+<h3>Bước 0 — Chuẩn bị dữ liệu có NULL</h3>
+<p>Dữ liệu ở bài 1 không có NULL nào. File <code>lab/l0002.sql</code> thêm hai cột:</p>
+<ul>
+<li><code>products.discount_price</code>: cứ 5 sản phẩm có 1 sản phẩm giảm 20%, còn lại NULL.</li>
+<li><code>customers.referred_by</code>: id của người giới thiệu; cứ 4 khách có 1 khách được giới thiệu (khách 4 do khách 1 giới thiệu, khách 8 do khách 2…), còn lại NULL.</li>
+</ul>
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql
+\i l0002.sql
+\pset null '∅'</code></pre>
+<div class="expect">
+<pre class="out">ALTER TABLE
+ALTER TABLE
+UPDATE 1000
+UPDATE 10000
+Null display is "∅".</pre>
+</div>
+<p><code>\i</code> chạy một file SQL (đây là meta-command, như ở bài 1). Chạy lại file bao nhiêu lần cũng ra cùng dữ liệu. <code>\pset null '∅'</code> bảo psql in NULL thành <code>∅</code>; mặc định NULL hiện thành ô trống, rất dễ nhầm với chuỗi rỗng.</p>
+
+<h3>Bước 1 — Nhìn thấy NULL</h3>
+<pre><code>SELECT id, price, discount_price FROM products WHERE id BETWEEN 4 AND 6 ORDER BY id;</code></pre>
+<div class="expect">
+<pre class="out"> id | price  | discount_price
+----+--------+----------------
+  4 | 188000 |              ∅
+  5 |  48000 |          38400
+  6 |  93000 |              ∅</pre>
+</div>
+
+<h3>Bước 2 — <code>= NULL</code> tìm được bao nhiêu?</h3>
+<p><strong>Đoán trước:</strong> 800 sản phẩm có <code>discount_price</code> là NULL. Câu dưới đếm ra bao nhiêu?</p>
+<pre><code>SELECT count(*) FROM products WHERE discount_price = NULL;</code></pre>
+<div class="expect">
+<pre class="out"> count
+-------
+     0</pre>
+</div>
+<p>Không lỗi, không cảnh báo, chỉ là <strong>0</strong>. Với từng dòng, <code>discount_price = NULL</code> là "không biết" — kể cả khi <code>discount_price</code> cũng là NULL. WHERE không giữ "không biết", nên không giữ dòng nào.</p>
+<pre><code>SELECT count(*) FROM products WHERE discount_price IS NULL;</code></pre>
+<div class="expect">
+<pre class="out"> count
+-------
+   800</pre>
+</div>
+<p><code>IS NULL</code> là phép kiểm tra đặc biệt: nó <em>luôn</em> trả về true hoặc false, không bao giờ trả về NULL.</p>
+
+<h3>Bước 3 — Tự kiểm chứng logic ba giá trị</h3>
+<pre><code>SELECT NULL = NULL AS a, NULL &lt;&gt; 1 AS b, NULL IS NULL AS c;</code></pre>
+<div class="expect">
+<pre class="out"> a | b | c
+---+---+---
+ ∅ | ∅ | t</pre>
+</div>
+<p><code>NULL = NULL</code> → không biết. <code>NULL &lt;&gt; 1</code> → cũng không biết (không biết giá trị thì sao dám nói nó khác 1?). Chỉ <code>IS NULL</code> cho câu trả lời chắc chắn.</p>
+
+<h3>Bước 4 — "A hoặc không-A" không phải là tất cả</h3>
+<p><strong>Đoán trước:</strong> có 1.000 sản phẩm. Tổng kết quả của câu 1 và câu 2 có bằng 1.000 không? Câu 3 ra bao nhiêu?</p>
+<pre><code>SELECT count(*) FROM products WHERE discount_price &gt; 200000;
+SELECT count(*) FROM products WHERE NOT (discount_price &gt; 200000);
+SELECT count(*) FROM products WHERE discount_price &gt; 200000 OR NOT (discount_price &gt; 200000);</code></pre>
+<div class="expect">
+<pre class="out"> count
+-------
+   121
+
+ count
+-------
+    79
+
+ count
+-------
+   200</pre>
+</div>
+<p>121 + 79 = 200, không phải 1.000. Với 800 dòng NULL, <code>discount_price &gt; 200000</code> là "không biết", và <code>NOT</code>("không biết") vẫn là "không biết". Ngay cả điều kiện nghe như "luôn đúng" — <code>A OR NOT A</code> — cũng bỏ mất 800 dòng.</p>
+<p>Trong code thật, lỗi này hay xuất hiện dưới dạng: "lấy các sản phẩm <em>không</em> giảm sâu" → <code>WHERE NOT (discount_price &gt; 200000)</code> → mất sạch các sản phẩm không có khuyến mãi, dù chúng rõ ràng "không giảm sâu".</p>
+
+<h3>Bước 5 — NULL lan qua phép tính, và cách chặn: <code>COALESCE</code></h3>
+<pre><code>SELECT id, price, discount_price,
+       price - discount_price            AS tiet_kiem,
+       COALESCE(discount_price, price)   AS gia_ban
+FROM products WHERE id BETWEEN 4 AND 6 ORDER BY id;</code></pre>
+<div class="expect">
+<pre class="out"> id | price  | discount_price | tiet_kiem | gia_ban
+----+--------+----------------+-----------+---------
+  4 | 188000 |              ∅ |         ∅ |  188000
+  5 |  48000 |          38400 |      9600 |   38400
+  6 |  93000 |              ∅ |         ∅ |   93000</pre>
+</div>
+<p><code>188000 - không_biết</code> = không biết. <code>COALESCE(a, b)</code> trả về "đối số đầu tiên không phải NULL"<a class="cite" href="https://www.postgresql.org/docs/current/functions-conditional.html#FUNCTIONS-COALESCE-NVL-IFNULL">[docs]</a>: có giá khuyến mãi thì lấy, không thì lấy giá gốc.</p>
+
+<h3>Bước 6 — Bẫy lớn: <code>NOT IN</code> gặp NULL</h3>
+<p>Bài toán: <em>có bao nhiêu khách chưa từng giới thiệu ai?</em> Cột <code>referred_by</code> chứa id của người giới thiệu. Theo cách tạo dữ liệu, người giới thiệu là các khách id 1–2.500, nên đáp án đúng là 10.000 − 2.500 = <strong>7.500</strong>.</p>
+<p><strong>Đoán trước:</strong> câu dưới ra bao nhiêu?</p>
+<pre><code>SELECT count(*) FROM customers
+WHERE id NOT IN (SELECT referred_by FROM customers);</code></pre>
+<div class="expect">
+<pre class="out"> count
+-------
+     0</pre>
+</div>
+<p>Không phải 7.500 mà là <strong>0</strong>. Lần theo một khách, ví dụ id = 3:</p>
+<ol class="flow">
+<li><code>3 NOT IN (∅, ∅, ∅, 1, …)</code> nghĩa là <code>3 &lt;&gt; ∅ AND 3 &lt;&gt; ∅ AND 3 &lt;&gt; ∅ AND 3 &lt;&gt; 1 AND …</code></li>
+<li>Các so sánh với số đều true, nhưng <code>3 &lt;&gt; NULL</code> là "không biết".</li>
+<li><code>true AND không_biết</code> = không biết → WHERE bỏ dòng. Điều này đúng với <em>mọi</em> khách → 0 dòng.</li>
+</ol>
+<p>Docs ghi rõ: nếu không có giá trị nào bằng và có ít nhất một dòng bên phải là null, kết quả của <code>NOT IN</code> là null, không phải true.<a class="cite" href="https://www.postgresql.org/docs/current/functions-subquery.html#FUNCTIONS-SUBQUERY-NOTIN">[docs]</a> Thu nhỏ để thấy:</p>
+<pre><code>SELECT 1 NOT IN (2, 3) AS a, 1 NOT IN (2, NULL) AS b, 1 IN (1, NULL) AS c;</code></pre>
+<div class="expect">
+<pre class="out"> a | b | c
+---+---+---
+ t | ∅ | t</pre>
+</div>
+<p>Để ý <code>c</code>: <code>IN</code> (không có NOT) vẫn đúng khi tìm thấy giá trị bằng. Bẫy nằm ở <code>NOT IN</code>.</p>
+
+<h3>Bước 7 — Sửa bằng <code>NOT EXISTS</code></h3>
+<pre><code>SELECT count(*) FROM customers c
+WHERE NOT EXISTS (
+  SELECT 1 FROM customers r WHERE r.referred_by = c.id
+);</code></pre>
+<div class="expect">
+<pre class="out"> count
+-------
+  7500</pre>
+</div>
+<p><code>NOT EXISTS</code> chỉ hỏi "có dòng nào thoả không?" — câu trả lời luôn là true hoặc false. Những dòng có <code>r.referred_by</code> là NULL đơn giản là không thoả, không làm "nhiễm độc" cả kết quả.</p>
+<p>Cách vá khác là lọc NULL trong subquery (<code>… WHERE referred_by IS NOT NULL</code>, cũng ra 7500), nhưng bạn phải nhớ làm điều đó <em>mỗi lần</em>. Thói quen an toàn: <strong>"không có trong tập" thì viết <code>NOT EXISTS</code></strong>.</p>
+</div>
+
+<div class="remember">
+NULL = "không biết". So sánh với NULL → không biết. WHERE chỉ giữ <strong>true</strong>. Hệ quả: <code>= NULL</code> luôn ra 0 dòng (dùng <code>IS NULL</code>); <code>NOT (…)</code> không lấy lại được dòng NULL; <code>NOT IN</code> với danh sách có NULL ra 0 dòng (dùng <code>NOT EXISTS</code>).
+</div>
+
+<h2>Tóm tắt</h2>
+<table>
+<tr><th>Muốn</th><th>Sai</th><th>Đúng</th></tr>
+<tr><td>Tìm giá trị NULL</td><td><code>x = NULL</code></td><td><code>x IS NULL</code></td></tr>
+<tr><td>So sánh, coi hai NULL là bằng nhau</td><td><code>a = b</code></td><td><code>a IS NOT DISTINCT FROM b</code></td></tr>
+<tr><td>Thay NULL bằng giá trị mặc định</td><td>—</td><td><code>COALESCE(x, mặc_định)</code></td></tr>
+<tr><td>"Không có trong tập"</td><td><code>id NOT IN (SELECT …)</code></td><td><code>NOT EXISTS (SELECT 1 … WHERE …)</code></td></tr>
+<tr><td>Đếm cả dòng NULL</td><td><code>count(cột)</code></td><td><code>count(*)</code></td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/sql-bay.html">reference/sql-bay.html</a> · <a href="../reference/glossary.html">thuật ngữ</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l2"></div>
+<script type="application/json" id="q-l2">[
+{"q":"<code>SELECT count(*) FROM products WHERE discount_price &lt;&gt; 38400;</code> có đếm các sản phẩm <em>không</em> có giá khuyến mãi không?","options":["Có, vì NULL rõ ràng khác 38400","Không, vì NULL &lt;&gt; 38400 là không biết","Có, nhưng chỉ khi đã bật \\pset null","Không, vì câu lệnh sẽ báo lỗi kiểu"],"answer":1,"why":"So sánh với NULL (kể cả <code>&lt;&gt;</code>) ra NULL; WHERE bỏ các dòng đó. Chạy thật ra 198, không phải 998. Muốn tính cả: <code>discount_price IS DISTINCT FROM 38400</code>."},
+{"q":"Danh sách <code>(2, NULL)</code>. Biểu thức nào cho ra <code>true</code>?","options":["<code>1 NOT IN (2, NULL)</code>","<code>1 IN (2, NULL)</code>","<code>2 IN (2, NULL)</code>","<code>NULL IN (2, NULL)</code>"],"answer":2,"why":"<code>2 IN (2, NULL)</code> tìm thấy giá trị bằng nên true. Ba câu còn lại đều là NULL — hãy chạy thử để kiểm chứng."},
+{"q":"Bạn cần \"đơn của khách <em>không</em> nằm trong danh sách đen\"; cột <code>blacklist.customer_id</code> có thể chứa NULL. Viết thế nào an toàn?","options":["<code>WHERE customer_id NOT IN (SELECT …)</code>","<code>WHERE NOT (customer_id IN (SELECT …))</code>","<code>WHERE customer_id &lt;&gt; ALL (SELECT …)</code>","<code>WHERE NOT EXISTS (SELECT 1 … = …)</code>"],"answer":3,"why":"<code>NOT EXISTS</code> không bị NULL làm hỏng. <code>NOT (… IN …)</code> và <code>&lt;&gt; ALL</code> chính là <code>NOT IN</code> viết cách khác, mắc cùng bẫy."},
+{"q":"(Ôn bài 1) <code>\\pset null '∅'</code> làm gì?","options":["Đổi mọi giá trị NULL trong bảng thành ∅","Bảo server trả ∅ thay cho giá trị NULL","Chỉ đổi cách psql hiển thị giá trị NULL","Thêm ràng buộc NOT NULL cho các cột"],"answer":2,"why":"Lệnh gạch chéo do psql xử lý và chỉ đổi cách in. Dữ liệu trên server không đổi."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Không chạy, hãy đoán: <code>SELECT count(*) FROM customers WHERE referred_by NOT IN (1, 2, 3);</code> ra bao nhiêu? Gợi ý: lần này NULL nằm ở <em>bên trái</em>; và nhớ khách 4, 8, 12 do khách 1, 2, 3 giới thiệu. Gửi con số và lý do trong chat rồi mới chạy.</li>
+<li>Viết câu SQL đếm số sản phẩm có <strong>giá bán thực tế</strong> (giá khuyến mãi nếu có, không thì giá gốc) dưới 50.000.</li>
+</ol>
+<details>
+<summary>Đáp án (đã chạy thật trên lab)</summary>
+<p>1. <strong>2497</strong>. 7.500 khách có <code>referred_by</code> NULL → <code>NULL NOT IN (…)</code> là không biết → bị bỏ hết. Trong 2.500 khách còn lại, 3 khách (4, 8, 12) có <code>referred_by</code> nằm trong (1, 2, 3) → bị loại. 2.500 − 3 = 2.497.</p>
+<p>2. <code>SELECT count(*) FROM products WHERE COALESCE(discount_price, price) &lt; 50000;</code> → <strong>74</strong>. (Nếu chỉ xét <code>price &lt; 50000</code> thì ra 70 — 4 sản phẩm lọt xuống dưới 50.000 nhờ khuyến mãi.)</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/functions-comparison.html">PostgreSQL docs — Comparison Functions and Operators</a> (đoạn về null và <code>IS DISTINCT FROM</code>), rồi <a href="https://www.postgresql.org/docs/current/functions-subquery.html#FUNCTIONS-SUBQUERY-NOTIN">Subquery Expressions — NOT IN</a>.</p>
+<p class="ask">Có chỗ nào chưa rõ — ví dụ bảng chân trị AND/OR khi có NULL — cứ hỏi mình trong chat.</p>
+
+<div class="footer-nav">
+<span><a href="0001-psql-noi-chuyen-voi-server.html">← Bài 1</a></span>
+<span><a href="0003-left-join-on-hay-where.html">Bài 3 →</a></span>
+</div>
+</body>
+</html>

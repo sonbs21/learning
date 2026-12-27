@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 10 — Lost update: hai người cùng trừ kho</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 10 — Lost update: hai người cùng trừ kho</h1>
+<p class="subtitle">Bán 2 chiếc, kho chỉ giảm 1. Transaction vẫn có, không có lỗi nào — vậy sai ở đâu?</p>
+<div class="meta"><span>~30 phút</span><span>Phần 4 · Transaction</span><span>Lab: hai cửa sổ psql</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: A đã UPDATE nhưng chưa COMMIT; B SELECT cùng dòng thì thấy gì, và có phải chờ không?
+<details><summary>Xem lại</summary><p>B thấy giá trị cũ và không phải chờ: đọc thường không bị người ghi chặn. (<a href="0009-transaction-tat-ca-hoac-khong.html">Bài 9</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Tái hiện được <em>lost update</em> bằng hai phiên psql — câu hỏi phỏng vấn concurrency kinh điển.</li>
+<li>Sửa bằng hai cách: UPDATE nguyên tử (<code>stock = stock - 1</code>) và khoá dòng (<code>SELECT … FOR UPDATE</code>).</li>
+<li>Giải thích được vì sao phiên thứ hai phải "chờ", và chờ cái gì.</li>
+</ul>
+</div>
+
+<div class="analogy">
+Hai nhân viên bán hàng cùng nhìn bảng tồn kho: "còn 129". Mỗi người bán một chiếc, quay về tính nhẩm "129 − 1 = 128" rồi ghi 128 lên bảng. Người sau xoá số của người trước, ghi lại đúng con số đó. Bảng ghi 128, kho thật còn 127. Không ai làm sai phép tính — cái sai là cả hai tính từ một con số <em>đã cũ</em>.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">Lost update</span> (mất cập nhật): hai transaction cùng đọc một giá trị, cùng tính giá trị mới từ bản đọc đó, rồi cùng ghi — bản ghi sau đè mất bản ghi trước.</dd>
+<dt>Sinh ra vì</dt><dd>Kiểu code rất phổ biến: <em>đọc → tính trong ứng dụng → ghi</em> (JPA: <code>product.setStock(product.getStock() - qty)</code>). Ở mức mặc định Read Committed, mỗi câu lệnh thấy dữ liệu đã commit tại lúc nó chạy; PostgreSQL không biết con số bạn ghi được tính từ một lần đọc cũ.<a class="cite" href="https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED">[docs]</a></dd>
+<dt>Gặp khi</dt><dd>Trừ kho, cộng điểm thưởng, rút tiền, đếm lượt xem — bất cứ đâu "giá trị mới phụ thuộc giá trị cũ" và có nhiều người cùng thao tác.</dd>
+<dt>Không lo khi</dt><dd>Giá trị mới không phụ thuộc giá trị cũ (đổi tên, đổi trạng thái theo yêu cầu người dùng) — ghi sau thắng là hành vi chấp nhận được.</dd>
+</dl>
+
+<h2>Thực hành từng bước</h2>
+<p>Mở hai terminal <strong>A</strong> và <strong>B</strong> như bài 9 (<code>source env.sh &amp;&amp; psql</code>). Sản phẩm id 8 đang có tồn kho <strong>129</strong>. Mỗi terminal là một khách mua 1 chiếc; kết quả đúng phải là <strong>127</strong>.</p>
+
+<div class="lab">
+<h3>Bước 1 — Tái hiện lost update</h3>
+<p>Mỗi phiên làm như code ứng dụng: đọc tồn kho, tự tính trừ 1, ghi con số đã tính. Làm đúng thứ tự từ trên xuống:</p>
+<div class="timeline">
+  <div class="tl-head">Terminal A</div><div class="tl-head">Terminal B</div>
+  <div class="tl-a"><pre><code>BEGIN;
+SELECT stock FROM products WHERE id = 8;</code></pre><pre class="out"> stock
+-------
+   129</pre></div><div class="tl-b"></div>
+  <div class="tl-a"></div><div class="tl-b"><pre><code>BEGIN;
+SELECT stock FROM products WHERE id = 8;</code></pre><pre class="out"> stock
+-------
+   129</pre></div>
+  <div class="tl-a"><pre><code>-- 129 - 1 = 128
+UPDATE products SET stock = 128 WHERE id = 8;
+COMMIT;</code></pre><pre class="out">UPDATE 1
+COMMIT</pre></div><div class="tl-b"></div>
+  <div class="tl-a"></div><div class="tl-b"><pre><code>-- 129 - 1 = 128
+UPDATE products SET stock = 128 WHERE id = 8;
+COMMIT;</code></pre><pre class="out">UPDATE 1
+COMMIT</pre></div>
+</div>
+<p><strong>Đoán trước:</strong> tồn kho bây giờ là bao nhiêu?</p>
+<pre><code>SELECT stock FROM products WHERE id = 8;</code></pre>
+<div class="expect">
+<pre class="out"> stock
+-------
+   128</pre>
+</div>
+<p><strong>128</strong>. Bán 2 chiếc, kho giảm 1. Không có lỗi, không có cảnh báo, cả hai đều <code>COMMIT</code> thành công. Transaction ở bài 9 bảo đảm "tất cả hoặc không" cho <em>từng</em> phiên, nhưng không ngăn hai phiên cùng tính từ con số 129 đã cũ.</p>
+<p>Trả về như cũ: <code>UPDATE products SET stock = 129 WHERE id = 8;</code></p>
+
+<h3>Bước 2 — Cách sửa 1: để database tự tính (UPDATE nguyên tử)</h3>
+<p>Thay vì ghi con số đã tính, ghi <em>phép tính</em>: <code>stock = stock - 1</code>. <strong>Đoán trước:</strong> A đã trừ nhưng chưa commit. Lệnh UPDATE của B sẽ ra sao?</p>
+<div class="timeline">
+  <div class="tl-head">Terminal A</div><div class="tl-head">Terminal B</div>
+  <div class="tl-a"><pre><code>BEGIN;
+UPDATE products SET stock = stock - 1
+WHERE id = 8 RETURNING stock;</code></pre><pre class="out"> stock
+-------
+   128
+(1 row)
+
+UPDATE 1</pre></div><div class="tl-b"></div>
+  <div class="tl-a"></div><div class="tl-b wait"><pre><code>BEGIN;
+UPDATE products SET stock = stock - 1
+WHERE id = 8 RETURNING stock;</code></pre></div>
+  <div class="tl-a"><pre><code>COMMIT;</code></pre><pre class="out">COMMIT</pre></div><div class="tl-b"><pre class="out"> stock
+-------
+   127
+(1 row)
+
+UPDATE 1</pre><pre><code>COMMIT;</code></pre></div>
+</div>
+<p>Lệnh UPDATE của B <strong>treo</strong> — con trỏ đứng yên, không có kết quả. Nó đang chờ khoá dòng mà A giữ từ lúc UPDATE. Ngay khi A commit, B chạy tiếp và in <strong>127</strong>.</p>
+<p>Vì sao 127 chứ không phải 128? Docs mô tả đúng tình huống này: khi transaction đầu commit, transaction thứ hai đánh giá lại điều kiện WHERE trên <em>phiên bản mới</em> của dòng, rồi "tiếp tục thao tác của mình trên phiên bản đã được cập nhật".<a class="cite" href="https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED">[docs]</a> Vì B ghi <code>stock - 1</code> chứ không ghi 128, phép tính được làm lại trên 128.</p>
+<p><code>RETURNING stock</code> trả về giá trị sau khi cập nhật — tiện cho ứng dụng biết tồn kho mới mà không cần SELECT thêm. Kết hợp với một điều kiện, ta có luôn "trừ kho nếu còn hàng": <code>UPDATE … SET stock = stock - 1 WHERE id = 8 AND stock &gt;= 1</code> (<code>UPDATE 0</code> nghĩa là hết hàng).</p>
+<p>Trả về như cũ: <code>UPDATE products SET stock = 129 WHERE id = 8;</code></p>
+
+<h3>Bước 3 — Cách sửa 2: khoá dòng khi đọc (<code>SELECT … FOR UPDATE</code>)</h3>
+<p>Khi phép tính quá phức tạp để viết trong một câu UPDATE (kiểm tra khuyến mãi, gọi logic Java…), hãy <em>khoá dòng ngay lúc đọc</em>. <code>FOR UPDATE</code> khoá các dòng mà SELECT trả về "như thể sắp cập nhật", ngăn transaction khác sửa, xoá hay khoá chúng cho tới khi transaction hiện tại kết thúc.<a class="cite" href="https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS">[docs]</a></p>
+<p><strong>Đoán trước:</strong> lần này B bị chặn ở câu lệnh nào?</p>
+<div class="timeline">
+  <div class="tl-head">Terminal A</div><div class="tl-head">Terminal B</div>
+  <div class="tl-a"><pre><code>BEGIN;
+SELECT stock FROM products
+WHERE id = 8 FOR UPDATE;</code></pre><pre class="out"> stock
+-------
+   129</pre></div><div class="tl-b"></div>
+  <div class="tl-a"></div><div class="tl-b wait"><pre><code>BEGIN;
+SELECT stock FROM products
+WHERE id = 8 FOR UPDATE;</code></pre></div>
+  <div class="tl-a"><pre><code>-- 129 - 1 = 128
+UPDATE products SET stock = 128 WHERE id = 8;
+COMMIT;</code></pre><pre class="out">UPDATE 1
+COMMIT</pre></div><div class="tl-b"><pre class="out"> stock
+-------
+   128</pre></div>
+  <div class="tl-a"></div><div class="tl-b"><pre><code>-- 128 - 1 = 127
+UPDATE products SET stock = 127 WHERE id = 8;
+COMMIT;</code></pre><pre class="out">UPDATE 1
+COMMIT</pre></div>
+</div>
+<p>Lần này B bị chặn ngay ở <strong>SELECT</strong>. Khi chạy thử để soạn bài, B gửi SELECT lúc 16.731 giây và nhận kết quả lúc 18.235 giây — đúng lúc A commit. B đọc được <strong>128</strong> (giá trị mới), tự tính 127, và kết quả cuối đúng. Hai "nhân viên" giờ xếp hàng trước bảng tồn kho thay vì cùng nhìn một lúc.</p>
+<p>Trong JPA, đây là <code>@Lock(LockModeType.PESSIMISTIC_WRITE)</code> trên method repository — Hibernate sinh ra <code>SELECT … FOR UPDATE</code>.</p>
+<p>Trả về như cũ: <code>UPDATE products SET stock = 129 WHERE id = 8;</code></p>
+</div>
+
+<details class="deep">
+<summary>Cách thứ ba: để database phát hiện và báo lỗi (Repeatable Read)</summary>
+<p>Ở mức cô lập <code>REPEATABLE READ</code>, PostgreSQL không cho một transaction sửa dòng đã bị transaction khác sửa và commit sau khi nó bắt đầu. Làm lại bước 1 nhưng B bắt đầu bằng <code>BEGIN ISOLATION LEVEL REPEATABLE READ;</code> và A dùng <code>stock = stock - 1</code>. Khi chạy thử:</p>
+<pre class="out">B đọc: 129
+ERROR:  could not serialize access due to concurrent update</pre>
+<p>"Không thể tuần tự hoá truy cập do có cập nhật đồng thời." Tồn kho cuối là 128 — chỉ đơn của A được ghi; B bị rollback. Docs: ứng dụng nhận lỗi này nên huỷ transaction và <em>thử lại từ đầu</em>.<a class="cite" href="https://www.postgresql.org/docs/current/transaction-iso.html#XACT-REPEATABLE-READ">[docs]</a> Không mất cập nhật, nhưng bạn phải viết code retry. Đây cũng là ý tưởng của optimistic locking (<code>@Version</code> trong JPA), làm ở tầng ứng dụng thay vì tầng database.</p>
+</details>
+
+<div class="remember">
+Lost update xảy ra khi <em>đọc → tính ở ứng dụng → ghi số đã tính</em>, dù có transaction. Sửa: (1) để database tính — <code>SET stock = stock - 1</code>; (2) khoá khi đọc — <code>SELECT … FOR UPDATE</code>; (3) Repeatable Read / optimistic lock + retry. Phiên thứ hai "treo" là đang chờ khoá dòng; nó chạy tiếp khi phiên đầu COMMIT hoặc ROLLBACK.
+</div>
+
+<h2>Tóm tắt</h2>
+<table>
+<tr><th>Cách</th><th>B bị chặn ở</th><th>Kết quả</th><th>Spring / JPA</th></tr>
+<tr><td>Đọc → tính → ghi số</td><td>không chặn</td><td>128 ✗</td><td><code>setStock(getStock() - 1)</code></td></tr>
+<tr><td><code>SET stock = stock - 1</code></td><td>UPDATE</td><td>127 ✓</td><td><code>@Modifying @Query("update …")</code></td></tr>
+<tr><td><code>SELECT … FOR UPDATE</code></td><td>SELECT</td><td>127 ✓</td><td><code>@Lock(PESSIMISTIC_WRITE)</code></td></tr>
+<tr><td>Repeatable Read</td><td>UPDATE, rồi lỗi</td><td>128, B phải retry</td><td><code>@Version</code> (ý tưởng tương tự)</td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/transaction.html">reference/transaction.html</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l10"></div>
+<script type="application/json" id="q-l10">[
+{"q":"Hai request cùng chạy <code>p = findById(8); p.setStock(p.getStock() - 1); save(p);</code> trong <code>@Transactional</code>, mức mặc định. Rủi ro gì?","options":["Deadlock giữa hai transaction đó","Mất một lần trừ kho do ghi đè","Lỗi 23505 vì trùng khoá chính","Không có rủi ro nhờ @Transactional"],"answer":1,"why":"Cả hai đọc cùng giá trị cũ rồi ghi số đã tính → lost update (bước 1). @Transactional không tự khoá dòng khi đọc."},
+{"q":"A đang giữ dòng sau <code>UPDATE … SET stock = stock - 1</code>, chưa commit. B chạy cùng câu UPDATE. B làm gì?","options":["Ghi đè ngay lên thay đổi của A","Báo lỗi ngay vì dòng đang bị khoá","Chờ A xong rồi tính lại trên giá trị mới","Bỏ qua dòng đó và trả về UPDATE 0"],"answer":2,"why":"B chờ khoá dòng; khi A commit, B đánh giá lại trên phiên bản mới (bước 2)."},
+{"q":"Với <code>SELECT … FOR UPDATE</code>, phiên thứ hai bị chặn ở đâu?","options":["Ở câu lệnh COMMIT","Ở câu lệnh UPDATE","Ở câu lệnh BEGIN","Ở câu lệnh SELECT"],"answer":3,"why":"FOR UPDATE khoá dòng ngay khi đọc, nên SELECT FOR UPDATE của phiên sau phải chờ (bước 3)."},
+{"q":"(Ôn bài 9) Trong transaction, một lệnh lỗi rồi bạn gõ <code>COMMIT</code>. psql in ra gì?","options":["COMMIT","ROLLBACK","ERROR","WARNING"],"answer":1,"why":"Transaction đã hỏng chỉ có thể rollback."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<ol>
+<li>Câu hỏi nghĩ (phỏng vấn): ở bước 2 và 3, điều gì xảy ra nếu A <em>không bao giờ</em> commit — ví dụ app mở transaction rồi gọi một API bên ngoài mất 30 giây? Liên hệ với lời khuyên "giữ transaction ngắn".</li>
+<li>Làm lại bước 2, nhưng ở cả hai terminal dùng <code>UPDATE products SET stock = stock - 1 WHERE id = 8 AND stock &gt;= 129 RETURNING stock;</code>. <strong>Đoán trước</strong> B in ra gì sau khi A commit, rồi chạy thử. Gửi dự đoán và kết quả trong chat — đây chính là cơ chế "đánh giá lại WHERE trên phiên bản mới".</li>
+</ol>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/transaction-iso.html">PostgreSQL docs — Transaction Isolation</a>, mục Read Committed (có ví dụ chuyển khoản giống hệt bước 2) và Repeatable Read. Sau đó: <a href="https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS">Row-Level Locks</a>.</p>
+<p class="ask">Muốn xem Hibernate sinh <code>FOR UPDATE</code> thế nào, hay so sánh pessimistic với optimistic locking cho phỏng vấn? Hỏi mình trong chat.</p>
+
+<div class="footer-nav">
+<span><a href="0009-transaction-tat-ca-hoac-khong.html">← Bài 9</a></span>
+<span><a href="0011-index-dau-tien.html">Bài 11 →</a></span>
+</div>
+</body>
+</html>

@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 3 — LEFT JOIN: điều kiện đặt ở ON hay WHERE</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bài 3 — LEFT JOIN: điều kiện đặt ở ON hay WHERE</h1>
+<p class="subtitle">Cùng một điều kiện, đặt sai chỗ một dòng, báo cáo mất 9 trên 10 khách hàng.</p>
+<div class="meta"><span>~20 phút</span><span>Phần 2 · SQL qua bài tập</span><span>Lab: dữ liệu sẵn có</span></div>
+
+<div class="callout">
+<strong>Ôn bài trước</strong>
+Tự trả lời: WHERE giữ lại những dòng có điều kiện là gì? <code>count(*)</code> và <code>count(cột)</code> khác nhau thế nào khi cột là NULL?
+<details><summary>Xem lại</summary><p>WHERE chỉ giữ dòng có điều kiện là <strong>true</strong>, bỏ cả false lẫn NULL. <code>count(*)</code> đếm mọi dòng; <code>count(cột)</code> bỏ qua dòng có cột là NULL. (<a href="0002-null-va-logic-ba-gia-tri.html">Bài 2</a>)</p></details>
+</div>
+
+<div class="callout">
+<strong>Học xong bạn sẽ</strong>
+<ul>
+<li>Viết được báo cáo "mọi khách, kể cả khách có 0 đơn" mà không làm rơi ai.</li>
+<li>Giải thích được vì sao điều kiện lên bảng bên phải phải nằm ở <code>ON</code>.</li>
+<li>Tránh bẫy <code>count(*)</code> đếm ra 1 cho khách không có đơn nào.</li>
+</ul>
+</div>
+
+<h2>Câu chuyện</h2>
+<div class="analogy">
+Bạn lập danh sách điểm danh lớp học: mỗi học sinh một dòng, cạnh đó ghi các buổi đi học trong tháng 10. Học sinh vắng cả tháng vẫn phải có tên trong danh sách, chỉ là cột "buổi đi học" để trống.
+<br><br>
+Nếu bạn <em>chọn ra các buổi học tháng 10 trước, rồi mới ghép với tên</em> (ON), học sinh vắng vẫn còn tên. Nếu bạn <em>ghép tất cả trước, rồi gạch những dòng không phải tháng 10</em> (WHERE), dòng của học sinh vắng — vốn để trống — cũng bị gạch theo.
+</div>
+
+<dl class="concept">
+<dt>Là gì</dt><dd><span class="term">LEFT JOIN</span> (left outer join): ghép mỗi dòng bảng trái với các dòng bảng phải thoả <code>ON</code>; dòng bảng trái không ghép được với ai vẫn được giữ, cột bảng phải điền NULL.<a class="cite" href="https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-JOIN">[docs]</a></dd>
+<dt>Sinh ra vì</dt><dd>INNER JOIN chỉ giữ cặp ghép được, nên làm mất "khách chưa mua", "sản phẩm chưa bán". Báo cáo kinh doanh thường cần chính những dòng đó.</dd>
+<dt>Dùng khi</dt><dd>Muốn giữ <em>toàn bộ</em> bảng trái, kể cả khi bên phải không có gì: "mọi khách kèm số đơn", "sản phẩm chưa ai mua".</dd>
+<dt>Không dùng khi</dt><dd>Chỉ cần các cặp ghép được → INNER JOIN rõ ý hơn. Dùng LEFT JOIN rồi lọc bảng phải ở WHERE là dấu hiệu đang viết nhầm.</dd>
+</dl>
+
+<div class="big-idea">Điều kiện ở <code>ON</code> được xét <strong>trước</strong> khi ghép; điều kiện ở <code>WHERE</code> được xét <strong>sau</strong> khi ghép. Với INNER JOIN thì như nhau; với outer join thì khác rất nhiều.<a class="cite" href="https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-JOIN">[docs]</a></div>
+
+<h2>Thực hành từng bước</h2>
+<p>Yêu cầu từ phòng chăm sóc khách hàng: <em>"Với 10 khách đầu tiên, cho biết mỗi người có bao nhiêu đơn <strong>đã thanh toán</strong> trong <strong>tháng 10/2025</strong>. Khách 0 đơn cũng phải có trong danh sách — họ là người cần gọi điện."</em></p>
+<div class="lab">
+
+<pre><code>cd ~/Learning/java/learning/sql/learning/lab
+source env.sh &amp;&amp; psql
+\pset null '∅'</code></pre>
+
+<h3>Bước 1 — Nhìn dữ liệu thô</h3>
+<p>Trước khi đếm, hãy xem LEFT JOIN trả về những dòng nào khi mọi điều kiện về đơn hàng nằm trong <code>ON</code>:</p>
+<pre><code>SELECT c.id, c.full_name, o.id AS order_id, o.status
+FROM customers c
+LEFT JOIN orders o
+       ON o.customer_id = c.id
+      AND o.status = 'paid'
+      AND o.created_at &gt;= '2025-10-01' AND o.created_at &lt; '2025-11-01'
+WHERE c.id &lt;= 10
+ORDER BY c.id;</code></pre>
+<div class="expect">
+<pre class="out"> id | full_name  | order_id | status
+----+------------+----------+--------
+  1 | Hoàng Dũng |        ∅ | ∅
+  2 | Nguyễn Chi |        ∅ | ∅
+  3 | Phạm Minh  |        ∅ | ∅
+  4 | Vũ Nam     |    99536 | paid
+  5 | Trần Nam   |        ∅ | ∅
+  6 | Lê Dũng    |        ∅ | ∅
+  7 | Vũ Nam     |        ∅ | ∅
+  8 | Lê Linh    |        ∅ | ∅
+  9 | Trần Dũng  |        ∅ | ∅
+ 10 | Vũ Thảo    |        ∅ | ∅
+(10 rows)</pre>
+</div>
+<p>Chỉ khách 4 có một đơn thoả điều kiện. 9 khách còn lại vẫn có mặt, cột của <code>orders</code> là ∅ — đó chính là "học sinh vắng cả tháng". Để ý <code>c.id &lt;= 10</code> nằm ở WHERE là đúng: nó lọc bảng <em>trái</em>.</p>
+
+<h3>Bước 2 — Cách viết sai thường gặp: điều kiện ở WHERE</h3>
+<p><strong>Đoán trước:</strong> chuyển <code>status</code> và <code>created_at</code> xuống WHERE. Kết quả còn bao nhiêu khách?</p>
+<pre><code>SELECT c.id, c.full_name, count(o.id) AS so_don
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+WHERE c.id &lt;= 10
+  AND o.status = 'paid'
+  AND o.created_at &gt;= '2025-10-01' AND o.created_at &lt; '2025-11-01'
+GROUP BY c.id, c.full_name
+ORDER BY c.id;</code></pre>
+<div class="expect">
+<pre class="out"> id | full_name | so_don
+----+-----------+--------
+  4 | Vũ Nam    |      1
+(1 row)</pre>
+</div>
+<p>Còn đúng <strong>1</strong> khách. Chín người cần gọi điện đã biến mất. Lần theo thứ tự xử lý:</p>
+<ol class="flow">
+<li><strong>ON</strong> chỉ có <code>o.customer_id = c.id</code> → mỗi khách ghép với <em>mọi</em> đơn của họ (khoảng 10 đơn/người, đủ trạng thái, đủ tháng).</li>
+<li><strong>WHERE</strong> kiểm tra <code>o.status = 'paid'</code> và tháng 10. Đơn không đúng điều kiện → false → bỏ.</li>
+<li>Khách không có đơn nào khớp thì <em>tất cả</em> dòng của họ đều bị bỏ. LEFT JOIN không "giữ hộ" được nữa — nó đã chạy xong từ bước 1.</li>
+</ol>
+<p>Kết quả: câu LEFT JOIN cho ra đúng kết quả của INNER JOIN. Khách không có đơn nào cũng bị bỏ y hệt: <code>o.status</code> là NULL, <code>NULL = 'paid'</code> là không biết, nên dòng bị bỏ (<a href="0002-null-va-logic-ba-gia-tri.html">bài 2</a>).</p>
+
+<h3>Bước 3 — Đưa điều kiện lên ON, nhưng đếm bằng <code>count(*)</code></h3>
+<p><strong>Đoán trước:</strong> giờ cả 10 khách đều có mặt. Cột <code>so_don</code> của khách 1 là bao nhiêu?</p>
+<pre><code>SELECT c.id, c.full_name, count(*) AS so_don
+FROM customers c
+LEFT JOIN orders o
+       ON o.customer_id = c.id
+      AND o.status = 'paid'
+      AND o.created_at &gt;= '2025-10-01' AND o.created_at &lt; '2025-11-01'
+WHERE c.id &lt;= 10
+GROUP BY c.id, c.full_name
+ORDER BY c.id;</code></pre>
+<div class="expect">
+<pre class="out"> id | full_name  | so_don
+----+------------+--------
+  1 | Hoàng Dũng |      1
+  2 | Nguyễn Chi |      1
+  3 | Phạm Minh  |      1
+  4 | Vũ Nam     |      1
+  5 | Trần Nam   |      1
+  6 | Lê Dũng    |      1
+  7 | Vũ Nam     |      1
+  8 | Lê Linh    |      1
+  9 | Trần Dũng  |      1
+ 10 | Vũ Thảo    |      1
+(10 rows)</pre>
+</div>
+<p>Ai cũng "có 1 đơn". Nhìn lại bước 1: khách 1 có đúng <em>một dòng</em> — dòng toàn ∅. <code>count(*)</code> đếm <em>dòng</em>, nên ra 1. Đủ người rồi nhưng con số sai — loại lỗi này còn nguy hiểm hơn, vì báo cáo trông có vẻ hợp lý.</p>
+
+<h3>Bước 4 — Bản đúng: ON + <code>count(o.id)</code></h3>
+<pre><code>SELECT c.id, c.full_name, count(o.id) AS so_don
+FROM customers c
+LEFT JOIN orders o
+       ON o.customer_id = c.id
+      AND o.status = 'paid'
+      AND o.created_at &gt;= '2025-10-01' AND o.created_at &lt; '2025-11-01'
+WHERE c.id &lt;= 10
+GROUP BY c.id, c.full_name
+ORDER BY c.id;</code></pre>
+<div class="expect">
+<pre class="out"> id | full_name  | so_don
+----+------------+--------
+  1 | Hoàng Dũng |      0
+  2 | Nguyễn Chi |      0
+  3 | Phạm Minh  |      0
+  4 | Vũ Nam     |      1
+  5 | Trần Nam   |      0
+  6 | Lê Dũng    |      0
+  7 | Vũ Nam     |      0
+  8 | Lê Linh    |      0
+  9 | Trần Dũng  |      0
+ 10 | Vũ Thảo    |      0
+(10 rows)</pre>
+</div>
+<p><code>count(o.id)</code> bỏ qua NULL, nên dòng ∅ được tính là 0. Hãy đếm theo một cột của bảng phải mà <em>không bao giờ NULL khi có ghép</em> — khoá chính là lựa chọn an toàn nhất.</p>
+
+<h3>Bước 5 — Cùng ý tưởng, toàn bảng: "khách không có đơn" (anti-join)</h3>
+<p>Phòng chăm sóc muốn biết <em>tổng cộng</em> bao nhiêu khách không có đơn đã thanh toán nào trong tháng 10/2025. Có hai cách viết đúng:</p>
+<pre><code>-- Cách 1: LEFT JOIN, điều kiện ở ON, rồi giữ dòng không ghép được
+SELECT count(*) FROM customers c
+LEFT JOIN orders o
+       ON o.customer_id = c.id AND o.status = 'paid'
+      AND o.created_at &gt;= '2025-10-01' AND o.created_at &lt; '2025-11-01'
+WHERE o.id IS NULL;
+
+-- Cách 2: NOT EXISTS (bài 2)
+SELECT count(*) FROM customers c
+WHERE NOT EXISTS (
+  SELECT 1 FROM orders o
+  WHERE o.customer_id = c.id AND o.status = 'paid'
+    AND o.created_at &gt;= '2025-10-01' AND o.created_at &lt; '2025-11-01'
+);</code></pre>
+<div class="expect">
+<pre class="out"> count
+-------
+  8428
+
+ count
+-------
+  8428</pre>
+</div>
+<p>Hai cách cùng ra 8428. Thử đoán: nếu đưa <code>status</code> và <code>created_at</code> của cách 1 xuống WHERE (cạnh <code>o.id IS NULL</code>) thì ra bao nhiêu? Câu trả lời là <strong>0</strong> (đã chạy thật): dòng nào qua được <code>o.status = 'paid'</code> thì chắc chắn có <code>o.id</code>, nên không thể đồng thời <code>o.id IS NULL</code>.</p>
+<p>Trong cách 1, <code>o.id IS NULL</code> là điều kiện lên bảng phải <em>duy nhất</em> được phép nằm ở WHERE — vì nó cố ý chọn những dòng không ghép được.</p>
+</div>
+
+<div class="remember">
+Với <code>LEFT JOIN</code>: điều kiện lên <strong>bảng phải</strong> đặt ở <code>ON</code>; điều kiện lên <strong>bảng trái</strong> đặt ở <code>WHERE</code>. Ngoại lệ: <code>WHERE phải.id IS NULL</code> để tìm dòng không ghép được. Đếm thì dùng <code>count(phải.id)</code>, không dùng <code>count(*)</code>.
+</div>
+
+<h2>Tóm tắt</h2>
+<table>
+<tr><th>Cách viết</th><th>Kết quả trên 10 khách</th><th>Vấn đề</th></tr>
+<tr><td>Điều kiện bảng phải ở WHERE</td><td>1 dòng</td><td>LEFT JOIN thành INNER JOIN</td></tr>
+<tr><td>Điều kiện ở ON + <code>count(*)</code></td><td>10 dòng, ai cũng 1</td><td>Đếm cả dòng ∅</td></tr>
+<tr><td>Điều kiện ở ON + <code>count(o.id)</code></td><td>10 dòng, 9 số 0</td><td>Đúng</td></tr>
+</table>
+<p>Tra nhanh: <a href="../reference/sql-bay.html">reference/sql-bay.html</a>.</p>
+
+<h2>Kiểm tra nhanh</h2>
+<div class="quiz" data-quiz="q-l3"></div>
+<script type="application/json" id="q-l3">[
+{"q":"<code>FROM products p LEFT JOIN order_items i ON i.product_id = p.id WHERE i.quantity &gt; 2</code>. Sản phẩm chưa ai mua có trong kết quả không?","options":["Có, vì LEFT JOIN luôn giữ bảng bên trái","Không, vì NULL &gt; 2 không phải là true","Có, nhưng cột quantity sẽ được điền 0","Không, vì quantity có ràng buộc CHECK"],"answer":1,"why":"Sản phẩm chưa ai mua có <code>i.quantity</code> là NULL; <code>NULL &gt; 2</code> là không biết nên WHERE bỏ dòng. Muốn giữ: đưa <code>i.quantity &gt; 2</code> lên ON."},
+{"q":"Sau LEFT JOIN, cách đếm nào cho ra <em>0</em> với khách không có đơn nào?","options":["<code>count(*)</code>","<code>count(c.id)</code>","<code>count(1)</code>","<code>count(o.id)</code>"],"answer":3,"why":"Chỉ cột của bảng phải mới là NULL ở dòng không ghép được. <code>count(*)</code>, <code>count(1)</code>, <code>count(c.id)</code> đều đếm dòng đó là 1."},
+{"q":"Với <code>INNER JOIN</code>, chuyển điều kiện <code>o.status = 'paid'</code> từ ON xuống WHERE thì sao?","options":["Kết quả không đổi so với lúc trước","Mất các khách không có đơn đã thanh toán","Xuất hiện thêm dòng có giá trị NULL","Câu lệnh báo lỗi vì sai vị trí điều kiện"],"answer":0,"why":"Docs: vị trí ON/WHERE không quan trọng với inner join, chỉ quan trọng với outer join. Inner join vốn đã không giữ dòng không ghép được."},
+{"q":"(Ôn bài 2) <code>SELECT count(*) FROM customers WHERE id NOT IN (SELECT referred_by FROM customers);</code> ra bao nhiêu trên lab?","options":["7500","10000","0","2500"],"answer":2,"why":"Subquery có NULL → <code>NOT IN</code> ra NULL với mọi dòng → 0. Muốn ra 7500 thì dùng <code>NOT EXISTS</code>."}
+]</script>
+<script src="../assets/quiz.js"></script>
+
+<h2>Thử thách</h2>
+<p>Viết câu SQL: <em>10 sản phẩm có id nhỏ nhất, mỗi sản phẩm kèm tổng số lượng đã bán trong các đơn <code>shipped</code> tạo từ ngày 20/11/2025</em>. Sản phẩm không bán được cái nào phải hiện <strong>0</strong>, không phải ∅. Gợi ý: phía phải có hai bảng — <code>order_items</code> và <code>orders</code> — và bạn cần <code>COALESCE</code> từ bài 2.</p>
+<p>Gửi câu SQL của bạn trong chat; mình sẽ chạy và đối chiếu. Đây là chỗ dễ sai thứ hai của LEFT JOIN: ghép tiếp bảng thứ ba bằng INNER JOIN có thể "nuốt" lại các dòng vừa giữ được.</p>
+<details>
+<summary>Một đáp án (đã chạy thật trên lab)</summary>
+<pre><code>SELECT p.id, COALESCE(sum(x.quantity), 0) AS da_giao
+FROM products p
+LEFT JOIN (
+  SELECT oi.product_id, oi.quantity
+  FROM order_items oi JOIN orders o ON o.id = oi.order_id
+  WHERE o.status = 'shipped' AND o.created_at &gt;= '2025-11-20'
+) x ON x.product_id = p.id
+WHERE p.id &lt;= 10
+GROUP BY p.id
+ORDER BY p.id;</code></pre>
+<pre class="out"> id | da_giao
+----+---------
+  1 |       0
+  2 |       0
+  3 |       3
+  4 |       3
+  5 |       1
+  6 |       3
+  7 |       0
+  8 |       2
+  9 |       1
+ 10 |       0</pre>
+<p>Ghép <code>order_items</code> với <code>orders</code> và lọc trong subquery trước, rồi mới LEFT JOIN cả khối đó vào <code>products</code>. Bỏ <code>COALESCE</code> thì các số 0 sẽ thành ∅ (<code>sum</code> của toàn NULL là NULL).</p>
+</details>
+
+<hr>
+<p><strong>Nguồn chính nên đọc:</strong> <a href="https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-JOIN">PostgreSQL docs — Joined Tables</a>, đặc biệt cặp ví dụ <code>ON … AND t2.value = 'xxx'</code> và <code>… WHERE t2.value = 'xxx'</code> ở cuối mục.</p>
+<p class="ask">Còn mơ hồ chỗ nào về thứ tự ON → WHERE? Hỏi mình trong chat — mình có thể in từng bảng trung gian cho bạn xem.</p>
+
+<div class="footer-nav">
+<span><a href="0002-null-va-logic-ba-gia-tri.html">← Bài 2</a></span>
+<span><a href="0004-top-n-moi-nhom-window-function.html">Bài 4 →</a></span>
+</div>
+</body>
+</html>

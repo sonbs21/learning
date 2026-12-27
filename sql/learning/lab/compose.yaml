@@ -1,0 +1,17 @@
+# Phòng lab PostgreSQL cho workspace sql/learning.
+# Bật:  docker compose up -d     Tắt: docker compose down     Xoá sạch dữ liệu: docker compose down -v
+name: sql-learning
+services:
+  pg:
+    image: postgres:19
+    container_name: pg-learn
+    environment:
+      POSTGRES_PASSWORD: postgres   # chỉ dùng cho máy học, không dùng ở môi trường thật
+      POSTGRES_DB: shop
+    ports:
+      - "5433:5432"                 # 5433 để không đụng Postgres khác trên máy
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./seed:/docker-entrypoint-initdb.d:ro   # chỉ chạy lần đầu, khi volume còn trống
+volumes:
+  pgdata:
