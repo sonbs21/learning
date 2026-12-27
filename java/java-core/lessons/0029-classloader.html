@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClassLoader và parent delegation</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>ClassLoader và parent delegation</h1>
+<p class="subtitle">Bài 29 · Ưu tiên 2: debug production · Ai tìm file <code>.class</code> cho JVM, theo thứ tự nào, và cách đọc hai lỗi <code>ClassNotFoundException</code> / <code>NoClassDefFoundError</code></p>
+<div class="meta"><span>~45 phút</span><span>Cần biết: <a href="0001-tu-source-den-bytecode.html">Bài 1</a> (class loading), <a href="0005-static-chay-khi-nao.html">Bài 5</a> (khối static chạy khi nào), <a href="0019-proxy-va-reflection.html">Bài 19</a> (reflection)</span><span>Thư mục thực hành: <code>lab/l0029</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>class loader là gì</strong>, kể tên 3 loader có sẵn và thứ tự chúng hỏi nhau (parent delegation).</li>
+  <li>Phân biệt <code>ClassNotFoundException</code> và <code>NoClassDefFoundError</code>, đọc stack trace để biết <em>thiếu class nào, ai cần nó</em>.</li>
+  <li>Giải thích được lỗi lạ "<code>Cannot cast Plugin to Plugin</code>": cùng tên nhưng khác class.</li>
+</ul>
+
+<h2>1 · Ôn bài 1 và bài 5 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) JVM nạp <em>tất cả</em> class của chương trình ngay lúc khởi động, hay chỉ nạp khi cần?</p>
+<p>(b) Khối <code>static</code> của một class chạy khi nào, và chạy mấy lần?</p>
+<details><summary>Kiểm tra</summary>(a) Chỉ nạp khi cần (lazy), lần đầu code dùng tới class đó. (b) Một lần, khi class được khởi tạo (initialization): lần đầu tạo object, gọi method static, hoặc đọc field static (không phải hằng). Cả hai ý sẽ giải thích hai lỗi ở mục 5.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Class loader là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một <strong>object Java</strong> có nhiệm vụ: nhận một tên class (ví dụ <code>"GiaVon"</code>), <strong>tìm ra các byte</strong> của file <code>.class</code> tương ứng (trong thư mục, trong file jar, qua mạng...) rồi đưa cho JVM biến thành một object <code>Class</code>. Đây là bước <em>loading</em> trong bài 1.</dd>
+  <dt>Sinh ra vì</dt><dd>Java muốn nạp class <em>lúc đang chạy</em>, từ <em>bất kỳ đâu</em>: thư viện trong jar, plugin cài thêm, class sinh ra lúc chạy (proxy của bài 19). Nên việc "tìm byte ở đâu" được tách ra thành một object thay thế được, thay vì cố định trong JVM.</dd>
+  <dt>Dùng khi</dt><dd>Hằng ngày bạn không đụng tới: các loader có sẵn tự làm. Bạn cần hiểu nó khi <strong>debug</strong> lỗi thiếu class, xung đột phiên bản thư viện, rò rỉ Metaspace (bài 2), hoặc khi đọc cách Spring Boot chạy file jar.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng tự viết class loader để "sửa" lỗi classpath: gần như luôn chỉ cần sửa classpath hoặc dependency. Tự viết loader chỉ dành cho hệ thống plugin, hot reload, application server.</dd>
+</dl>
+
+<h3>2.1 · Ba loader có sẵn</h3>
+<p><code>AiNap.java</code> hỏi từng class "ai nạp mày?" bằng <code>getClassLoader()</code>, rồi đi ngược lên cha của loader:</p>
+<pre><code>cd lab/l0029
+javac AiNap.java
+java AiNap</code></pre>
+<div class="expect"><pre><code>String     ← <span class="hl">null</span>
+Connection ← jdk.internal.loader.ClassLoaders$PlatformClassLoader@330bedb4
+AiNap      ← jdk.internal.loader.ClassLoaders$AppClassLoader@639fee48
+  app → cha: platform
+  platform → cha: bootstrap (null)</code></pre></div>
+<table>
+<tr><th>Loader</th><th>Nạp gì</th><th>Ví dụ</th></tr>
+<tr><td><strong>bootstrap</strong></td><td>Lõi của Java (<code>java.base</code>...). Viết bằng C++ bên trong JVM, không phải object Java, nên <code>getClassLoader()</code> trả về <code>null</code>.</td><td><code>String</code>, <code>HashMap</code></td></tr>
+<tr><td><strong>platform</strong></td><td>Các module khác của JDK.</td><td><code>java.sql.Connection</code></td></tr>
+<tr><td><strong>app</strong> (system)</td><td>Code của bạn và thư viện, tìm theo <strong>classpath</strong> (<code>-cp</code>).</td><td><code>AiNap</code>, class trong jar thư viện</td></tr>
+</table>
+<p>Ba loader nối nhau thành chuỗi cha–con: app → platform → bootstrap.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ClassLoader.html">[Javadoc ClassLoader]</a> ("Cha" ở đây là một field <code>parent</code> trỏ tới loader khác, không phải kế thừa class như bài 28.)</p>
+
+<!-- ============================================================ -->
+<h2>3 · Parent delegation: hỏi cha trước</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Quy tắc của các class loader: được nhờ nạp một class thì <strong>hỏi loader cha trước</strong>. Cha (và ông, cụ...) không tìm thấy thì mới tự đi tìm.</dd>
+  <dt>Sinh ra vì</dt><dd>Để class lõi như <code>java.lang.String</code> <em>luôn</em> là bản của JDK. Nếu loader của bạn tự tìm trước, một file <code>String.class</code> lạ trong classpath có thể thay thế String thật, gây lỗi khó hiểu hoặc lỗ hổng bảo mật.</dd>
+  <dt>Dùng khi</dt><dd>Mặc định ở mọi loader của JDK. Bạn chỉ cần nhớ nó để đoán "class này sẽ do ai nạp".</dd>
+  <dt>Không dùng khi</dt><dd>Một số hệ thống cố ý làm ngược (con tìm trước, gọi là child-first). Ví dụ Tomcat cho mỗi web app ưu tiên bản thư viện riêng của nó. Đó là ngoại lệ có chủ đích.</dd>
+</dl>
+<p><code>UyQuyen.java</code> tạo một loader con (cha là app loader), cho nó tìm trong thư mục <code>plugin/</code> và thư mục hiện tại, rồi nhờ nó nạp 3 class:</p>
+<pre><code>ClassLoader con = new URLClassLoader("loader-con", noi, UyQuyen.class.getClassLoader());
+con.loadClass("java.lang.String"); con.loadClass("AiNap"); con.loadClass("Plugin");</code></pre>
+<pre><code>javac UyQuyen.java
+java UyQuyen</code></pre>
+<div class="expect"><pre><code>java.lang.String  ← bootstrap
+AiNap             ← <span class="hl">app</span>
+Plugin            ← loader-con</code></pre></div>
+<p>Cả 3 lần đều nhờ <code>loader-con</code>, nhưng:</p>
+<ul>
+  <li><code>String</code>: hỏi lên tới bootstrap, bootstrap có → bootstrap nạp.</li>
+  <li><code>AiNap</code>: <code>loader-con</code> cũng tìm được nó (vì có thư mục <code>.</code>), nhưng cha (app) được hỏi trước và tìm thấy trong classpath → app nạp.</li>
+  <li><code>Plugin</code>: không loader nào phía trên có (nó không nằm trong classpath) → <code>loader-con</code> mới tự tìm.</li>
+</ul>
+<p>Thử phá quy tắc bằng cách viết class của mình vào package của JDK (<code>loi/java/util/GiaMon.java</code>):</p>
+<pre><code>javac loi/java/util/GiaMon.java</code></pre>
+<div class="expect"><pre><code>loi/java/util/GiaMon.java:1: error: <span class="hl">package exists in another module: java.base</span></code></pre></div>
+<p>Từ Java 9, compiler và module system chặn ngay từ đầu: package <code>java.util</code> thuộc module <code>java.base</code>, không ai khác được thêm class vào.</p>
+
+<div class="remember">3 loader: bootstrap (lõi JDK, <code>null</code>) ← platform ← app (classpath). Parent delegation: hỏi cha trước, cha không có mới tự tìm. Class lõi luôn do bootstrap nạp.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Cùng tên, khác class</h2>
+<p>Với JVM, một class <strong>không</strong> được nhận diện chỉ bằng tên. Nó được nhận diện bằng <strong>cặp (tên, loader đã nạp nó)</strong>.<a class="cite" href="https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.3">[JVMS §5.3]</a> <code>HaiLoader.java</code> nạp cùng một file <code>plugin/Plugin.class</code> bằng hai loader riêng biệt (đều có cha là bootstrap, nên không thể "hỏi cha" mà ra cùng một class):</p>
+<pre><code>ClassLoader l1 = new URLClassLoader("loader-1", noi, null);
+ClassLoader l2 = new URLClassLoader("loader-2", noi, null);
+Class&lt;?&gt; c1 = l1.loadClass("Plugin");
+Class&lt;?&gt; c2 = l2.loadClass("Plugin");
+Object p = c1.getDeclaredConstructor().newInstance();
+c2.cast(p);                                   // ép object của c1 sang c2</code></pre>
+<pre><code>javac HaiLoader.java
+java HaiLoader</code></pre>
+<div class="expect"><pre><code>cùng tên:  true
+c1 == c2:  <span class="hl">false</span>
+gọi được:  xin chào từ plugin
+Ném: <span class="hl">Cannot cast Plugin to Plugin</span></code></pre></div>
+<p>Cùng tên, cùng byte, nhưng là hai class khác nhau, nên ép kiểu thất bại với thông báo trông rất vô lý. Ngoài production bạn sẽ gặp lỗi này dưới dạng <code>ClassCastException: class X cannot be cast to class X</code>, thường khi:</p>
+<ul>
+  <li><strong>Spring Boot DevTools</strong>: DevTools dùng hai loader, một cho thư viện (không đổi), một "restart" loader cho code của bạn (nạp lại mỗi lần sửa code). Object tạo trước khi restart, hoặc class bị nạp ở cả hai bên, sẽ gây lỗi cùng tên khác class.<a class="cite" href="https://docs.spring.io/spring-boot/reference/using/devtools.html">[Spring Boot: DevTools]</a></li>
+  <li>Một thư viện bị đóng gói <strong>hai lần</strong> ở hai chỗ có loader khác nhau (ví dụ vừa trong web app, vừa trong thư mục <code>lib</code> chung của Tomcat).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>5 · Hai lỗi hay gặp nhất: đọc thế nào</h2>
+<dl class="concept">
+  <dt>ClassNotFoundException</dt><dd><strong>Exception</strong> (checked) ném ra khi <em>code của bạn tự tìm class theo tên dạng chuỗi</em> (<code>Class.forName("...")</code>, <code>loader.loadClass("...")</code>) và không loader nào tìm thấy. Thường do gõ sai tên, hoặc thiếu dependency driver/plugin.</dd>
+  <dt>NoClassDefFoundError</dt><dd><strong>Error</strong> do <em>JVM</em> ném ra khi code đã biên dịch có dùng tới class X (lúc biên dịch X có mặt), nhưng lúc chạy JVM không lấy được định nghĩa của X.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/NoClassDefFoundError.html">[Javadoc NoClassDefFoundError]</a> Có hai nguyên nhân rất khác nhau, xem 5.2 và 5.3.</dd>
+</dl>
+
+<h3>5.1 · ClassNotFoundException</h3>
+<pre><code>javac HaiLoi.java
+java HaiLoi</code></pre>
+<div class="expect"><pre><code>Ném: java.lang.ClassNotFoundException: com.quan.KhongCo</code></pre></div>
+<p>Kinh điển ngoài đời: <code>Class.forName("com.mysql.cj.jdbc.Driver")</code> khi quên thêm dependency driver vào project.</p>
+
+<h3>5.2 · NoClassDefFoundError kiểu 1: thiếu file lúc chạy</h3>
+<p><code>app/TinhLai.java</code> dùng <code>GiaVon</code> nằm trong thư mục <code>lib/</code> (coi như một file jar thư viện), đã biên dịch sẵn với <code>-cp lib</code>. Chạy đủ classpath, rồi chạy thiếu <code>lib</code>:</p>
+<pre><code>java -cp app:lib TinhLai
+java -cp app TinhLai</code></pre>
+<div class="expect"><pre><code>bắt đầu
+giá vốn cà phê: 6000
+
+<span class="hl">bắt đầu</span>
+Exception in thread "main" java.lang.NoClassDefFoundError: GiaVon
+	at TinhLai.main(TinhLai.java:4)
+Caused by: java.lang.ClassNotFoundException: GiaVon
+	at java.base/jdk.internal.loader.BuiltinClassLoader.loadClass(BuiltinClassLoader.java:641)
+	at java.base/jdk.internal.loader.ClassLoaders$AppClassLoader.loadClass(ClassLoaders.java:188)
+	...</code></pre></div>
+<p>Đọc từ trên xuống:</p>
+<ol>
+  <li><code>bắt đầu</code> vẫn in ra: chương trình <em>chạy được một đoạn</em> rồi mới chết. Vì JVM nạp class lười (câu (a) phần Ôn), tới dòng 4 mới cần <code>GiaVon</code>. Ngoài production, nghĩa là app khởi động bình thường, tới lúc có người bấm đúng chức năng mới lỗi.</li>
+  <li><code>NoClassDefFoundError: GiaVon</code>: <strong>thiếu class nào</strong>.</li>
+  <li><code>at TinhLai.main(TinhLai.java:4)</code>: <strong>ai cần nó</strong>.</li>
+  <li><code>Caused by: ClassNotFoundException</code> từ <code>AppClassLoader</code>: app loader đã tìm trong classpath và không thấy → sửa classpath/dependency.</li>
+</ol>
+
+<h3>5.3 · NoClassDefFoundError kiểu 2: file vẫn còn, nhưng khối static từng lỗi</h3>
+<p>Kiểu này hay làm người ta mất cả buổi đi tìm file jar "bị thiếu" mà thật ra không thiếu. <code>KhoiTaoLoi.java</code>:</p>
+<pre><code>static class CauHinh {
+    static final int SO_BAN = Integer.parseInt("mười");   // đọc cấu hình sai
+}
+// đọc CauHinh.SO_BAN hai lần, mỗi lần bắt lỗi rồi in ra</code></pre>
+<pre><code>javac KhoiTaoLoi.java
+java KhoiTaoLoi</code></pre>
+<div class="expect"><pre><code>lần 1: java.lang.ExceptionInInitializerError
+lần 2: java.lang.NoClassDefFoundError: <span class="hl">Could not initialize class</span> KhoiTaoLoi$CauHinh</code></pre></div>
+<p>Lần 1, khởi tạo static ném lỗi (bài 5). JVM đánh dấu class là "khởi tạo thất bại" và <strong>không bao giờ thử lại</strong>. Từ lần 2 trở đi, mọi lần dùng class đều ném <code>NoClassDefFoundError: Could not initialize class</code>.<a class="cite" href="https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.5">[JVMS §5.5]</a> Trong log production, lỗi lần 1 thường đã trôi đi từ lâu, chỉ còn hàng nghìn dòng lỗi lần 2. Cách xử lý: tìm ngược trong log dòng <code>ExceptionInInitializerError</code> đầu tiên; phần <code>Caused by</code> của nó mới là nguyên nhân thật.</p>
+
+<table>
+<tr><th>Bạn thấy</th><th>Nghĩa là</th><th>Làm gì</th></tr>
+<tr><td><code>ClassNotFoundException: X</code></td><td>Code tìm X theo tên chuỗi, không ai có</td><td>Kiểm tra tên, thêm dependency</td></tr>
+<tr><td><code>NoClassDefFoundError: X</code> + <code>Caused by: ClassNotFoundException</code></td><td>Lúc biên dịch có X, lúc chạy thiếu</td><td>Sửa classpath / jar thiếu / phiên bản dependency</td></tr>
+<tr><td><code>NoClassDefFoundError: Could not initialize class X</code></td><td>X có đủ, nhưng khối static của X từng ném lỗi</td><td>Tìm <code>ExceptionInInitializerError</code> đầu tiên trong log</td></tr>
+<tr><td><code>ClassCastException: X cannot be cast to X</code></td><td>Hai class X do hai loader khác nhau nạp</td><td>Tìm chỗ X bị đóng gói/nạp hai lần (DevTools, lib trùng)</td></tr>
+</table>
+
+<div class="remember"><code>NoClassDefFoundError</code> có hai bệnh: thiếu file (nhìn <code>Caused by: ClassNotFoundException</code>) hoặc static init từng lỗi (nhìn chữ <code>Could not initialize class</code>). Dòng đầu cho biết <strong>thiếu gì</strong>, dòng <code>at</code> đầu tiên cho biết <strong>ai cần</strong>.</div>
+
+<!-- ============================================================ -->
+<h2>6 · Liên hệ Spring Boot: file jar trong file jar</h2>
+<p>App loader chỉ đọc được class nằm <em>trực tiếp</em> trong jar hoặc thư mục ở classpath. Nhưng file jar Spring Boot tạo ra ("fat jar") chứa các jar thư viện <em>lồng bên trong</em>, ở <code>BOOT-INF/lib/</code>. Vì vậy Spring Boot không để <code>java</code> chạy thẳng class <code>main</code> của bạn: trong <code>MANIFEST.MF</code>, <code>Main-Class</code> là một <em>launcher</em> của Spring Boot (<code>JarLauncher</code>). Launcher tạo một class loader riêng biết đọc jar lồng nhau, rồi mới dùng loader đó nạp class <code>main</code> thật (ghi ở <code>Start-Class</code>).<a class="cite" href="https://docs.spring.io/spring-boot/specification/executable-jar/index.html">[Spring Boot: The Executable Jar Format]</a> Bạn có thể tự xem: <code>unzip -p app.jar META-INF/MANIFEST.MF</code>.</p>
+
+<!-- ============================================================ -->
+<h2>7 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q29"></div>
+<script type="application/json" id="q29">[
+ {"q":"<code>String.class.getClassLoader()</code> trả về gì?",
+  "options":["Object của app class loader","Object của platform loader","null, vì bootstrap nạp String","Ném lỗi SecurityException ngay"],
+  "answer":2,
+  "why":"Bootstrap loader nằm trong JVM (C++), không phải object Java, nên được biểu diễn bằng <code>null</code>."},
+ {"q":"Loader con (cha là app loader) được nhờ nạp <code>AiNap</code>. Cả loader con và app loader đều tìm được file. Ai nạp?",
+  "options":["App loader, vì cha hỏi trước","Loader con, vì nó được nhờ","Cả hai, mỗi loader một bản","Bootstrap, vì đứng đầu chuỗi"],
+  "answer":0,
+  "why":"Parent delegation: hỏi cha trước. App loader tìm thấy trong classpath nên nó nạp; loader con không tự tìm nữa."},
+ {"q":"Log có <code>NoClassDefFoundError: Could not initialize class CauHinh</code>, nhưng file <code>CauHinh.class</code> vẫn có trong jar. Nguyên nhân thật nằm ở đâu?",
+  "options":["Classpath thiếu jar của CauHinh","ExceptionInInitializerError trước đó","Hai loader nạp CauHinh hai lần","CauHinh bị khai báo là final"],
+  "answer":1,
+  "why":"Khối static từng ném lỗi ở lần đầu (<code>ExceptionInInitializerError</code>). JVM không khởi tạo lại, mọi lần sau ném <code>Could not initialize class</code>."},
+ {"q":"Hai object Plugin do hai URLClassLoader khác nhau nạp từ cùng một file. Ép kiểu object này sang class kia thì sao?",
+  "options":["Thành công vì trùng tên class","Thành công vì trùng file byte","Lỗi biên dịch ngay ở dòng ép","Ném ClassCastException lúc chạy"],
+  "answer":3,
+  "why":"Class được nhận diện bằng (tên, loader). Khác loader = khác class, nên <code>ClassCastException</code> (\"Cannot cast Plugin to Plugin\")."},
+ {"q":"(Ôn bài 1) Vì sao chương trình in được \"bắt đầu\" rồi mới gặp <code>NoClassDefFoundError: GiaVon</code>?",
+  "options":["JVM chỉ nạp GiaVon khi cần","Lệnh println chạy trên thread khác","GiaVon được nạp nhưng bị GC xoá","JIT đổi thứ tự hai câu lệnh"],
+  "answer":0,
+  "why":"Class được nạp lười: lần đầu code dùng tới mới tìm. Nên lỗi thiếu class có thể chỉ lộ ra khi người dùng bấm đúng chức năng."},
+ {"q":"(Ôn bài 28) Câu \"app loader có cha là platform loader\" nghĩa là gì?",
+  "options":["App loader extends PlatformClassLoader","App loader có field trỏ tới platform","App loader được tạo ra trong platform","Hai loader dùng chung một Metaspace"],
+  "answer":1,
+  "why":"\"Cha\" của loader là composition: một field <code>parent</code> trỏ tới loader khác (xem <code>getParent()</code>), không phải quan hệ kế thừa class."}
+]</script>
+
+<h2>8 · Thử thách: đọc stack trace, sửa classpath</h2>
+<div class="lab">
+<p>Thư mục <code>challenge/</code> mô phỏng một app với hai "thư viện" chỉ có file <code>.class</code> (giống như nhận file jar từ người khác, không có source):</p>
+<pre><code>challenge/app/Main.class
+challenge/lib-donhang/DonHang.class
+challenge/lib-tien/Tien.class</code></pre>
+<p>Đồng nghiệp chạy lệnh sau và báo "app hỏng":</p>
+<pre><code>cd challenge
+java -cp app:lib-donhang Main</code></pre>
+<p>Nhiệm vụ:</p>
+<ol>
+  <li>Chạy lệnh đó. Chỉ đọc stack trace, trả lời: <strong>thiếu class nào</strong>, và <strong>class nào cần nó</strong> (gợi ý: không phải <code>Main</code>).</li>
+  <li>Đây là kiểu lỗi nào trong bảng mục 5?</li>
+  <li>Sửa lệnh <code>java</code> cho tới khi in ra dòng bắt đầu bằng <code>ĐẠT:</code>.</li>
+</ol>
+<details><summary>Xem lời giải</summary>
+<div class="expect"><pre><code>Exception in thread "main" java.lang.NoClassDefFoundError: Tien
+	at DonHang.tong(DonHang.java:5)
+	at Main.main(Main.java:3)
+Caused by: java.lang.ClassNotFoundException: Tien</code></pre></div>
+<p>(1) Thiếu <code>Tien</code>. Dòng <code>at</code> đầu tiên là <code>DonHang.tong</code>: chính thư viện <code>DonHang</code> cần <code>Tien</code>, <code>Main</code> không dùng trực tiếp. Đây là <strong>dependency bắc cầu</strong> (transitive dependency): bạn chỉ khai báo <code>DonHang</code>, nhưng <code>DonHang</code> lại cần <code>Tien</code>. Maven/Gradle tự kéo những thứ này về; lỗi kiểu này hay xảy ra khi loại trừ (exclude) nhầm một dependency. (2) Kiểu "thiếu file lúc chạy" (có <code>Caused by: ClassNotFoundException</code>). (3):</p>
+<pre><code>java -cp app:lib-donhang:lib-tien Main</code></pre>
+<div class="expect"><pre><code>ĐẠT: tổng đơn = 55,000 đ</code></pre></div>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: xem JVM nạp class từ đâu bằng <code>-Xlog:class+load</code></summary>
+<pre><code>java -Xlog:class+load -cp app:lib TinhLai | grep -E ' (TinhLai|GiaVon|java.lang.String) '</code></pre>
+<div class="expect"><pre><code>[0.009s][info][class,load] java.lang.String source: shared objects file
+[0.018s][info][class,load] TinhLai source: file:/.../lab/l0029/app/
+[0.018s][info][class,load] GiaVon source: file:/.../lab/l0029/lib/</code></pre></div>
+<p>Mỗi dòng cho biết class nào được nạp, lúc nào, từ đâu. <code>shared objects file</code> là CDS (Class Data Sharing): các class lõi được JDK chuẩn bị sẵn trong một file để khởi động nhanh hơn. Khi nghi "app đang dùng bản thư viện nào" (hai phiên bản của cùng một thư viện cùng nằm trong classpath), lệnh này trả lời ngay: nhìn đường dẫn jar sau chữ <code>source:</code>.</p>
+<p>Liên hệ bài 2: một class chỉ được dọn khỏi Metaspace khi <strong>loader đã nạp nó</strong> không còn ai tham chiếu tới. Còn giữ một tham chiếu tới loader cũ (ví dụ qua <code>ThreadLocal</code> hay một static field) thì toàn bộ class của nó nằm lại mãi: đây là nguyên nhân rò rỉ Metaspace kinh điển khi redeploy app nhiều lần.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ClassLoader.html">Javadoc của <code>ClassLoader</code></a>, đọc phần mô tả đầu trang (delegation model, 3 loader có sẵn). Sâu hơn: <a href="https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html">JVMS chương 5</a> (§5.3 cặp tên + loader, §5.5 khởi tạo thất bại). Phía Spring: <a href="https://docs.spring.io/spring-boot/specification/executable-jar/index.html">The Executable Jar Format</a>.</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0030-threadlocal.html">Bài 30: ThreadLocal và rò rỉ trong thread pool</a> (cũng là một cách giữ loader cũ lại, như trong mục Đào sâu).</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Thread context class loader là gì?", "Maven báo hai phiên bản của cùng một thư viện thì JVM chọn bản nào?", "Tomcat child-first hoạt động ra sao?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0028-ke-thua-vs-composition.html">← Bài 28: Kế thừa vs composition</a><a href="0030-threadlocal.html">Bài 30: ThreadLocal →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

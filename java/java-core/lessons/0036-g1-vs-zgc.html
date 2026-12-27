@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chọn GC: G1 hay ZGC?</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Chọn GC: G1 hay ZGC?</h1>
+<p class="subtitle">Bài 36 · Ưu tiên 2: debug production · Cùng một app, bốn bộ GC, request chậm nhất từ 3 ms tới gần 1 giây. Chọn thế nào, và vì sao "heap quá chật" thì GC nào cũng khổ</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0009-gc-don-rac.html">Bài 9</a> (GC, generation, đọc GC log), <a href="0033-outofmemoryerror.html">Bài 33</a> (heap, dữ liệu sống), <a href="0035-java-flight-recorder.html">Bài 35</a> (đo trước khi sửa)</span><span>Thư mục thực hành: <code>lab/l0036</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>pause</strong> (stop-the-world) là gì, và sự đánh đổi <strong>throughput vs latency</strong>.</li>
+  <li>Chọn được bộ GC (Parallel, G1, ZGC) theo yêu cầu của app, và biết JVM tự chọn gì trong container nhỏ.</li>
+  <li>Nhận ra heap quá chật qua GC log: <code>Pause Full</code> ở G1, <code>Allocation Stall</code> ở ZGC.</li>
+</ul>
+
+<h2>1 · Ôn bài 9 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Vì sao heap được chia thành vùng trẻ (young) và vùng già (old)?</p>
+<p>(b) Trong GC log, dòng <code>Pause Young (Normal) ... 12.3ms</code> nghĩa là gì với app của bạn?</p>
+<details><summary>Kiểm tra</summary>(a) Hầu hết object chết rất trẻ, nên dọn riêng vùng trẻ thường xuyên thì rẻ: chỉ phải chép số ít object còn sống. (b) Trong 12,3 ms đó, <strong>mọi thread của app đều đứng yên</strong> để GC làm việc. Request nào đang chạy giữa chừng thì chậm thêm đúng chừng đó.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Hai thứ một bộ GC phải đánh đổi</h2>
+<dl class="concept">
+  <dt>Pause (stop-the-world)</dt><dd>Khoảng thời gian GC <strong>dừng toàn bộ thread của app</strong> để làm việc an toàn (di chuyển object, sửa lại các tham chiếu). Với người dùng, đó là request bị treo đúng khoảng đó.</dd>
+  <dt>Throughput</dt><dd>Tỉ lệ thời gian CPU dành cho <em>code của app</em> (phần còn lại dành cho GC). Throughput cao = xử lý được nhiều việc nhất trên mỗi lõi CPU.</dd>
+  <dt>Latency</dt><dd>Thời gian một request phải chờ, đặc biệt là những request <em>chậm nhất</em> (p99, max). GC có pause dài làm hỏng latency, dù throughput vẫn tốt.</dd>
+  <dt>Đánh đổi</dt><dd>Muốn pause ngắn thì GC phải làm việc <strong>song song</strong> (concurrent) cùng app: tốn thêm CPU và bộ nhớ, throughput giảm. Không có bộ GC nào vừa pause ngắn nhất vừa throughput cao nhất.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/gctuning/introduction-garbage-collection-tuning.html">[Oracle GC Tuning Guide: Introduction]</a></dd>
+</dl>
+<table>
+<tr><th>Bộ GC</th><th>Cờ</th><th>Ưu tiên</th><th>Dùng khi</th></tr>
+<tr><td><strong>Serial</strong></td><td><code>-XX:+UseSerialGC</code></td><td>Đơn giản, ít bộ nhớ</td><td>App nhỏ, 1 CPU, heap vài trăm MB</td></tr>
+<tr><td><strong>Parallel</strong></td><td><code>-XX:+UseParallelGC</code></td><td><strong>Throughput</strong></td><td>Job batch, xử lý dữ liệu: không ai ngồi chờ từng request</td></tr>
+<tr><td><strong>G1</strong> (mặc định từ Java 9)</td><td><code>-XX:+UseG1GC</code></td><td>Cân bằng; nhắm pause ≤ 200 ms (<code>MaxGCPauseMillis</code>)</td><td>Phần lớn app web/backend. Bắt đầu từ đây.</td></tr>
+<tr><td><strong>ZGC</strong></td><td><code>-XX:+UseZGC</code></td><td><strong>Latency</strong>: gần như mọi việc làm song song, pause thường dưới 1 ms</td><td>API có yêu cầu latency chặt, heap lớn (hàng chục GB)</td></tr>
+</table>
+<p>Cả bốn đều có sẵn, miễn phí trong JDK 21. ZGC có bản "thế hệ" (generational, chia young/old như bài 9) từ JDK 21 qua cờ <code>-XX:+ZGenerational</code>, và bản này trở thành mặc định của ZGC từ JDK 23.<a class="cite" href="https://openjdk.org/jeps/439">[JEP 439]</a><a class="cite" href="https://openjdk.org/jeps/474">[JEP 474]</a></p>
+
+<!-- ============================================================ -->
+<h2>3 · Đo: cùng một app, nhiều bộ GC</h2>
+<p><code>DoTreo.java</code> giả lập một server có cache lớn còn sống (2 triệu phần tử, ~520 MB dữ liệu sống). Một thread liên tục thay phần tử trong cache, còn thread chính chạy các "request" rất nhỏ trong 10 giây và ghi lại request <strong>chậm nhất</strong>. Request không dùng chung khoá với cache, nên nếu nó chậm thì chỉ có thể là vì GC dừng app.</p>
+<pre><code>cd lab/l0036
+javac DoTreo.java
+java -Xmx2g -XX:+UseParallelGC DoTreo
+java -Xmx2g -XX:+UseG1GC DoTreo
+java -Xmx2g -XX:+UseZGC DoTreo</code></pre>
+<div class="expect"><pre><code>PS         request chậm nhất:  369 ms | số request: 5529
+G1         request chậm nhất:  117 ms | số request: 6951
+ZGC        request chậm nhất:    <span class="hl">3 ms</span> | số request: 9321</code></pre></div>
+<p>Cùng code, cùng heap 2 GB: Parallel treo tới 369 ms, G1 ~120 ms, ZGC 3 ms. (Mỗi lần chạy một khác: lúc soạn bài có một lần G1 lên tới 503 ms. Đó cũng là một bài học: con số <em>max</em> dao động, nên phải đo nhiều lần.) "Số request" cao hơn ở ZGC chỉ vì vòng lặp ít bị dừng hơn; nó <strong>không</strong> có nghĩa ZGC có throughput cao hơn cho cả app, vì ZGC dùng thêm CPU cho các thread GC chạy song song.</p>
+
+<h3>3.1 · Heap quá chật: GC nào cũng khổ</h3>
+<p>Chạy lại với <code>-Xmx1g</code>: dữ liệu sống ~520 MB chiếm hơn nửa heap.</p>
+<pre><code>java -Xmx1g -XX:+UseSerialGC DoTreo
+java -Xmx1g -XX:+UseG1GC DoTreo
+java -Xmx1g -XX:+UseG1GC -Xlog:gc DoTreo | grep 'Pause Full'</code></pre>
+<div class="expect"><pre><code>Copy       request chậm nhất:  <span class="hl">986 ms</span> | số request: 2942
+G1         request chậm nhất:  538 ms | số request: 5515
+
+[3.812s][info][gc] GC(28) <span class="hl">Pause Full (G1 Compaction Pause)</span> 1024M->521M(1024M) 464.950ms
+[6.322s][info][gc] GC(43) Pause Full (G1 Compaction Pause) 1023M->521M(1024M) 522.558ms
+...</code></pre></div>
+<p>("Copy" là tên Serial GC báo cho vùng trẻ.) G1 không kịp dọn song song nên phải rơi vào <strong>Full GC</strong>: dừng hẳn app, dọn cả heap, mỗi lần 350–520 ms. Nhìn cột <code>1024M-&gt;521M</code>: sau mỗi lần dọn vẫn còn 521 MB sống, tức heap lại đầy rất nhanh. ZGC thế hệ ở cùng mức heap thì báo theo kiểu khác:</p>
+<pre><code>java -Xmx1g -XX:+UseZGC -XX:+ZGenerational -Xlog:gc DoTreo | grep -i stall</code></pre>
+<div class="expect"><pre><code>[1.824s][info][gc] <span class="hl">Allocation Stall</span> (main) 27.723ms
+[1.824s][info][gc] Allocation Stall (Thread-0) 23.459ms</code></pre></div>
+<p><strong>Allocation Stall</strong>: app muốn cấp phát mà ZGC chưa dọn kịp, nên thread của app phải đứng chờ. Lần đo đó request chậm nhất là 114 ms thay vì 3 ms. Thấy hai loại dòng này trong log là dấu hiệu đầu tiên phải kiểm tra <strong>kích thước heap so với dữ liệu sống</strong>, trước khi nghĩ tới đổi GC hay chỉnh cờ.</p>
+
+<div class="remember">Đo request chậm nhất, không chỉ trung bình. <code>Pause Full</code> (G1) hay <code>Allocation Stall</code> (ZGC) trong log = heap quá chật so với dữ liệu sống: tăng heap hoặc giảm dữ liệu giữ lại (bài 33) trước khi chỉnh gì khác.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Bẫy trong container: JVM tự chọn GC và heap</h2>
+<p>Nếu bạn không ghi cờ nào, JVM tự chọn dựa vào số CPU và RAM nó nhìn thấy (gọi là <em>ergonomics</em>). Trong container nhỏ, kết quả có thể bất ngờ:</p>
+<pre><code>java -XX:+PrintFlagsFinal -version | grep -E ' Use(Serial|Parallel|G1|Z)GC ' | grep true
+java -XX:ActiveProcessorCount=1 -XX:+PrintFlagsFinal -version | grep -E ' Use(Serial|Parallel|G1|Z)GC ' | grep true
+java -XX:+PrintFlagsFinal -version | grep 'MaxRAMPercentage '</code></pre>
+<div class="expect"><pre><code>     bool UseG1GC          = true     {product} {ergonomic}
+     bool <span class="hl">UseSerialGC</span>      = true     {product} {ergonomic}
+   double MaxRAMPercentage = <span class="hl">25.000000</span> {product} {default}</code></pre></div>
+<ul>
+  <li>Thấy <strong>1 CPU</strong> (container giới hạn <code>cpus: 1</code>, ở đây giả lập bằng <code>-XX:ActiveProcessorCount=1</code>), JVM tự chọn <strong>Serial GC</strong> thay vì G1. Mục 3.1 cho thấy Serial có thể treo gần 1 giây.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/gctuning/ergonomics.html">[Oracle GC Tuning Guide: Ergonomics]</a></li>
+  <li>Không ghi <code>-Xmx</code> thì heap tối đa chỉ bằng <strong>25% RAM</strong> của container. Container 2 GB → heap 512 MB, phần còn lại bỏ phí.</li>
+</ul>
+<p>Vì vậy với app chạy trong container, hãy <strong>ghi rõ</strong> bộ GC (<code>-XX:+UseG1GC</code> hoặc <code>-XX:+UseZGC</code>) và kích thước heap (<code>-XX:MaxRAMPercentage=75</code> hoặc <code>-Xmx</code>). Đừng đặt 100%: JVM còn cần RAM ngoài heap (Metaspace, stack thread, code cache: xem Đào sâu của bài 33).</p>
+
+<h3>4.1 · Chọn thế nào?</h3>
+<table>
+<tr><th>Tình huống</th><th>Chọn</th></tr>
+<tr><td>App web/API thông thường, chưa có yêu cầu đặc biệt</td><td>G1 (mặc định), ghi rõ heap. Đo trước rồi mới đổi.</td></tr>
+<tr><td>API có SLA latency chặt (ví dụ p99 &lt; 50 ms), heap vài GB trở lên</td><td>ZGC</td></tr>
+<tr><td>Job batch đêm, chỉ cần xong nhanh nhất</td><td>Parallel</td></tr>
+<tr><td>Container 1 CPU, app nhỏ</td><td>Serial là được; app cần latency thì cấp thêm CPU</td></tr>
+<tr><td>Thấy <code>Pause Full</code> / <code>Allocation Stall</code></td><td>Chưa đổi GC vội: kiểm tra heap so với dữ liệu sống, tìm rò rỉ (bài 33)</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2>5 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q36"></div>
+<script type="application/json" id="q36">[
+ {"q":"Job tính lương chạy mỗi đêm, không ai chờ từng bước, chỉ cần xong sớm nhất. Chọn GC nào?",
+  "options":["ZGC, vì có pause ngắn nhất","Parallel, vì throughput cao nhất","Serial, vì đơn giản dễ chỉnh","G1, vì là bộ GC mặc định"],
+  "answer":1,
+  "why":"Không ai ngồi chờ từng request thì pause dài không sao; điều cần là CPU dành nhiều nhất cho code của app."},
+ {"q":"GC log của app dùng G1 có nhiều dòng <code>Pause Full (G1 Compaction Pause) 1024M-&gt;521M</code>. Nên làm gì đầu tiên?",
+  "options":["Đổi ngay sang Parallel GC","Đặt MaxGCPauseMillis=10","Kiểm tra heap so với dữ liệu sống","Gọi System.gc() định kỳ"],
+  "answer":2,
+  "why":"Sau mỗi lần dọn vẫn còn 521 MB sống trong heap 1 GB: heap quá chật. Tăng heap hoặc tìm ai giữ dữ liệu (bài 33)."},
+ {"q":"<code>Allocation Stall</code> trong log của ZGC nghĩa là gì?",
+  "options":["Thread app chờ vì GC dọn không kịp","ZGC tạm ngưng để JIT biên dịch code","Một object quá lớn so với vùng nhớ","ZGC đã chuyển sang chạy Full GC"],
+  "answer":0,
+  "why":"App cấp phát nhanh hơn tốc độ ZGC dọn song song, nên thread của app phải đứng chờ. Thường do heap quá chật."},
+ {"q":"Container giới hạn 1 CPU, không ghi cờ GC nào. JVM 21 chọn bộ GC nào?",
+  "options":["G1, như mọi trường hợp khác","ZGC, vì container là môi trường mới","Parallel, vì chỉ có một lõi","Serial, theo ergonomics của JVM"],
+  "answer":3,
+  "why":"Với dưới 2 CPU (hoặc RAM nhỏ), JVM không coi đây là máy \"server-class\" và chọn Serial GC. Ghi rõ cờ GC để không bị bất ngờ."},
+ {"q":"Đặt <code>-XX:MaxGCPauseMillis=10</code> cho G1 thì sao?",
+  "options":["Mọi pause chắc chắn dưới 10 ms","G1 cố gắng nhưng không cam kết","JVM báo lỗi vì giá trị quá thấp","G1 tự chuyển thành ZGC để đạt"],
+  "answer":1,
+  "why":"Đó là <em>mục tiêu</em> để G1 quyết định mỗi lần làm bao nhiêu việc, không phải cam kết. Trong thử thách bên dưới, đặt 10 ms vẫn treo 60 ms."},
+ {"q":"(Ôn bài 35) Muốn biết app đang bị GC dừng bao lâu trên production mà không khởi động lại, dùng gì?",
+  "options":["jcmd JFR.start rồi jfr view gc-pauses","Thêm -Xlog:gc rồi chờ lần chạy tới","Đọc lại file heap dump cũ bằng MAT","Đọc class histogram hai lần liên tiếp"],
+  "answer":0,
+  "why":"JFR gắn được vào app đang chạy, và view <code>gc-pauses</code> liệt kê các lần dừng. <code>-Xlog:gc</code> cũng tốt nhưng phải thêm lúc khởi động."}
+]</script>
+
+<h2>6 · Thử thách: đạt SLA chỉ bằng cờ JVM</h2>
+<div class="lab">
+<p><code>Challenge.java</code> giống <code>DoTreo</code> nhưng chỉ đo 5 giây và tự kiểm tra SLA: request chậm nhất phải <strong>dưới 20 ms</strong>. Quy tắc: <strong>không sửa code</strong>, chỉ đổi cờ khi chạy <code>java</code>.</p>
+<pre><code>javac Challenge.java
+java -Xmx1g Challenge</code></pre>
+<div class="expect"><pre><code>CHƯA ĐẠT  G1: request chậm nhất 451 ms (SLA &lt; 20 ms)</code></pre></div>
+<p>Nhiệm vụ:</p>
+<ol>
+  <li>Thử <code>java -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=10 Challenge</code>. Đạt chưa? Vì sao?</li>
+  <li>Tìm một bộ cờ cho ra <code>ĐẠT</code>.</li>
+  <li>Trả lời: cái giá phải trả của lựa chọn đó là gì? Khi nào bạn <em>không</em> nên dùng nó?</li>
+</ol>
+<details><summary>Xem lời giải</summary>
+<div class="expect"><pre><code>$ java -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=10 Challenge
+CHƯA ĐẠT  G1: request chậm nhất 60 ms (SLA &lt; 20 ms)
+
+$ java -Xmx2g -XX:+UseZGC Challenge
+ĐẠT       ZGC: request chậm nhất 3 ms (SLA &lt; 20 ms)</code></pre></div>
+<p>(1) Tăng heap và hạ mục tiêu giúp G1 từ 451 xuống 60 ms, nhưng <code>MaxGCPauseMillis</code> chỉ là mục tiêu. (2) ZGC đạt. Lúc soạn bài, <code>-Xmx1g -XX:+UseZGC</code> cũng đạt 3 ms, còn bản <code>-XX:+ZGenerational</code> cần 2 GB mới hết Allocation Stall. (3) Cái giá: ZGC tốn thêm CPU cho các thread GC chạy song song và cần heap rộng rãi hơn. Không nên dùng cho job batch (Parallel cho xong nhanh hơn) hay container rất ít CPU.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: G1 chia heap thành region, ZGC dùng colored pointer</summary>
+<p><strong>G1</strong> chia heap thành nhiều <em>region</em> bằng nhau (1–32 MB). Mỗi region đóng vai trò eden, survivor hay old tuỳ lúc. Mỗi lần dọn, G1 chọn những region có <em>nhiều rác nhất</em> trước ("Garbage First"), lấy vừa đủ để nằm trong mục tiêu <code>MaxGCPauseMillis</code>. Phần đánh dấu object sống chạy song song, nhưng phần <em>chép object sang chỗ mới</em> vẫn dừng app.</p>
+<p><strong>ZGC</strong> chép object <em>trong lúc app vẫn chạy</em>. Để app không đọc phải địa chỉ cũ, mỗi lần app đọc một tham chiếu từ heap sẽ đi qua một đoạn kiểm tra nhỏ (<em>load barrier</em>), dựa vào vài bit "màu" gắn trong chính con trỏ (<em>colored pointer</em>). Nếu object đã bị chuyển, barrier sửa tham chiếu ngay tại chỗ. Pause chỉ còn dành cho việc xử lý các gốc (root), nên không tăng theo kích thước heap. Cái giá là mỗi lần đọc tham chiếu đều tốn thêm chút CPU.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/gctuning/z-garbage-collector.html">[Oracle GC Tuning Guide: ZGC]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/gctuning/">Oracle HotSpot Virtual Machine Garbage Collection Tuning Guide (JDK 21)</a>, đọc các chương "Ergonomics", "Available Collectors", "Garbage-First (G1) Garbage Collector" và "The Z Garbage Collector". Bổ sung: <a href="https://openjdk.org/jeps/439">JEP 439: Generational ZGC</a>, phần "Motivation".</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0037-java-time.html">Bài 37: java.time</a>, chủ đề đầu tiên của Ưu tiên 3: lỗi giờ giấc trong backend.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Shenandoah khác ZGC thế nào?", "Có nên đặt -Xms bằng -Xmx không?", "Đọc dòng log của ZGC ra sao?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0035-java-flight-recorder.html">← Bài 35: Java Flight Recorder</a><a href="0037-java-time.html">Bài 37: java.time →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

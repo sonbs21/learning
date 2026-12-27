@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annotation nâng cao</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Annotation nâng cao</h1>
+<p class="subtitle">Bài 43 · Mở rộng · Vì sao Spring biết <code>@Service</code> là một <code>@Component</code>, vì sao annotation tự viết "không có tác dụng", và tự viết một component scan nhỏ</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0019-proxy-va-reflection.html">Bài 19</a> (reflection, annotation là "nhãn dán"), <a href="0001-tu-source-den-bytecode.html">Bài 1</a> (javap)</span><span>Thư mục thực hành: <code>lab/l0043</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết ba mức <strong>retention</strong> và cái bẫy khi quên <code>@Retention</code>.</li>
+  <li>Hiểu <strong>meta-annotation</strong>: annotation dán lên annotation, cách Spring tạo ra <code>@Service</code>, <code>@RestController</code>.</li>
+  <li>Biết <code>@Inherited</code> chỉ áp dụng cho class cha, không cho interface.</li>
+</ul>
+
+<h2>1 · Ôn bài 19 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Annotation tự nó có làm gì không? Ai làm cho <code>@Transactional</code> "có tác dụng"?</p>
+<p>(b) Gọi gì để hỏi một class có mang annotation <code>X</code> không?</p>
+<details><summary>Kiểm tra</summary>(a) Không. Annotation chỉ là nhãn dán; phải có code khác đọc nhãn đó (lúc chạy bằng reflection, như Spring tạo proxy, hoặc lúc biên dịch, như Lombok) rồi làm việc. (b) <code>c.isAnnotationPresent(X.class)</code> hoặc <code>c.getAnnotation(X.class)</code>. Bài này cho thấy hai lệnh đó trả lời ít hơn bạn tưởng.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Retention: nhãn được giữ tới đâu</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@Retention</code> quyết định annotation còn tồn tại tới giai đoạn nào: <code>SOURCE</code> (chỉ trong mã nguồn, javac bỏ đi; ví dụ <code>@Override</code>), <code>CLASS</code> (ghi vào file .class nhưng JVM không nạp lên), <code>RUNTIME</code> (đọc được bằng reflection lúc chạy).<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/annotation/RetentionPolicy.html">[Javadoc RetentionPolicy]</a></dd>
+  <dt>Bẫy</dt><dd>Không ghi <code>@Retention</code> thì mặc định là <strong>CLASS</strong>, không phải RUNTIME.</dd>
+</dl>
+<pre><code>cd lab/l0043
+javac -d . *.java
+java QuenRetention</code></pre>
+<div class="expect"><pre><code>@KhongGhi thấy lúc chạy? <span class="hl">false</span>
+@CoGhi    thấy lúc chạy? true</code></pre></div>
+<p>Cả hai đều được dán lên class <code>DichVu</code>. Mở file .class ra xem (bài 1):</p>
+<pre><code>javap -v 'QuenRetention$DichVu.class' | grep -A2 'Runtime.*Annotations:'</code></pre>
+<div class="expect"><pre><code>RuntimeVisibleAnnotations:
+  0: #14()
+    QuenRetention$CoGhi
+<span class="hl">RuntimeInvisibleAnnotations</span>:
+  0: #16()
+    QuenRetention$KhongGhi</code></pre></div>
+<p><code>@KhongGhi</code> <em>có</em> trong file .class nhưng ở mục "Invisible": JVM không đưa nó lên cho reflection. Đây là nguyên nhân số một của câu hỏi "annotation tự viết của tôi không có tác dụng": một aspect hay một bộ kiểm tra tìm annotation mãi không thấy, mà không có lỗi nào được báo.</p>
+
+<!-- ============================================================ -->
+<h2>3 · Meta-annotation: nhãn dán trên nhãn dán</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Annotation được dán lên <em>một annotation khác</em>. Mở mã nguồn Spring: <code>@Service</code> được dán <code>@Component</code>; <code>@RestController</code> được dán <code>@Controller</code> và <code>@ResponseBody</code>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/classpath-scanning.html#beans-meta-annotations">[Spring: Using Meta-annotations and Composed Annotations]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để đặt tên có nghĩa (<code>@Service</code> nói rõ vai trò hơn <code>@Component</code>), và gom nhiều annotation thành một (<em>composed annotation</em>).</dd>
+  <dt>Điểm mấu chốt</dt><dd>Java <strong>không tự</strong> hiểu quan hệ này. Spring phải tự đi tìm.</dd>
+</dl>
+<p><code>MetaAnnotation.java</code> bắt chước Spring: <code>@DichVu</code> được dán <code>@ThanhPhan</code>, rồi class <code>DonHangService</code> dán <code>@DichVu</code>:</p>
+<pre><code>java MetaAnnotation</code></pre>
+<div class="expect"><pre><code>isAnnotationPresent(ThanhPhan)        : <span class="hl">false</span>
+annotation trên class                 : @DichVu
+  ... và trên chính annotation đó có  : @ThanhPhan</code></pre></div>
+<p><code>isAnnotationPresent</code> chỉ nhìn annotation dán <strong>trực tiếp</strong> lên class. Muốn biết class có phải "thành phần" không, phải tự đi tiếp: lấy từng annotation trên class, hỏi tiếp annotation <em>của annotation đó</em>, và cứ thế đi sâu xuống. Spring làm việc này trong <code>MergedAnnotations</code> / <code>AnnotatedElementUtils</code>. Thử thách ở mục 6 bắt bạn tự viết phần đó, và có một cái bẫy bên trong.</p>
+
+<!-- ============================================================ -->
+<h2>4 · @Inherited: chỉ class cha, không interface</h2>
+<pre><code>java KeThua</code></pre>
+<div class="expect"><pre><code>Con thấy @KhongInherited của Cha?       false
+Con thấy @CoInherited của Cha?          true
+CaiDat thấy @CoInherited của interface? <span class="hl">false</span></code></pre></div>
+<p>Annotation chỉ được class con "thừa kế" khi chính nó được đánh dấu <code>@Inherited</code>, và chỉ từ <strong>class cha</strong>; annotation trên interface không bao giờ được thừa kế.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/annotation/Inherited.html">[Javadoc Inherited]</a> Vì vậy câu hỏi "đặt <code>@Transactional</code> lên interface hay lên class?" có câu trả lời: <strong>lên class</strong>. Tài liệu Spring khuyên vậy, vì annotation trên interface chỉ có tác dụng với một số kiểu proxy.<a class="cite" href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html">[Spring: Using @Transactional]</a></p>
+
+<div class="remember">Annotation tự viết để dùng lúc chạy: luôn ghi <code>@Retention(RUNTIME)</code> và <code>@Target</code>. Đọc annotation trong framework: <code>isAnnotationPresent</code> không thấy meta-annotation, không thấy annotation trên interface. Trong code Spring, dùng <code>AnnotatedElementUtils</code> / <code>AnnotationUtils.findAnnotation</code>, đừng dùng thẳng reflection.</div>
+
+<!-- ============================================================ -->
+<h2>5 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q43"></div>
+<script type="application/json" id="q43">[
+ {"q":"Annotation tự viết, quên ghi <code>@Retention</code>. Lúc chạy <code>isAnnotationPresent</code> trả về gì?",
+  "options":["true, vì mặc định là RUNTIME","Ném lỗi vì thiếu khai báo","false, vì mặc định là CLASS","true, nhưng chỉ khi debug"],
+  "answer":2,
+  "why":"Mặc định là CLASS: có trong file .class (RuntimeInvisibleAnnotations) nhưng JVM không đưa lên cho reflection."},
+ {"q":"<code>@Override</code> có retention gì, và vì sao?",
+  "options":["SOURCE, chỉ javac cần nó","RUNTIME, JVM kiểm tra lúc chạy","CLASS, để javap đọc được","RUNTIME, để Spring dùng"],
+  "answer":0,
+  "why":"@Override chỉ để javac kiểm tra method có thật sự override không. Sau khi biên dịch thì không ai cần nó nữa."},
+ {"q":"Class dán <code>@Service</code>. <code>c.isAnnotationPresent(Component.class)</code> (reflection thuần) trả về gì?",
+  "options":["true, vì Service là Component","Ném ClassCastException ngay","true, nhưng chỉ khi Spring chạy","false, vì Component dán gián tiếp"],
+  "answer":3,
+  "why":"Reflection thuần chỉ thấy annotation dán trực tiếp. Spring tự đi tìm meta-annotation, nên Spring coi đó là Component."},
+ {"q":"<code>@CoInherited</code> (có <code>@Inherited</code>) dán trên interface <code>GiaoDien</code>. Class <code>CaiDat implements GiaoDien</code> có thấy nó không?",
+  "options":["Có, vì đã có @Inherited","Không, interface không thừa kế","Có, nếu interface là public","Chỉ thấy qua getDeclaredAnnotations"],
+  "answer":1,
+  "why":"@Inherited chỉ áp dụng từ class cha sang class con. Annotation trên interface không bao giờ được thừa kế."},
+ {"q":"Đặt <code>@Transactional</code> ở đâu là an toàn nhất?",
+  "options":["Trên interface của service","Trên method private","Trên class implementation","Trên field của repository"],
+  "answer":2,
+  "why":"Annotation trên interface không được thừa kế, chỉ chạy với một số kiểu proxy. Method private thì proxy không chặn được (bài 19)."},
+ {"q":"(Ôn bài 19) Thứ gì thật sự làm cho <code>@Transactional</code> mở và commit transaction?",
+  "options":["Proxy Spring bọc quanh bean","Chính annotation khi được nạp","javac sinh thêm code lúc dịch","JVM đọc annotation khi gọi method"],
+  "answer":0,
+  "why":"Annotation chỉ là nhãn. Spring đọc nhãn lúc khởi động và tạo proxy; proxy mở/commit transaction quanh lời gọi."}
+]</script>
+
+<h2>6 · Thử thách: tự viết component scan</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có <code>@ThanhPhan</code>, <code>@DichVu</code> (dán <code>@ThanhPhan</code>), <code>@DichVuThanhToan</code> (dán <code>@DichVu</code>, tức hai tầng), và 4 class A, B, C, D. <code>laThanhPhan</code> hiện chỉ dùng <code>isAnnotationPresent</code>:</p>
+<pre><code>java Challenge</code></pre>
+<div class="expect"><pre><code>ĐẠT       A là thành phần? true
+CHƯA ĐẠT  B là thành phần? true
+CHƯA ĐẠT  C là thành phần? true
+ĐẠT       D là thành phần? false</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>laThanhPhan</code></strong> để nhận ra meta-annotation ở mọi độ sâu, cho tới khi cả 4 dòng là <code>ĐẠT</code>. Gợi ý: đệ quy. Cảnh báo: cách đệ quy đầu tiên bạn nghĩ ra có thể làm <strong>hai</strong> dòng khác hỏng. Chạy thử, đọc tên exception, rồi tìm xem annotation nào gây ra nó.</p>
+<details><summary>Xem lời giải</summary>
+<p>Cách đệ quy "ngây thơ" (hỏi tiếp mọi annotation trên annotation) cho kết quả:</p>
+<div class="expect"><pre><code>ĐẠT       A là thành phần? true
+ĐẠT       B là thành phần? true
+CHƯA ĐẠT  C là thành phần? true (<span class="hl">StackOverflowError</span>)
+CHƯA ĐẠT  D là thành phần? false (<span class="hl">StackOverflowError</span>)</code></pre></div>
+<p>Vì <code>@Retention</code>, <code>@Target</code>, <code>@Documented</code> cũng là annotation, và <code>@Documented</code> được dán <strong>chính nó</strong>: <code>@Documented</code> → <code>@Documented</code> → ... lặp vô hạn. (B đạt chỉ vì may: <code>@DichVu</code> có <code>@ThanhPhan</code> trực tiếp nên trả về trước khi đi lạc.) Cần nhớ những gì đã xét:</p>
+<pre><code>static boolean laThanhPhan(Class&lt;?&gt; c) {
+    return tim(c, new HashSet&lt;&gt;());
+}
+
+static boolean tim(Class&lt;?&gt; c, Set&lt;Class&lt;?&gt;&gt; daXem) {
+    if (!daXem.add(c)) return false;                     // đã xét rồi: chặn vòng lặp
+    if (c.isAnnotationPresent(ThanhPhan.class)) return true;
+    for (Annotation a : c.getAnnotations())
+        if (tim(a.annotationType(), daXem)) return true;
+    return false;
+}</code></pre>
+<div class="expect"><pre><code>ĐẠT       A là thành phần? true
+ĐẠT       B là thành phần? true
+ĐẠT       C là thành phần? true
+ĐẠT       D là thành phần? false</code></pre></div>
+<p>(Cần thêm <code>import java.util.HashSet; import java.util.Set;</code>.) Cách khác: bỏ qua mọi annotation trong package <code>java.lang.annotation</code>. Spring làm cả hai việc này bên trong <code>MergedAnnotations</code>.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: annotation lúc biên dịch (Lombok, MapStruct)</summary>
+<p>Annotation <code>SOURCE</code> không vô dụng: <em>annotation processor</em> (JSR 269) là plugin của javac, đọc annotation lúc biên dịch và <strong>sinh thêm mã nguồn</strong>. MapStruct sinh class mapper, Hibernate sinh metamodel <code>DonHang_</code>. Lombok thì đặc biệt hơn: nó sửa thẳng cây cú pháp của javac qua API nội bộ, nên từng phải xử lý chuyện <code>--add-opens</code> khi JDK siết đóng gói (bài 40). Ưu điểm so với reflection lúc chạy: lỗi lộ ra lúc biên dịch, không tốn thời gian khởi động.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.compiler/javax/annotation/processing/Processor.html">[Javadoc Processor]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://dev.java/learn/annotations/">dev.java: Annotations</a> (khai báo, meta-annotation có sẵn, annotation lặp lại). Rồi đọc phần <a href="https://docs.spring.io/spring-framework/reference/core/beans/classpath-scanning.html#beans-meta-annotations">meta-annotation trong tài liệu Spring</a> để thấy đúng thứ bạn vừa tự viết.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "@AliasFor của Spring dùng để làm gì?", "Viết một annotation processor nhỏ thế nào?", "Vì sao @SpringBootApplication gom được ba annotation?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0042-virtual-thread-pinning.html">← Bài 42: Virtual thread và pinning</a><a href="../reference/lo-trinh.html">Lộ trình →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

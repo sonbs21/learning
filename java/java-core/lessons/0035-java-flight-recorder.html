@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Java Flight Recorder: tìm chỗ chậm bằng số đo</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Java Flight Recorder: tìm chỗ chậm bằng số đo</h1>
+<p class="subtitle">Bài 35 · Ưu tiên 2: debug production · "Hộp đen" có sẵn trong JDK: ghi lại JVM đang làm gì với chi phí rất thấp, rồi hỏi nó "method nào tốn thời gian nhất?"</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0004-string-pool.html">Bài 4</a> (nối chuỗi, StringBuilder), <a href="0008-jit-warm-up.html">Bài 8</a> (đo hiệu năng), <a href="0015-deadlock-thread-dump.html">Bài 15</a> (jcmd, thread dump), <a href="0033-outofmemoryerror.html">Bài 33</a> (class histogram)</span><span>Thư mục thực hành: <code>lab/l0035</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>JFR là gì</strong> và vì sao chạy được trên production.</li>
+  <li>Ghi một bản recording (lúc khởi động, hoặc gắn vào app đang chạy) và đọc nó bằng <code>jfr view</code>: <strong>method nóng nhất</strong>, <strong>chỗ tranh khoá</strong>.</li>
+  <li>Sửa đúng chỗ số đo chỉ ra, rồi đo lại để xác nhận.</li>
+</ul>
+
+<h2>1 · Ôn bài 4 và bài 8 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Vì sao <code>s += m</code> trong vòng lặp chậm, còn <code>StringBuilder.append</code> thì nhanh?</p>
+<p>(b) Bài 8 dặn gì khi đo thời gian chạy của một đoạn code?</p>
+<details><summary>Kiểm tra</summary>(a) String bất biến: mỗi <code>+=</code> tạo một chuỗi mới và chép lại toàn bộ chuỗi cũ, nên n lần nối tốn cỡ n² byte chép. StringBuilder nối vào một bộ đệm có sẵn. (b) Đừng tin một lần đo lạnh: JIT cần warm-up, và đo sai cách rất dễ cho kết quả sai. Bài này thêm một luật nữa: <strong>đừng đoán chỗ chậm, hãy đo</strong>.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · JFR là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Java Flight Recorder</strong>: bộ ghi sự kiện có sẵn bên trong JVM, giống "hộp đen" của máy bay. Khi bật, nó liên tục ghi các <em>sự kiện</em> (event) vào một file <code>.jfr</code>: mẫu stack của thread đang chạy (để biết method nào tốn CPU), cấp phát bộ nhớ, GC, thread chờ khoá, đọc/ghi file và mạng, exception...<a class="cite" href="https://openjdk.org/jeps/328">[JEP 328]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Lỗi hiệu năng hay chỉ xuất hiện trên production (tải thật, dữ liệu thật). Profiler thông thường quá nặng để bật ở đó; thêm log đo thời gian thì phải sửa code và deploy lại. JFR nằm sẵn trong JVM, với cấu hình mặc định chỉ tốn khoảng 1% hiệu năng, nên bật được ngay trên server thật.</dd>
+  <dt>Dùng khi</dt><dd>"API chậm mà không rõ vì sao", CPU cao, GC dừng lâu, thread chờ nhau. Có trong OpenJDK từ JDK 11, miễn phí.</dd>
+  <dt>Không dùng khi</dt><dd>Cần đo chính xác một hàm nhỏ trong vòng lặp (dùng JMH, bài 8). JFR <em>lấy mẫu</em> (mặc định khoảng 20 ms một lần), nên cho bức tranh về tỉ lệ, không phải số nano giây chính xác.</dd>
+</dl>
+
+<h3>2.1 · Bệnh: đoán chỗ chậm</h3>
+<p><code>QuanCham.java</code> là một "API tạo đơn" chạy chậm: 30 000 đơn mất hơn 1 giây. Mỗi đơn làm ba việc:</p>
+<pre><code>static boolean emailHopLe(String email) {
+    return email.matches("[\\w.]+@[\\w.]+\\.[a-z]{2,}");      // biên dịch regex MỖI lần gọi
+}
+static String moTaDon(List&lt;String&gt; mon) {
+    String s = "";
+    for (String m : mon) s += m + ", ";                     // nối chuỗi trong vòng lặp (200 món)
+    return s;
+}
+static int tinhDiem(int tien) { return tien / 10_000; }</code></pre>
+<p><strong>Trước khi đọc tiếp, đoán xem:</strong> method nào tốn thời gian nhất? Nhiều người sẽ chọn regex ("biên dịch regex mỗi lần gọi là tội kinh điển"). Đừng sửa theo phỏng đoán. Hãy đo.</p>
+
+<!-- ============================================================ -->
+<h2>3 · Ghi và đọc một recording</h2>
+<p>Bật JFR ngay khi khởi động bằng một cờ. Khi chương trình kết thúc, recording được ghi ra file:</p>
+<pre><code>cd lab/l0035
+javac *.java
+java -XX:StartFlightRecording=filename=quan.jfr QuanCham</code></pre>
+<div class="expect"><pre><code>[0.283s][info][jfr,startup] Started recording 1. No limit specified, using maxsize=250MB as default.
+[0.283s][info][jfr,startup] Use jcmd 158722 JFR.dump name=1 to copy recording data to file.
+30000 đơn trong <span class="hl">1111 ms</span> (50808900)</code></pre></div>
+<p>Đọc bằng lệnh <code>jfr</code> có sẵn trong JDK. Từ JDK 21, <code>jfr view</code> in sẵn các bảng tổng hợp thường dùng (chạy <code>jfr view</code> không tham số để xem danh sách).<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/specs/man/jfr.html">[jfr man page]</a></p>
+<pre><code>jfr view hot-methods quan.jfr</code></pre>
+<div class="expect"><pre><code>                      Java Methods that Executes the Most
+
+Method                                                          Samples Percent
+--------------------------------------------------------------- ------- -------
+<span class="hl">QuanCham.moTaDon(List)                                               19  73.08%</span>
+jdk.internal.misc.Unsafe.allocateUninitializedArray(Class, int)       3  11.54%
+QuanCham.taoDon(int)                                                  2   7.69%
+java.lang.Integer.getChars(int, int, byte[])                          2   7.69%</code></pre></div>
+<p>Cách đọc: JFR cứ khoảng 20 ms lại chụp xem mỗi thread đang chạy method nào. <code>Samples</code> là số lần bắt gặp method đó ở <em>đỉnh</em> stack. <code>moTaDon</code> chiếm <strong>73%</strong>. Dòng thứ hai (<code>allocateUninitializedArray</code>, cấp phát mảng byte cho chuỗi mới) cũng là hậu quả của việc nối chuỗi. <strong><code>emailHopLe</code> không có mặt trong bảng</strong>: regex có tốn, nhưng nhỏ so với việc chép đi chép lại chuỗi 200 món. Sửa regex trước sẽ là mất công vô ích.</p>
+<p>Chỉ có 26 mẫu vì chương trình chạy khoảng 1 giây. Trên server chạy hàng giờ sẽ có hàng chục nghìn mẫu, nên tỉ lệ rất đáng tin.</p>
+
+<h3>3.1 · Gắn vào app đang chạy, không cần khởi động lại</h3>
+<p>Server production không thể khởi động lại để thêm cờ. Dùng <code>jcmd</code> (bài 15) để bật JFR trên tiến trình đang chạy, ghi trong một khoảng thời gian rồi tự dừng:</p>
+<pre><code>jcmd &lt;pid&gt; JFR.start duration=60s filename=/tmp/prod.jfr
+jcmd &lt;pid&gt; JFR.check                               # xem recording nào đang chạy
+jcmd &lt;pid&gt; JFR.dump name=1 filename=/tmp/now.jfr   # lấy dữ liệu ra ngay, không chờ hết giờ</code></pre>
+<div class="expect"><pre><code>Started recording 1. The result will be written to:
+
+/tmp/prod.jfr</code></pre></div>
+<p>Muốn xem bằng giao diện đồ hoạ (biểu đồ, flame graph), mở file <code>.jfr</code> bằng <a href="https://www.oracle.com/java/technologies/jdk-mission-control.html">JDK Mission Control</a> (JMC), công cụ miễn phí đi kèm JFR.</p>
+
+<div class="remember">JFR: <code>-XX:StartFlightRecording=filename=x.jfr</code> lúc khởi động, hoặc <code>jcmd &lt;pid&gt; JFR.start duration=60s filename=x.jfr</code> lúc đang chạy. Đọc: <code>jfr view hot-methods x.jfr</code>. Sửa method ở đầu bảng trước, rồi đo lại.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Không tốn CPU mà vẫn chậm: tranh khoá</h2>
+<p><code>hot-methods</code> chỉ thấy thời gian <em>chạy trên CPU</em>. Một API có thể chậm vì thread <em>ngồi chờ</em>: chờ khoá, chờ DB. <code>TranhKhoa.java</code>: 8 thread ghi log qua một khoá <code>synchronized</code>, và bên trong khoá có một thao tác chậm 5 ms (giả lập ghi đĩa):</p>
+<pre><code>static void ghiLog(String dong) {
+    synchronized (KHOA_LOG) {
+        try { Thread.sleep(5); } catch (InterruptedException e) { }
+    }
+}</code></pre>
+<pre><code>java -XX:StartFlightRecording=filename=khoa.jfr TranhKhoa
+jfr view contention-by-site khoa.jfr</code></pre>
+<div class="expect"><pre><code>400 dòng log trong <span class="hl">2064 ms</span>
+
+                               Contention by Site
+
+StackTrace                                                  Count   Avg.   Max.
+----------------------------------------------------------- ----- ------ ------
+TranhKhoa.ghiLog(String)                                      132 <span class="hl">106 ms</span> 368 ms</code></pre></div>
+<p>8 thread mà chạy chẳng nhanh hơn 1 thread (400 × 5 ms ≈ 2000 ms): chúng xếp hàng qua một khoá. JFR ghi lại 132 lần một thread phải chờ ở <code>ghiLog</code>, trung bình 106 ms, lâu nhất 368 ms. Một thread dump (bài 15) chỉ cho thấy <em>khoảnh khắc</em> đó ai đang BLOCKED; JFR cho thấy <em>tổng cộng</em> chờ bao lâu, ở đâu, suốt cả khoảng thời gian ghi. Cách chữa: đưa việc chậm ra khỏi khoá (chỉ giữ khoá cho phần thật sự dùng chung), hoặc dùng một thread ghi log riêng với hàng đợi.</p>
+
+<h3>4.1 · Chọn view nào?</h3>
+<table>
+<tr><th>Triệu chứng</th><th>View</th></tr>
+<tr><td>CPU cao, code chạy chậm</td><td><code>hot-methods</code></td></tr>
+<tr><td>Chậm mà CPU thấp, nhiều thread chờ nhau</td><td><code>contention-by-site</code> (chờ <code>synchronized</code>)</td></tr>
+<tr><td>GC chạy nhiều, cấp phát nhiều</td><td><code>gc-pauses</code>, <code>allocation-by-class</code></td></tr>
+<tr><td>Bộ nhớ tăng dần (nối bài 33)</td><td><code>memory-leaks-by-class</code> (cần bật thêm theo dõi object cũ trong cấu hình JFR)</td></tr>
+<tr><td>Ném quá nhiều exception (bài 21)</td><td><code>exception-count</code>, <code>exception-by-site</code></td></tr>
+<tr><td>Virtual thread bị "ghim" vào thread thật (bài 17)</td><td><code>pinned-threads</code></td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2>5 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q35"></div>
+<script type="application/json" id="q35">[
+ {"q":"Vì sao JFR có thể bật trên server production còn nhiều profiler khác thì không?",
+  "options":["JFR chỉ chạy khi có lỗi xảy ra","Nằm sẵn trong JVM, chi phí rất thấp","JFR tắt JIT để đo cho chính xác","JFR chỉ đọc log, không chạm JVM"],
+  "answer":1,
+  "why":"JFR nằm sẵn bên trong JVM và được thiết kế để tốn khoảng 1% với cấu hình mặc định, nên bật liên tục được."},
+ {"q":"Server đang chạy, không được khởi động lại. Bật JFR thế nào?",
+  "options":["Thêm -XX:StartFlightRecording rồi chờ","Gọi System.gc() để kích hoạt JFR","jcmd &lt;pid&gt; JFR.start duration=60s ...","Mở file .jfr cũ bằng JMC để xem"],
+  "answer":2,
+  "why":"<code>jcmd</code> gắn vào tiến trình đang chạy (như thread dump ở bài 15). Cờ <code>-XX:StartFlightRecording</code> chỉ dùng được lúc khởi động."},
+ {"q":"<code>jfr view hot-methods</code> cho thấy <code>moTaDon</code> 73%, còn method dùng regex không có trong bảng. Nên sửa gì trước?",
+  "options":["moTaDon, vì nó ở đầu bảng","Regex, vì ai cũng biết nó chậm","Cả hai cùng lúc cho chắc ăn","Tăng -Xmx để GC đỡ chạy"],
+  "answer":0,
+  "why":"Sửa theo số đo, không theo phỏng đoán. Sửa xong thì đo lại để xác nhận (thử thách bên dưới)."},
+ {"q":"API chậm nhưng CPU gần như rảnh, nhiều thread. View nào của JFR hợp nhất để bắt đầu?",
+  "options":["hot-methods","contention-by-site","allocation-by-class","cpu-information"],
+  "answer":1,
+  "why":"CPU rảnh mà vẫn chậm thường là chờ: chờ khoá, chờ I/O. <code>contention-by-site</code> cho thấy thread chờ <code>synchronized</code> ở đâu, bao lâu."},
+ {"q":"(Ôn bài 15) JFR <code>contention-by-site</code> khác thread dump ở điểm nào?",
+  "options":["Thread dump nhanh hơn rất nhiều","JFR chỉ chạy được với virtual thread","Thread dump không thấy được khoá","JFR cộng dồn thời gian chờ cả quãng"],
+  "answer":3,
+  "why":"Thread dump là ảnh chụp một khoảnh khắc. JFR ghi suốt khoảng thời gian: chờ bao nhiêu lần, trung bình, lâu nhất, ở đâu."},
+ {"q":"(Ôn bài 4) Vì sao thay <code>s += m</code> bằng <code>StringBuilder</code> lại làm <code>moTaDon</code> nhanh hẳn?",
+  "options":["StringBuilder là thread-safe hơn","StringBuilder nằm trong String pool","Không chép lại chuỗi cũ mỗi lần nối","JIT không biên dịch được toán tử +="],
+  "answer":2,
+  "why":"Mỗi <code>+=</code> tạo chuỗi mới và chép toàn bộ chuỗi cũ. StringBuilder nối vào bộ đệm, chỉ nới rộng khi đầy. (StringBuilder <em>không</em> thread-safe; StringBuffer mới là bản có khoá.)"}
+]</script>
+
+<h2>6 · Thử thách: sửa theo số đo, rồi đo lại</h2>
+<div class="lab">
+<ol>
+  <li>Chạy <code>QuanCham</code> với JFR như mục 3, ghi lại thời gian và 3 dòng đầu của <code>hot-methods</code>.</li>
+  <li>Chỉ sửa <strong>method đứng đầu bảng</strong> (không đụng regex). Biên dịch lại.</li>
+  <li>Ghi recording mới (<code>filename=sua.jfr</code>), so thời gian và bảng <code>hot-methods</code> trước/sau.</li>
+  <li>Trả lời: sau khi sửa, method nào lên đầu bảng? Có đáng sửa tiếp không?</li>
+</ol>
+<details><summary>Xem lời giải</summary>
+<pre><code>static String moTaDon(List&lt;String&gt; mon) {
+    StringBuilder sb = new StringBuilder();
+    for (String m : mon) sb.append(m).append(", ");
+    return sb.toString();
+}</code></pre>
+<div class="expect"><pre><code>30000 đơn trong <span class="hl">335 ms</span> (50808900)
+
+Method                                                                                     Samples Percent
+------------------------------------------------------------------------------------------ ------- -------
+java.util.Arrays.copyOf(Object[], int)                                                           3  30.00%
+QuanCham.taoDon(int)                                                                             1  10.00%
+java.util.Arrays.copyOf(byte[], int)                                                             1  10.00%
+java.lang.invoke.DirectMethodHandle$Holder.invokeStatic(Object, long, Object, int, Object)       1  10.00%</code></pre></div>
+<p>1111 ms → 335 ms, cùng kết quả (50808900). Số mẫu giảm còn 10, vì chương trình chạy ngắn hơn nhiều. Đầu bảng giờ là <code>Arrays.copyOf(Object[])</code>: <code>ArrayList</code> nới mảng khi <code>add</code> 200 món (bài 10). Nhưng 3 mẫu là quá ít để kết luận, và phần còn lại đã dàn trải, không còn một "điểm nóng" rõ rệt. Đây là lúc nên <strong>dừng</strong>: tối ưu tiếp tốn công mà lợi rất ít. (Muốn thì có thể tạo sẵn <code>new ArrayList&lt;&gt;(200)</code>, bài 10.)</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: bật JFR thường trực trên production, và tự định nghĩa event</summary>
+<p>Nhiều team bật JFR thường trực, chỉ giữ dữ liệu gần nhất, để khi có sự cố thì chỉ việc <code>JFR.dump</code> ra phần vừa xảy ra:</p>
+<pre><code>-XX:StartFlightRecording=disk=true,maxage=1h,maxsize=500m,name=hopden</code></pre>
+<p>Bạn cũng có thể tự tạo event của mình (ví dụ "thời gian xử lý một đơn") bằng cách kế thừa <code>jdk.jfr.Event</code>, gọi <code>begin()</code> và <code>commit()</code>; event đó sẽ nằm chung timeline với GC, khoá, I/O trong JMC.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/jfapi/">[Oracle: Flight Recorder API Programmer's Guide]</a> Spring Framework cũng có thể ghi các bước khởi động của nó thành event JFR (<code>FlightRecorderApplicationStartup</code>), để xem bean nào khởi tạo chậm.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/docs/specs/man/jfr.html">jfr man page (JDK 21)</a>, đọc phần <code>view</code>, <code>summary</code>, <code>print</code>. Sau đó: <a href="https://openjdk.org/jeps/328">JEP 328: Flight Recorder</a> (mục tiêu thiết kế và chi phí) và tải <a href="https://www.oracle.com/java/technologies/jdk-mission-control.html">JDK Mission Control</a> để mở <code>quan.jfr</code> dưới dạng flame graph.</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0036-g1-vs-zgc.html">Bài 36: Chọn GC, G1 hay ZGC?</a>, dùng chính cách "đo trước khi sửa" của bài này.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "async-profiler khác JFR thế nào?", "Đọc flame graph ra sao?", "JFR trong container Docker có cần cấu hình gì không?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0034-weak-soft-reference.html">← Bài 34: Weak và Soft reference</a><a href="0036-g1-vs-zgc.html">Bài 36: G1 hay ZGC? →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

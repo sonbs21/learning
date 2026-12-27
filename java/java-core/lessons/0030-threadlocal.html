@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThreadLocal và rò rỉ trong thread pool</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>ThreadLocal và rò rỉ trong thread pool</h1>
+<p class="subtitle">Bài 30 · Ưu tiên 2: debug production · Biến "của riêng từng thread", cách Spring dùng nó, và hai cái bẫy khi gặp thread pool</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0014-race-condition.html">Bài 14</a> (race condition), <a href="0017-thread-pool.html">Bài 17</a> (thread pool), <a href="0021-exception.html">Bài 21</a> (finally)</span><span>Thư mục thực hành: <code>lab/l0030</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nói được <strong>ThreadLocal là gì</strong>, sinh ra để làm gì, và Spring dùng nó ở đâu.</li>
+  <li>Tái hiện được hai lỗi production: <strong>dữ liệu người này lọt sang người khác</strong>, và <strong>bộ nhớ không được giải phóng</strong>.</li>
+  <li>Viết đúng mẫu <code>set → try → finally remove()</code>.</li>
+</ul>
+
+<h2>1 · Ôn bài 14 và bài 17 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Vì sao hai thread cùng <code>count++</code> trên một biến chung lại bị mất số?</p>
+<p>(b) Thread trong <code>Executors.newFixedThreadPool(4)</code> làm xong một task thì sao: chết đi, hay ở lại?</p>
+<details><summary>Kiểm tra</summary>(a) <code>count++</code> là 3 bước (đọc, cộng, ghi); hai thread chen nhau thì lần ghi này đè mất lần ghi kia. Gốc rễ: <strong>dữ liệu dùng chung</strong>. (b) <strong>Ở lại</strong>, chờ task tiếp theo. Pool sinh ra chính là để dùng lại thread. Cả hai ý là chìa khoá của bài này.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · ThreadLocal là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một biến mà <strong>mỗi thread có một bản giá trị riêng</strong>. Thread A gọi <code>set("An")</code>, thread B gọi <code>get()</code> vẫn thấy giá trị của riêng B (hoặc <code>null</code>). Ba method chính: <code>set</code>, <code>get</code>, <code>remove</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ThreadLocal.html">[Javadoc ThreadLocal]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Hai nhu cầu. (1) Mang thông tin của "request hiện tại" (ai đang đăng nhập, transaction nào đang mở) xuyên qua nhiều tầng code <em>mà không phải thêm tham số vào mọi method</em>. (2) Cho mỗi thread một object riêng, không dùng chung thì không có race (bài 14).</dd>
+  <dt>Dùng khi</dt><dd>Mỗi request do <strong>một thread</strong> xử lý từ đầu đến cuối (mô hình của Spring MVC + Tomcat), và cần ngữ cảnh của request đó ở nơi sâu trong code. Thường là trong framework và thư viện, ít khi trong code nghiệp vụ.</dd>
+  <dt>Không dùng khi</dt><dd>Để truyền dữ liệu nghiệp vụ thay cho tham số (code khó đọc, khó test: giá trị đến từ "hư không"). Hoặc khi công việc nhảy sang thread khác (<code>@Async</code>, <code>CompletableFuture</code> ở bài 31): thread mới không thấy giá trị.</dd>
+</dl>
+
+<h3>2.1 · Bệnh: truyền tham số qua mọi tầng</h3>
+<p><code>truoc/TruyenThamSo.java</code>: repository cần biết ai tạo đơn, nên <code>nguoiDung</code> phải đi qua controller → service → repository. Service không dùng nó, nhưng vẫn phải nhận rồi chuyền tiếp:</p>
+<pre><code>static void controller(String nguoiDung) { service(nguoiDung, "cà phê"); }
+static void service(String nguoiDung, String mon) { repository(nguoiDung, mon); }   // không cần, vẫn phải nhận
+static void repository(String nguoiDung, String mon) { ... }</code></pre>
+<p>Ứng dụng thật có hàng chục tầng và hàng trăm method. Thêm một thông tin ngữ cảnh nữa (người dùng, mã request để ghi log, transaction...) là phải sửa tất cả các chữ ký đó.</p>
+
+<h3>2.2 · Thuốc: ThreadLocal</h3>
+<p><code>MoiThreadMotBan.java</code>: controller <code>set</code>, repository <code>get</code>, các tầng giữa không cần biết gì. Hai thread chạy cùng lúc với hai người dùng:</p>
+<pre><code>static final ThreadLocal&lt;String&gt; NGUOI_DUNG = new ThreadLocal&lt;&gt;();
+
+static void controller(String ten) { NGUOI_DUNG.set(ten); service("cà phê"); }
+static void service(String mon) { repository(mon); }        // không còn tham số người dùng
+static void repository(String mon) { ... NGUOI_DUNG.get() ... }</code></pre>
+<pre><code>cd lab/l0030
+javac MoiThreadMotBan.java
+java MoiThreadMotBan</code></pre>
+<div class="expect"><pre><code>thread-1: lưu 'cà phê', người tạo: An
+thread-2: lưu 'cà phê', người tạo: Bình
+main thấy: <span class="hl">null</span>
+thread-3 (con của main) thấy: <span class="hl">null</span></code></pre></div>
+<p>Cùng một biến <code>static</code> <code>NGUOI_DUNG</code>, nhưng thread-1 thấy An, thread-2 thấy Bình, không ai đè lên ai. <code>main</code> chưa từng <code>set</code> nên thấy <code>null</code>. Dòng cuối quan trọng: main <code>set("Chi")</code> rồi mới tạo thread-3, mà thread-3 vẫn thấy <code>null</code>. <strong>Giá trị không tự đi theo sang thread khác</strong>, kể cả sang thread do chính nó tạo ra.</p>
+
+<h3>2.3 · Giá trị được cất ở đâu?</h3>
+<p>Không phải trong object <code>ThreadLocal</code>. Mỗi object <code>Thread</code> có sẵn một field là một cái map riêng:</p>
+<pre><code>javap -p java.lang.Thread | grep -i threadlocals</code></pre>
+<div class="expect"><pre><code>  java.lang.ThreadLocal$ThreadLocalMap threadLocals;
+  java.lang.ThreadLocal$ThreadLocalMap inheritableThreadLocals;</code></pre></div>
+<p><code>NGUOI_DUNG.set("An")</code> nghĩa là: "lấy map của <em>thread hiện tại</em>, ghi vào đó cặp (khoá = <code>NGUOI_DUNG</code>, giá trị = <code>"An"</code>)". Hệ quả quyết định cho cả bài: <strong>giá trị sống chừng nào thread còn sống</strong> (hoặc tới khi gọi <code>remove()</code>). Thread tự tạo chết đi là map mất theo. Còn thread trong pool thì <em>không chết</em> (câu (b) phần Ôn).</p>
+
+<div class="remember">ThreadLocal = mỗi thread một bản giá trị, cất trong map <code>threadLocals</code> của chính object <code>Thread</code>. Không tự sang thread khác. Sống bằng tuổi thread.</div>
+
+<!-- ============================================================ -->
+<h2>3 · Bẫy 1: dữ liệu lọt sang request khác</h2>
+<p>Tomcat xử lý request bằng một thread pool (mặc định tối đa 200 thread, bài 17). <code>LotDuLieu.java</code> mô phỏng bằng pool <strong>1 thread</strong> để dễ thấy: request 1 của An đã đăng nhập (có token); request 2 của một khách chưa đăng nhập (token <code>null</code>, nên không <code>set</code>). Chạy hai lần: không dọn, và có <code>remove()</code> trong <code>finally</code>:</p>
+<pre><code>if (token != null) NGUOI_DUNG.set(token);
+try {
+    ... "xem đơn của: " + NGUOI_DUNG.get() ...
+} finally {
+    if (donDep) NGUOI_DUNG.remove();
+}</code></pre>
+<pre><code>javac LotDuLieu.java
+java LotDuLieu</code></pre>
+<div class="expect"><pre><code>== donDep = false
+pool-1-thread-1 | token=An → xem đơn của: An
+pool-1-thread-1 | token=null → xem đơn của: <span class="hl">An</span>
+== donDep = true
+pool-2-thread-1 | token=An → xem đơn của: An
+pool-2-thread-1 | token=null → xem đơn của: null</code></pre></div>
+<p>Khách chưa đăng nhập <strong>xem được đơn hàng của An</strong>. Cùng một thread (<code>pool-1-thread-1</code>) phục vụ cả hai request, và map của thread vẫn còn giá trị cũ. Ngoài production, lỗi này rất khó tái hiện: chỉ xảy ra khi đúng thread "bẩn" nhận đúng request không <code>set</code>, tức là ngẫu nhiên, thỉnh thoảng mới có, và là lỗi bảo mật.</p>
+<p>Vì sao <code>remove()</code> phải nằm trong <strong><code>finally</code></strong>? Nếu xử lý ném exception giữa chừng, dòng <code>remove()</code> đặt ở cuối <code>try</code> sẽ bị bỏ qua (bài 21). Đó chính là thử thách ở mục 7.</p>
+
+<!-- ============================================================ -->
+<h2>4 · Bẫy 2: bộ nhớ không được giải phóng</h2>
+<p><code>GiuBoNho.java</code>: pool 4 thread, mỗi request cấp một bộ đệm 20 MB cất trong ThreadLocal. Sau 4 request, gọi GC và đo heap trong lúc pool vẫn đang chạy (như server thật):</p>
+<pre><code>BO_DEM.set(new byte[20 * MB]);
+try { /* xử lý request */ } finally { if (donDep) BO_DEM.remove(); }</code></pre>
+<pre><code>javac GiuBoNho.java
+java -Xmx256m GiuBoNho
+java -Xmx256m GiuBoNho remove</code></pre>
+<div class="expect"><pre><code>remove=false → heap đang dùng sau GC: <span class="hl">85 MB</span> (pool vẫn sống)
+remove=true → heap đang dùng sau GC: 1 MB (pool vẫn sống)</code></pre></div>
+<p>Request đã xong từ lâu, nhưng 4 × 20 MB vẫn bị giữ. GC không dọn được vì vẫn còn đường tới chúng từ gốc (bài 9): thread đang sống → <code>threadLocals</code> → giá trị. Pool còn sống bao lâu, bộ nhớ còn bị giữ bấy lâu.</p>
+<p>Thêm một tầng nữa (nối bài 29): nếu giá trị là object của một class do web app nạp, thì thread của server giữ object → object giữ class → class giữ <strong>class loader</strong> của web app → giữ <em>mọi</em> class của app đó. Redeploy vài lần là <code>OutOfMemoryError: Metaspace</code>. Tomcat có hẳn một trang ghi lại các kiểu rò rỉ này, và in cảnh báo khi phát hiện ThreadLocal chưa dọn lúc undeploy.<a class="cite" href="https://cwiki.apache.org/confluence/display/TOMCAT/MemoryLeakProtection">[Tomcat: MemoryLeakProtection]</a></p>
+
+<div class="remember">ThreadLocal + thread pool: luôn <code>set</code> → <code>try { ... } finally { remove(); }</code>. Không dọn thì (1) request sau thấy dữ liệu của request trước, (2) giá trị bị giữ suốt đời thread.</div>
+
+<!-- ============================================================ -->
+<h2>5 · Spring dùng ThreadLocal ở đâu</h2>
+<p>Bạn hiếm khi tự viết ThreadLocal, nhưng dùng nó mỗi ngày qua framework:</p>
+<table>
+<tr><th>Thứ bạn dùng</th><th>Giữ gì trong ThreadLocal</th></tr>
+<tr><td><code>SecurityContextHolder</code> (Spring Security)</td><td>Người dùng đang đăng nhập của request hiện tại. Mặc định dùng ThreadLocal; Spring Security tự dọn khi request kết thúc.<a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/authentication/architecture.html">[Spring Security: Architecture]</a></td></tr>
+<tr><td><code>@Transactional</code></td><td>Kết nối DB / transaction đang mở, để mọi repository trong cùng thread dùng chung một transaction (nối bài 19).</td></tr>
+<tr><td><code>RequestContextHolder</code></td><td>Request HTTP hiện tại.</td></tr>
+<tr><td>MDC của Logback/SLF4J</td><td>Mã request, mã người dùng để in vào mỗi dòng log.<a class="cite" href="https://logback.qos.ch/manual/mdc.html">[Logback: MDC]</a></td></tr>
+</table>
+<p>Hệ quả thực tế: trong method <code>@Async</code> hay trong <code>CompletableFuture.supplyAsync(...)</code>, code chạy trên thread khác, nên <code>SecurityContextHolder.getContext()</code> rỗng, transaction <em>không</em> đi theo, MDC mất. Đây đúng là dòng "thread-3 thấy null" ở mục 2.2. Muốn mang theo thì phải chép sang một cách tường minh (Spring Security có sẵn <code>DelegatingSecurityContextExecutor</code> cho việc này).</p>
+
+<!-- ============================================================ -->
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q30"></div>
+<script type="application/json" id="q30">[
+ {"q":"Giá trị của <code>threadLocal.set(x)</code> thật sự được cất ở đâu?",
+  "options":["Trong một field của object ThreadLocal","Trong map threadLocals của Thread","Trong vùng nhớ stack của method","Trong một HashMap static toàn cục"],
+  "answer":1,
+  "why":"Mỗi <code>Thread</code> có field <code>threadLocals</code> (một <code>ThreadLocalMap</code>). <code>set</code> ghi vào map của thread hiện tại, khoá là chính object ThreadLocal."},
+ {"q":"Pool 1 thread. Request 1 <code>set(\"An\")</code>, không <code>remove()</code>. Request 2 không <code>set</code> mà chỉ <code>get()</code>. Nhận được gì?",
+  "options":["null, vì là request mới","Ném IllegalStateException","\"An\", của request trước","Chuỗi rỗng do mặc định"],
+  "answer":2,
+  "why":"Cùng một thread phục vụ cả hai request, map của thread vẫn giữ \"An\". Đây là lỗi lọt dữ liệu giữa người dùng."},
+ {"q":"Vì sao <code>remove()</code> nên đặt trong <code>finally</code>, không phải ở cuối <code>try</code>?",
+  "options":["Để vẫn dọn khi có exception","Vì finally chạy nhanh hơn try","Vì try không gọi được remove","Để JIT tối ưu được vòng lặp"],
+  "answer":0,
+  "why":"Exception giữa chừng sẽ nhảy qua dòng cuối của <code>try</code>. <code>finally</code> luôn chạy (bài 21)."},
+ {"q":"Trong method <code>@Async</code>, gọi <code>SecurityContextHolder.getContext().getAuthentication()</code> thường thấy gì nếu không cấu hình thêm?",
+  "options":["Người dùng của request gốc","Người dùng của request trước","Lỗi biên dịch ngay lập tức","null, vì đang ở thread khác"],
+  "answer":3,
+  "why":"<code>@Async</code> chạy trên thread khác. ThreadLocal không tự sang thread khác (dòng \"thread-3 thấy null\")."},
+ {"q":"(Ôn bài 9) Pool đang chạy, ThreadLocal giữ mảng 20 MB không <code>remove()</code>. Vì sao GC không thu được mảng?",
+  "options":["GC không bao giờ dọn mảng lớn","Mảng nằm trong vùng Metaspace","Còn đường từ thread sống tới mảng","ThreadLocal tự khoá mảng lại"],
+  "answer":2,
+  "why":"Thread đang sống là một GC root; từ nó → <code>threadLocals</code> → giá trị. Còn với tới được thì không phải rác."},
+ {"q":"(Ôn bài 29) ThreadLocal chưa dọn giữ một object của web app trên thread của Tomcat. Redeploy nhiều lần thì có thể gặp gì?",
+  "options":["OutOfMemoryError: Metaspace","StackOverflowError ngay lập tức","ClassNotFoundException khi chạy","Deadlock giữa các request"],
+  "answer":0,
+  "why":"Object → class → class loader của bản deploy cũ → mọi class của nó. Loader cũ không được dọn nên Metaspace đầy dần."}
+]</script>
+
+<h2>7 · Thử thách: dọn ngữ cảnh kể cả khi lỗi</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có class <code>NguCanh</code> (một <code>SecurityContextHolder</code> thu nhỏ) và method <code>xuLyRequest</code> có gọi <code>xoa()</code>, nhưng đặt sai chỗ. <code>main</code> chạy một request bình thường, một request ném lỗi, rồi kiểm tra thread của pool:</p>
+<pre><code>javac Challenge.java
+java Challenge</code></pre>
+<div class="expect"><pre><code>ĐẠT       request bình thường trả đúng: đơn của An
+CHƯA ĐẠT  sau request lỗi, thread không còn giữ "Bình"</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>xuLyRequest</code></strong> cho tới khi cả 2 dòng là <code>ĐẠT</code>. Sau đó trả lời: trong ứng dụng Spring thật, nếu dòng 2 <code>CHƯA ĐẠT</code> thì người dùng sẽ thấy hậu quả gì?</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static String xuLyRequest(String nguoiDung, boolean gayLoi) {
+    NguCanh.dat(nguoiDung);
+    try {
+        if (gayLoi) throw new IllegalStateException("lỗi khi xử lý đơn của " + nguoiDung);
+        return "đơn của " + NguCanh.lay();
+    } finally {
+        NguCanh.xoa();
+    }
+}</code></pre>
+<p>Hậu quả: request lỗi của Bình để lại "Bình" trên thread. Request tiếp theo rơi vào thread đó mà không <code>set</code> (ví dụ một API công khai, dùng thông tin người dùng nếu có) sẽ chạy dưới danh nghĩa Bình: thấy dữ liệu của Bình, hoặc ghi log/tạo đơn mang tên Bình. Lỗi chỉ xảy ra sau một request lỗi, trên đúng thread đó, nên gần như không thể tái hiện bằng tay.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: InheritableThreadLocal, virtual thread, và ScopedValue</summary>
+<ul>
+  <li><strong><code>InheritableThreadLocal</code></strong> (field <code>inheritableThreadLocals</code> ở mục 2.3): thread con <em>chép</em> giá trị của thread cha <strong>lúc được tạo</strong>. Với pool thì gần như vô dụng: thread trong pool được tạo một lần, từ trước, rồi phục vụ hàng nghìn request khác nhau.</li>
+  <li><strong>Virtual thread</strong> (bài 17): ThreadLocal vẫn chạy đúng, và mỗi task thường có virtual thread mới, nên ít bị lọt. Nhưng nếu tạo hàng triệu virtual thread, mỗi cái giữ một bản ThreadLocal nặng, thì tốn bộ nhớ đúng bằng số đó.</li>
+  <li><strong><code>ScopedValue</code></strong>: cách thay thế mới. Giá trị chỉ tồn tại trong một khối code (<code>ScopedValue.where(KEY, v).run(() -&gt; ...)</code>), ra khỏi khối là hết, nên không thể quên dọn, và không sửa được giữa chừng. Là preview ở Java 21, chính thức từ Java 25.<a class="cite" href="https://openjdk.org/jeps/506">[JEP 506]</a></li>
+</ul>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ThreadLocal.html">Javadoc ThreadLocal</a> (ngắn, đọc cả ví dụ <code>ThreadId</code>). Về rò rỉ thật ngoài đời: <a href="https://cwiki.apache.org/confluence/display/TOMCAT/MemoryLeakProtection">Tomcat Wiki: MemoryLeakProtection</a>. Phía Spring: <a href="https://docs.spring.io/spring-security/reference/servlet/authentication/architecture.html">Spring Security: SecurityContextHolder</a>. Tương lai: <a href="https://openjdk.org/jeps/506">JEP 506 (Scoped Values)</a>, đọc phần "Motivation".</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0031-completablefuture.html">Bài 31: CompletableFuture</a>, gọi nhiều service song song (và ở đó ThreadLocal sẽ không đi theo).</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Vì sao khoá trong ThreadLocalMap là WeakReference?", "Truyền SecurityContext sang @Async thế nào?", "MDC có bị lọt giống bài này không?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0029-classloader.html">← Bài 29: ClassLoader</a><a href="0031-completablefuture.html">Bài 31: CompletableFuture →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

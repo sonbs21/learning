@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Semaphore, CountDownLatch, ReentrantLock</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Semaphore, CountDownLatch, ReentrantLock</h1>
+<p class="subtitle">Bài 32 · Ưu tiên 2: hoàn thiện đa luồng · Ba công cụ điều phối thread mà <code>synchronized</code> không làm được: giới hạn số người cùng vào, chờ đủ người, và biết bỏ cuộc</p>
+<div class="meta"><span>~45 phút</span><span>Cần biết: <a href="0014-race-condition.html">Bài 14</a> (synchronized), <a href="0015-deadlock-thread-dump.html">Bài 15</a> (deadlock), <a href="0021-exception.html">Bài 21</a> (finally), <a href="0031-completablefuture.html">Bài 31</a> (gọi song song)</span><span>Thư mục thực hành: <code>lab/l0032</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Dùng <strong>Semaphore</strong> để giới hạn số lời gọi cùng lúc tới một hệ thống bên ngoài.</li>
+  <li>Dùng <strong>CountDownLatch</strong> để một thread chờ N việc khác xong.</li>
+  <li>Dùng <strong>ReentrantLock.tryLock(thời hạn)</strong> để thoát khỏi kịch bản deadlock của bài 15.</li>
+  <li>Nhìn một tình huống và chọn đúng công cụ.</li>
+</ul>
+
+<h2>1 · Ôn bài 15 và bài 31 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Hai thread, mỗi thread giữ một khoá và chờ khoá của thread kia. <code>synchronized</code> có cách nào để một thread "thôi, không chờ nữa" không?</p>
+<p>(b) Bài 31 gửi 60 lời gọi song song bằng virtual thread. Nếu bên nhận chỉ chịu được 3 lời gọi cùng lúc thì chuyện gì xảy ra?</p>
+<details><summary>Kiểm tra</summary>(a) Không. Thread chờ <code>synchronized</code> sẽ chờ mãi, không đặt được thời hạn, không bỏ cuộc được (trạng thái <code>BLOCKED</code> trong thread dump). (b) 57 lời gọi bị từ chối, hoặc bên nhận sập. Song song thì nhanh, nhưng cần một cái "van". Đó là mục 2.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Semaphore: chỉ cho N thread vào cùng lúc</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một bộ đếm <strong>"vé"</strong>, tạo với N vé. <code>acquire()</code> lấy một vé; hết vé thì thread đứng chờ tới khi có người trả. <code>release()</code> trả một vé. Nhờ vậy tối đa N thread làm việc trong vùng đó cùng lúc.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/Semaphore.html">[Javadoc Semaphore]</a></dd>
+  <dt>Sinh ra vì</dt><dd><code>synchronized</code> và lock chỉ cho <strong>đúng 1</strong> thread vào. Nhiều tài nguyên chịu được hơn 1 nhưng vẫn có giới hạn: API đối tác cho 3 kết nối, máy in có 2 khay, connection pool có 10 kết nối.</dd>
+  <dt>Dùng khi</dt><dd>Giới hạn số việc <strong>cùng lúc</strong> chạm vào một thứ có sức chứa hữu hạn, đặc biệt khi bạn có rất nhiều thread (với virtual thread, số thread không còn tự giới hạn bạn nữa, bài 17).</dd>
+  <dt>Không dùng khi</dt><dd>Muốn giới hạn số lần gọi <em>mỗi giây</em> (rate limit theo thời gian): đó là việc khác, dùng thư viện như Resilience4j RateLimiter. Muốn bảo vệ dữ liệu dùng chung khỏi race: dùng lock/Atomic (bài 14).</dd>
+</dl>
+
+<h3>2.1 · Bệnh: gọi không giới hạn</h3>
+<p><code>DoiTac.java</code> giả lập API của đối tác giao hàng: mỗi lời gọi mất 200 ms, nhận tối đa <strong>3 lời gọi cùng lúc</strong>, quá thì trả <code>429 Too Many Requests</code>. Nó tự đếm số lời gọi cùng lúc cao nhất. <code>truoc/QuaTai.java</code> gửi 20 đơn bằng virtual thread, không giới hạn gì:</p>
+<pre><code>cd lab/l0032
+javac -d . *.java truoc/*.java
+java QuaTai</code></pre>
+<div class="expect"><pre><code>cùng lúc cao nhất: <span class="hl">18</span> | bị từ chối (429): <span class="hl">17</span> | mất 221 ms</code></pre></div>
+<p>Nhanh, nhưng 17/20 đơn không đặt được shipper. (Con số "cao nhất" thay đổi theo mỗi lần chạy, tuỳ thread nào kịp chạy trước.)</p>
+
+<h3>2.2 · Thuốc: Semaphore 3 vé</h3>
+<p><code>GioiHan.java</code>:</p>
+<pre><code>static final Semaphore VE = new Semaphore(3);
+
+static String goiCoGioiHan(String don) throws InterruptedException {
+    VE.acquire();                       // lấy 1 vé (chờ nếu hết)
+    try {
+        return DoiTac.datShipper(don);
+    } finally {
+        VE.release();                   // trả vé, kể cả khi lỗi
+    }
+}</code></pre>
+<pre><code>java GioiHan</code></pre>
+<div class="expect"><pre><code>cùng lúc cao nhất: <span class="hl">3</span> | bị từ chối (429): <span class="hl">0</span> | mất 1425 ms
+vé còn lại: 3</code></pre></div>
+<p>Không đơn nào bị từ chối. Đổi lại chậm hơn: 20 đơn, 3 đơn một lượt, ≈ 7 lượt × 200 ms ≈ 1400 ms. Đó là giới hạn thật của đối tác, không phải của code.</p>
+<p>Mẫu <code>acquire → try → finally release</code> giống hệt <code>set → try → finally remove</code> ở bài 30. Quên <code>finally</code> thì mỗi lần lỗi là mất một vé vĩnh viễn; mất đủ 3 vé là app <strong>đứng hẳn</strong>, mọi thread chờ ở <code>acquire()</code> mãi. Đó là thử thách ở mục 7.</p>
+
+<div class="remember">Semaphore(N) = N vé. <code>acquire()</code> → <code>try { ... } finally { release(); }</code>. Giới hạn số việc <em>cùng lúc</em>, không phải số việc mỗi giây.</div>
+
+<!-- ============================================================ -->
+<h2>3 · CountDownLatch: chờ đủ N việc xong</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một bộ đếm lùi chỉ dùng <strong>một lần</strong>, tạo với số N. Thread nào làm xong việc thì gọi <code>countDown()</code> (giảm 1). Thread nào gọi <code>await()</code> sẽ đứng chờ tới khi bộ đếm về 0.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CountDownLatch.html">[Javadoc CountDownLatch]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Trước đó, muốn chờ nhiều thread thì phải <code>join()</code> từng thread (cần giữ tham chiếu tới từng cái, và thread phải <em>kết thúc</em>), hoặc tự viết <code>wait/notify</code> rất dễ sai. Latch tách "việc đã xong" khỏi "thread đã kết thúc".</dd>
+  <dt>Dùng khi</dt><dd>Một bên chờ N sự kiện: chờ các bước khởi động xong mới nhận request; trong test, chờ N thread chạy xong rồi mới kiểm tra kết quả.</dd>
+  <dt>Không dùng khi</dt><dd>Cần đếm lại nhiều lần (latch về 0 là hết, không đặt lại được; xem <code>CyclicBarrier</code>/<code>Phaser</code>). Hoặc đang dùng CompletableFuture (bài 31): <code>allOf(...)</code> đã làm đúng việc này và có luôn kết quả.</dd>
+</dl>
+<p><code>ChoKhoiDong.java</code>: quán chỉ mở cửa nhận đơn khi 3 việc khởi động đều xong (mỗi việc chạy trên một thread, mất thời gian khác nhau):</p>
+<pre><code>CountDownLatch sanSang = new CountDownLatch(3);
+// mỗi thread: làm việc → sanSang.countDown();
+boolean kipGio = sanSang.await(2, TimeUnit.SECONDS);    // chờ, tối đa 2 giây</code></pre>
+<pre><code>java ChoKhoiDong</code></pre>
+<div class="expect"><pre><code>main: chờ...
+  xong làm nóng cache  (236 ms) → còn 2
+  xong nạp menu        (340 ms) → còn 1
+  xong kết nối DB      (536 ms) → còn 0
+main: <span class="hl">MỞ CỬA sau 540 ms</span> (kịp giờ: true)</code></pre></div>
+<p><code>main</code> mở cửa ngay khi việc <em>chậm nhất</em> xong (kết nối DB, 500 ms): không sớm hơn, cũng không phải chờ thêm. Luôn dùng bản <code>await(thời hạn)</code>: nếu một việc treo hoặc quên <code>countDown()</code>, bản không có thời hạn sẽ chờ mãi. Kết quả <code>false</code> nghĩa là hết giờ mà chưa đủ.</p>
+
+<!-- ============================================================ -->
+<h2>4 · ReentrantLock: khoá biết bỏ cuộc</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Một khoá giống <code>synchronized</code> (một thread vào một lúc; thread đang giữ khoá vào lại được, tức <em>reentrant</em>) nhưng là một <strong>object</strong> có method: <code>lock()</code>, <code>unlock()</code>, và quan trọng nhất là <code>tryLock(thời hạn)</code>: thử lấy khoá, quá hạn thì trả về <code>false</code> thay vì chờ mãi.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/locks/ReentrantLock.html">[Javadoc ReentrantLock]</a></dd>
+  <dt>Sinh ra vì</dt><dd><code>synchronized</code> không đặt được thời hạn, không bỏ cuộc được, không ngắt được thread đang chờ. Deadlock (bài 15) xảy ra là kẹt vĩnh viễn.</dd>
+  <dt>Dùng khi</dt><dd>Cần <code>tryLock</code> (thử với thời hạn), cần ngắt được thread đang chờ khoá (<code>lockInterruptibly</code>), hoặc cần khoá công bằng (ai chờ trước vào trước).</dd>
+  <dt>Không dùng khi</dt><dd>Chỉ cần khoá đơn giản: <code>synchronized</code> ngắn hơn và <strong>không thể quên mở khoá</strong>. Với <code>ReentrantLock</code>, quên <code>unlock()</code> trong <code>finally</code> là khoá bị giữ mãi.</dd>
+</dl>
+<p><code>TryLock.java</code> dựng lại đúng kịch bản deadlock của bài 15: thread "nhập-kho" lấy khoá <code>KHO</code> rồi cần <code>QUY</code>; thread "thu-tiền" lấy <code>QUY</code> rồi cần <code>KHO</code>. Khác biệt duy nhất: khoá thứ hai được lấy bằng <code>tryLock(30 ms)</code>. Không lấy được thì <strong>nhả khoá đang giữ</strong>, chờ một khoảng ngẫu nhiên, rồi thử lại từ đầu:</p>
+<pre><code>dau.lock();
+try {
+    if (sau.tryLock(30, TimeUnit.MILLISECONDS)) {
+        try { /* làm việc */ return; } finally { sau.unlock(); }
+    }
+    // không lấy được → rơi xuống finally, nhả khoá đầu
+} finally { dau.unlock(); }
+Thread.sleep((long) (Math.random() * 50));   // lùi lại ngẫu nhiên rồi thử lại</code></pre>
+<pre><code>java TryLock</code></pre>
+<div class="expect"><pre><code>thu-tiền: lần 1 không lấy được khoá thứ hai → nhả khoá, thử lại
+nhập-kho: lần 1 không lấy được khoá thứ hai → nhả khoá, thử lại
+nhập-kho: lần 2 không lấy được khoá thứ hai → nhả khoá, thử lại
+thu-tiền: xong ở lần thử 2
+nhập-kho: xong ở lần thử 3
+<span class="hl">cả hai đều xong, không deadlock</span></code></pre></div>
+<p>Số lần thử mỗi lần chạy mỗi khác. Điều không đổi: chương trình luôn kết thúc. Khoảng chờ <em>ngẫu nhiên</em> là cần thiết: nếu hai thread cùng chờ đúng một khoảng như nhau, chúng có thể nhả rồi lấy lại khoá cùng nhịp mãi mãi (gọi là <em>livelock</em>: không ai bị chặn, nhưng không ai tiến được). Lưu ý: cách chữa gốc vẫn là <strong>lấy khoá theo cùng một thứ tự</strong> (thử thách bài 15); <code>tryLock</code> là lưới an toàn khi không kiểm soát được thứ tự.</p>
+
+<!-- ============================================================ -->
+<h2>5 · Gặp tình huống nào, chọn gì?</h2>
+<table>
+<tr><th>Tình huống</th><th>Chọn</th></tr>
+<tr><td>Đối tác/DB chỉ chịu tối đa N kết nối cùng lúc</td><td><code>Semaphore(N)</code></td></tr>
+<tr><td>Chờ N việc khởi động xong mới nhận request; test chờ N thread chạy xong</td><td><code>CountDownLatch(N)</code> + <code>await(thời hạn)</code></td></tr>
+<tr><td>Chờ N lời gọi bất đồng bộ và cần cả kết quả của chúng</td><td><code>CompletableFuture.allOf</code> (bài 31)</td></tr>
+<tr><td>Bảo vệ một đoạn code sửa dữ liệu chung, đơn giản</td><td><code>synchronized</code> (bài 14)</td></tr>
+<tr><td>Cần lấy khoá có thời hạn, hoặc nhiều khoá mà không chắc thứ tự</td><td><code>ReentrantLock.tryLock(...)</code></td></tr>
+<tr><td>Chỉ là một bộ đếm/cờ dùng chung</td><td><code>AtomicInteger</code> / <code>AtomicBoolean</code> (bài 14, 16)</td></tr>
+</table>
+<p>Liên hệ Spring/production: HikariCP (connection pool mặc định của Spring Boot) về bản chất là một "Semaphore có kèm kết nối": hết kết nối thì thread chờ tối đa <code>connectionTimeout</code> rồi ném lỗi. Cùng ý tưởng "lấy vé, có thời hạn" như ở đây.</p>
+
+<!-- ============================================================ -->
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q32"></div>
+<script type="application/json" id="q32">[
+ {"q":"API đối tác chỉ chịu 5 lời gọi cùng lúc. App có hàng nghìn virtual thread. Dùng gì?",
+  "options":["synchronized trên method gọi","Semaphore(5) quanh lời gọi","CountDownLatch(5) rồi await","AtomicInteger đếm số lần gọi"],
+  "answer":1,
+  "why":"Semaphore(5) cho tối đa 5 thread vào cùng lúc. <code>synchronized</code> chỉ cho 1 (quá chặt); latch dùng để chờ, không phải để giới hạn."},
+ {"q":"<code>VE.acquire(); goi(); VE.release();</code> (không có finally). <code>goi()</code> thỉnh thoảng ném lỗi. Lâu dần thì sao?",
+  "options":["Không sao, GC tự trả lại vé","Số vé tăng dần lên vô hạn","Mất dần vé, cuối cùng đứng hẳn","Semaphore tự đặt lại sau 1 phút"],
+  "answer":2,
+  "why":"Mỗi lần lỗi, <code>release()</code> bị bỏ qua và mất một vé. Hết vé thì mọi thread chờ ở <code>acquire()</code> mãi."},
+ {"q":"Chờ 3 việc khởi động chạy trên 3 thread khác nhau xong rồi mới mở cửa. Dùng gì?",
+  "options":["CountDownLatch(3) và await","Semaphore(3) và acquire","ReentrantLock và tryLock","ThreadLocal và get"],
+  "answer":0,
+  "why":"Mỗi việc xong gọi <code>countDown()</code>; <code>await</code> chờ bộ đếm về 0. Nên dùng bản có thời hạn."},
+ {"q":"<code>ReentrantLock</code> làm được gì mà <code>synchronized</code> không làm được?",
+  "options":["Cho nhiều thread vào cùng lúc","Tự mở khoá khi có exception","Chạy nhanh hơn trong mọi trường hợp","Thử lấy khoá với một thời hạn"],
+  "answer":3,
+  "why":"<code>tryLock(thời hạn)</code> trả về <code>false</code> khi quá hạn, nên thread bỏ cuộc được. Ngược lại, <code>synchronized</code> tự mở khoá khi ra khỏi khối, còn ReentrantLock phải <code>unlock()</code> trong <code>finally</code>."},
+ {"q":"(Ôn bài 15) Cách chữa <em>gốc</em> cho deadlock khi hai thread cần cùng hai khoá là gì?",
+  "options":["Tăng số thread trong pool lên","Lấy các khoá theo cùng một thứ tự","Đổi synchronized thành volatile","Gọi System.gc() định kỳ"],
+  "answer":1,
+  "why":"Cùng thứ tự thì không thể có vòng chờ. <code>tryLock</code> là lưới an toàn khi không kiểm soát được thứ tự."},
+ {"q":"(Ôn bài 30) Mẫu nào <strong>không</strong> cần đặt bước dọn dẹp trong <code>finally</code>?",
+  "options":["ThreadLocal set rồi remove","Semaphore acquire rồi release","Khối synchronized trên một object","ReentrantLock lock rồi unlock"],
+  "answer":2,
+  "why":"<code>synchronized</code> tự nhả monitor khi ra khỏi khối, kể cả khi ném exception. Ba mẫu kia đều phải tự dọn trong <code>finally</code>."}
+]</script>
+
+<h2>7 · Thử thách: vé bị rò</h2>
+<div class="lab">
+<p><code>Challenge.java</code> gửi 20 đơn qua <code>goiDoiTac</code>, có dùng Semaphore 3 vé nhưng <code>release()</code> đặt sai chỗ. Đối tác ném lỗi với các đơn có mã tận cùng là 7 (D07, D17). Chạy:</p>
+<pre><code>java Challenge</code></pre>
+<div class="expect"><pre><code>ĐẠT       không lời gọi nào bị 429
+ĐẠT       xử lý hết 20 đơn trong 3 giây (được 20)
+CHƯA ĐẠT  trả đủ 3 vé về (còn 1)</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>goiDoiTac</code></strong> cho tới khi cả 3 dòng là <code>ĐẠT</code>, rồi biên dịch lại bằng <code>javac -d . Challenge.java DoiTac.java</code>. Câu hỏi thêm: lần này 20 đơn vẫn xong vì còn 1 vé. Nếu có thêm một đơn lỗi nữa thì dòng 2 sẽ ra sao, và trong thread dump bạn sẽ thấy các thread đứng ở đâu?</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static String goiDoiTac(String don) throws InterruptedException {
+    VE.acquire();
+    try {
+        return DoiTac.datShipper(don);
+    } finally {
+        VE.release();
+    }
+}</code></pre>
+<p>Thêm một đơn lỗi nữa thì mất cả 3 vé: các đơn còn lại chờ ở <code>acquire()</code> mãi, dòng 2 <code>CHƯA ĐẠT</code> (không xử lý hết trong 3 giây). Trong thread dump (bài 15), các thread ở trạng thái <code>WAITING (parking)</code>, đứng tại <code>Semaphore.acquire</code>. Không có dòng "Found one Java-level deadlock" nào, vì đây không phải deadlock: đơn giản là không còn ai giữ vé để trả.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: cả ba đều xây trên AbstractQueuedSynchronizer</summary>
+<pre><code>javap -p java.util.concurrent.Semaphore java.util.concurrent.CountDownLatch java.util.concurrent.locks.ReentrantLock | grep 'Sync sync'</code></pre>
+<div class="expect"><pre><code>  private final java.util.concurrent.Semaphore$Sync sync;
+  private final java.util.concurrent.CountDownLatch$Sync sync;
+  private final java.util.concurrent.locks.ReentrantLock$Sync sync;</code></pre></div>
+<p>Cả ba class đều chứa một field <code>sync</code> (composition, bài 28) là class con của <strong><code>AbstractQueuedSynchronizer</code></strong> (AQS): một số nguyên <code>state</code> cộng một hàng đợi các thread đang chờ. Semaphore: <code>state</code> = số vé. CountDownLatch: <code>state</code> = số còn phải đếm. ReentrantLock: <code>state</code> = số lần thread chủ đã lấy khoá (0 là đang rảnh). Thread chờ được "đỗ" lại bằng <code>LockSupport.park</code>, nên thread dump hiện <code>WAITING (parking)</code>, khác với <code>BLOCKED</code> của <code>synchronized</code> (bài 15). AQS cũng là ví dụ đẹp của bài 28: một abstract class được <em>thiết kế và ghi rõ trong tài liệu</em> để kế thừa.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/locks/AbstractQueuedSynchronizer.html">[Javadoc AQS]</a></p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <em>Java Concurrency in Practice</em> (Goetz và cộng sự), <strong>mục 5.5 "Synchronizers"</strong> (latch, semaphore, barrier) và <strong>chương 13 "Explicit Locks"</strong> (ReentrantLock, tryLock, khi nào nên dùng thay <code>synchronized</code>). Sách cũ (2006) nhưng phần này vẫn đúng hoàn toàn. Tra cứu nhanh: <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/package-summary.html">Javadoc package <code>java.util.concurrent</code></a>, mục "Synchronizers".</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0033-outofmemoryerror.html">Bài 33: OutOfMemoryError</a>, đọc thông báo lỗi và tìm thủ phạm.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "ReadWriteLock dùng khi nào?", "Semaphore có công bằng không?", "Giới hạn số request mỗi giây thì làm thế nào?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0031-completablefuture.html">← Bài 31: CompletableFuture</a><a href="0033-outofmemoryerror.html">Bài 33: OutOfMemoryError →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

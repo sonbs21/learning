@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serialization và rủi ro bảo mật</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Serialization và rủi ro bảo mật</h1>
+<p class="subtitle">Bài 39 · Ưu tiên 3 · Vì sao một dòng <code>in.readObject()</code> có thể cho kẻ tấn công chạy code trên server của bạn, và ba lớp phòng thủ</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0027-oop-va-dong-goi.html">Bài 27</a> (bất biến trong constructor), <a href="0029-classloader.html">Bài 29</a> (nạp class theo tên)</span><span>Thư mục thực hành: <code>lab/l0039</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích được vì sao deserialization bỏ qua constructor, và hậu quả với các kiểm tra hợp lệ.</li>
+  <li>Hiểu vì sao lỗ hổng xảy ra <em>trước</em> khi lệnh ép kiểu của bạn kịp chạy.</li>
+  <li>Chặn được dữ liệu độc bằng <code>ObjectInputFilter</code>, và biết khi nào nên bỏ hẳn Java serialization.</li>
+</ul>
+
+<h2>1 · Ôn bài 27 và bài 29 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Ở bài 27, ta đặt kiểm tra "số dư không âm" ở đâu để không object nào vi phạm được?</p>
+<p>(b) <code>Class.forName("com.x.Y")</code> làm gì, và tên class đó có thể đến từ đâu?</p>
+<details><summary>Kiểm tra</summary>(a) Trong constructor (và các method nghiệp vụ). Muốn có object thì phải qua constructor, nên mọi object đều hợp lệ. Mục 3 sẽ phá giả định này. (b) Nạp class theo một <em>chuỗi tên</em> lúc chạy. Tên có thể đến từ bất cứ đâu, kể cả từ byte do người khác gửi tới: đúng thứ <code>readObject</code> làm.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Serialization là gì</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Cơ chế có sẵn của Java để biến object (cùng mọi object nó trỏ tới) thành một dãy byte và ngược lại. Class chỉ cần <code>implements Serializable</code>; <code>ObjectOutputStream.writeObject</code> ghi, <code>ObjectInputStream.readObject</code> đọc.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/specs/serialization/index.html">[Java Object Serialization Specification]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Java 1.1 cần gửi object qua mạng (RMI) và lưu object xuống đĩa mà không phải viết code chuyển đổi cho từng class.</dd>
+  <dt>Bạn gặp nó ở</dt><dd>Code cũ, HTTP session được nhân bản giữa các server, cache, và <code>RedisTemplate</code> của Spring Data Redis (mặc định dùng <code>JdkSerializationRedisSerializer</code>).<a class="cite" href="https://docs.spring.io/spring-data/redis/reference/redis/template.html">[Spring Data Redis: Serializers]</a></dd>
+  <dt>Không dùng khi</dt><dd>Dữ liệu đến từ nơi bạn không tin tưởng (request, file người dùng upload, message queue dùng chung), và khi cần lưu lâu dài. Code mới gần như luôn chọn JSON.</dd>
+</dl>
+<p>Chạy phần đầu của <code>KhongQuaConstructor.java</code>:</p>
+<pre><code>cd lab/l0039
+javac -d . *.java
+java KhongQuaConstructor</code></pre>
+<div class="expect"><pre><code>1) Tạo tài khoản bằng new:
+   (constructor TaiKhoan chạy, kiểm tra soDu >= 0)
+   ghi ra 81 byte, trong đó có chữ: sr <span class="hl">TaiKhoan</span> J <span class="hl">soDu</span>L <span class="hl">chuSoHuu</span>t Ljava lang String xp dt An</code></pre></div>
+<p>81 byte chứa <strong>tên class</strong> và <strong>tên field</strong>. Khi đọc lại, JVM lấy tên class trong byte, nạp class đó (bài 29), tạo object, rồi điền giá trị field. Người <em>viết</em> ra dãy byte quyết định class nào được tạo, chứ không phải code đọc.</p>
+
+<!-- ============================================================ -->
+<h2>3 · Lỗ thứ nhất: không đi qua constructor</h2>
+<div class="expect"><pre><code>2) Đọc lại từ byte:
+   được: An: 100
+3) Sửa 8 byte của số 100 thành -100 rồi đọc lại:
+   được: <span class="hl">An: -100</span></code></pre></div>
+<p>Lần 2 không in "(constructor TaiKhoan chạy...)": deserialization tạo object <strong>mà không gọi constructor</strong> của class đó.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/specs/serialization/input.html#the-objectinputstream-class">[Serialization Spec §3.1]</a> Vì vậy lần 3, chỉ cần sửa 8 byte là có một tài khoản số dư âm, dù constructor cấm điều đó. Field <code>final</code> và kiểm tra hợp lệ của bài 27 không bảo vệ được gì. <em>Effective Java</em> gọi <code>readObject</code> là "một constructor ẩn" mà bạn phải tự viết kiểm tra cho nó.<a class="cite" href="https://www.oreilly.com/library/view/effective-java-3rd/9780134686097/">[Effective Java, 3rd ed., Item 88]</a></p>
+
+<!-- ============================================================ -->
+<h2>4 · Lỗ thứ hai: code chạy trước khi bạn kịp ép kiểu</h2>
+<p><code>NhanDon.java</code> giả lập một server chờ nhận <code>DonHang</code>. Kẻ tấn công gửi byte của một class khác, <code>VoHai</code>, có method <code>readObject</code> riêng (ở đây chỉ in ra một dòng):</p>
+<pre><code>DonHang d = (DonHang) in.readObject();   // tưởng: không phải DonHang thì ClassCastException là xong</code></pre>
+<pre><code>java NhanDon</code></pre>
+<div class="expect"><pre><code>1) Không lọc:
+   <span class="hl">!!! readObject của VoHai đang chạy, kẻ tấn công đã được chạy code</span>
+   ClassCastException, nhưng đã quá muộn</code></pre></div>
+<p>Thứ tự là mấu chốt: <code>readObject()</code> tạo <strong>xong</strong> object (và chạy mọi <code>readObject</code> riêng của các class bên trong) rồi mới trả về, sau đó mới tới lệnh ép kiểu. Kẻ tấn công không cần class <code>VoHai</code> của riêng họ: họ ghép các class <strong>đã có sẵn</strong> trên classpath của bạn (trong thư viện phổ biến) thành một chuỗi mà khi đọc ra thì dẫn tới chạy lệnh hệ điều hành. Chuỗi đó gọi là <em>gadget chain</em>. Năm 2015, những chuỗi như vậy trong Apache Commons Collections đã ảnh hưởng tới WebLogic, WebSphere, JBoss, Jenkins.<a class="cite" href="https://cheatsheetseries.owasp.org/cheatsheets/Deserialization_Cheat_Sheet.html">[OWASP Deserialization Cheat Sheet]</a></p>
+<div class="remember">Gọi <code>readObject()</code> trên byte không tin cậy là cho người gửi quyền chọn class nào được tạo và code nào được chạy. Kiểm tra kiểu sau đó là quá muộn.</div>
+
+<!-- ============================================================ -->
+<h2>5 · Ba lớp phòng thủ</h2>
+<p><strong>(1) Tốt nhất: không deserialize dữ liệu không tin cậy.</strong> Dùng JSON với một class DTO cụ thể (Jackson, mặc định trong Spring Boot): JSON chỉ có dữ liệu, không có tên class, và Jackson tạo object qua constructor/setter của chính class bạn chỉ định. Hướng dẫn bảo mật của Oracle nói thẳng: deserialization dữ liệu không tin cậy vốn đã nguy hiểm và nên tránh.<a class="cite" href="https://www.oracle.com/java/technologies/javase/seccodeguide.html#8">[Oracle Secure Coding Guidelines §8]</a></p>
+<p><strong>(2) Nếu buộc phải dùng: lọc class bằng <code>ObjectInputFilter</code></strong> (JEP 290, có từ Java 9 và được đưa ngược về Java 8u121).<a class="cite" href="https://openjdk.org/jeps/290">[JEP 290: Filter Incoming Serialization Data]</a> Filter được hỏi <em>trước</em> khi mỗi class được nạp và tạo object. Lập danh sách cho phép (allowlist), từ chối mọi thứ còn lại:</p>
+<pre><code>in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("DonHang;!*"));</code></pre>
+<div class="expect"><pre><code>2) Có ObjectInputFilter, chỉ cho DonHang:
+   <span class="hl">filter status: REJECTED</span>, VoHai đã chạy? <span class="hl">false</span>
+3) Đơn hợp lệ qua cùng bộ lọc:
+   nhận đơn DonHang[D1, 50000]</code></pre></div>
+<p>Cú pháp: các mẫu cách nhau bằng <code>;</code>, xét từ trái sang, <code>!</code> là từ chối, <code>*</code> là mọi thứ. Có thể đặt cho cả JVM bằng <code>-Djdk.serialFilter=...</code>, và giới hạn cả độ sâu, số object, kích thước mảng (<code>maxdepth=</code>, <code>maxrefs=</code>, <code>maxarray=</code>) để chặn dữ liệu được dựng ra cố ý để làm cạn bộ nhớ.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/io/ObjectInputFilter.Config.html#createFilter(java.lang.String)">[Javadoc ObjectInputFilter.Config.createFilter]</a></p>
+<p><strong>(3) Kiểm tra lại sau khi đọc</strong>, vì filter chỉ chặn class lạ chứ không chặn giá trị sai (lỗ thứ nhất). Hoặc dùng <code>record</code>: record là ngoại lệ, khi deserialize JVM gọi canonical constructor của nó, nên phần kiểm tra trong constructor vẫn chạy (đã thử trên JDK 21: record bị sửa tiền âm ném <code>InvalidObjectException: tiền âm</code>).<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/specs/serialization/serial-arch.html#serialization-of-records">[Serialization Spec §1.13: Serialization of Records]</a></p>
+
+<details class="deep"><summary>Đào sâu: serialVersionUID và lỗi sau mỗi lần deploy</summary>
+<p>Mỗi class Serializable có một số phiên bản <code>serialVersionUID</code>. Không khai báo thì JVM tự tính từ cấu trúc class (tên field, method...), nên chỉ cần thêm một field là số đó đổi. Dữ liệu ghi bằng phiên bản cũ (session trong Redis, cache) khi đọc bằng code mới sẽ ném <code>InvalidClassException: local class incompatible</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/io/Serializable.html">[Javadoc Serializable]</a> Đây là lỗi điển hình xuất hiện ngay sau một lần deploy với <code>RedisTemplate</code> mặc định. Cách chữa trong Spring: cấu hình <code>RedisTemplate</code> dùng serializer JSON (ví dụ <code>GenericJackson2JsonRedisSerializer</code>). Lưu ý: bật "default typing" của Jackson (ghi tên class vào JSON) lại mở ra đúng loại lỗ hổng gadget của mục 4, nên chỉ bật với allowlist.</p>
+</details>
+
+<!-- ============================================================ -->
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q39"></div>
+<script type="application/json" id="q39">[
+ {"q":"Constructor của <code>TaiKhoan</code> cấm số dư âm. Vì sao deserialize vẫn ra được tài khoản số dư âm?",
+  "options":["Field soDu không được đánh dấu final","Deserialize không gọi constructor đó","Do JVM tự đổi dấu số long khi đọc","Vì serialVersionUID bị sai lệch"],
+  "answer":1,
+  "why":"Object được tạo thẳng từ byte, không qua constructor của class, nên kiểm tra trong constructor không chạy. Field final cũng bị điền thẳng."},
+ {"q":"<code>DonHang d = (DonHang) in.readObject();</code> nhận byte của class khác. Code độc chạy lúc nào?",
+  "options":["Không chạy, vì ép kiểu ném lỗi trước","Chỉ khi gọi method trên biến d","Khi GC dọn object bị bỏ đi","Trong readObject, trước lúc ép kiểu"],
+  "answer":3,
+  "why":"readObject tạo xong toàn bộ object (chạy mọi readObject riêng bên trong) rồi mới trả về. Ép kiểu chạy sau, quá muộn."},
+ {"q":"Kẻ tấn công thường không gửi class của riêng họ. Họ dùng gì?",
+  "options":["Class có sẵn trên classpath của bạn","Một file .class đính kèm theo byte","Lỗi tràn bộ nhớ trong ObjectInputStream","Quyền root lấy được trên server"],
+  "answer":0,
+  "why":"Server không có class lạ để nạp. Họ ghép các class sẵn có trong thư viện bạn dùng thành gadget chain, ví dụ Apache Commons Collections năm 2015."},
+ {"q":"Filter <code>\"DonHang;!*\"</code> làm gì?",
+  "options":["Chặn DonHang, cho mọi class khác","Chỉ ghi log, không chặn class nào","Cho DonHang, từ chối mọi class khác","Mã hoá DonHang trước khi ghi ra"],
+  "answer":2,
+  "why":"Mẫu xét từ trái sang: DonHang khớp trước nên được cho; <code>!*</code> từ chối mọi thứ còn lại. Đây là allowlist."},
+ {"q":"Đã có ObjectInputFilter. Vì sao vẫn cần kiểm tra giá trị sau khi đọc (hoặc dùng record)?",
+  "options":["Filter chỉ chạy với class trong JDK","Filter chặn class lạ, không chặn giá trị","Filter tự tắt khi chạy trên production","Filter chỉ kiểm tra field kiểu String"],
+  "answer":1,
+  "why":"DonHang bị sửa thành tiền âm vẫn là class DonHang nên lọt qua filter. Constructor không chạy, nên phải tự kiểm tra (hoặc dùng record, vì record được tạo qua canonical constructor)."},
+ {"q":"(Ôn bài 29) Deserialization biết tạo object class nào bằng cách nào?",
+  "options":["Đọc tên class ghi trong byte rồi nạp","Lấy theo kiểu của biến bên trái dấu =","Hỏi Spring container xem bean nào","Luôn tạo Object rồi ép kiểu sau"],
+  "answer":0,
+  "why":"Tên class nằm trong byte (thấy được ở mục 2). JVM nạp class đó qua ClassLoader, nghĩa là người viết ra byte chọn class."}
+]</script>
+
+<h2>7 · Thử thách: vá endpoint "nhận đơn"</h2>
+<div class="lab">
+<p><code>Challenge.java</code> có <code>nhanDon(byte[])</code> đọc thẳng <code>DonHang</code> từ byte gửi lên. Chạy:</p>
+<pre><code>java Challenge</code></pre>
+<div class="expect"><pre><code>ĐẠT       đơn hợp lệ được nhận
+   !!! readObject của VoHai đang chạy, kẻ tấn công đã được chạy code
+CHƯA ĐẠT  object VoHai bị từ chối, readObject của nó không chạy
+CHƯA ĐẠT  đơn bị sửa byte thành tiền âm bị từ chối</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>nhanDon</code></strong> cho tới khi cả 3 dòng là <code>ĐẠT</code> (và dòng <code>!!!</code> biến mất). Không được sửa <code>DonHang</code>. Gợi ý: cần hai lớp phòng thủ khác nhau cho hai dòng chưa đạt.</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static DonHang nhanDon(byte[] du) throws IOException, ClassNotFoundException {
+    try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(du))) {
+        in.setObjectInputFilter(ObjectInputFilter.Config.createFilter("DonHang;!*"));
+        DonHang d = (DonHang) in.readObject();
+        if (d.tien() &lt; 0) throw new InvalidObjectException("tiền âm");   // constructor không chạy, phải tự kiểm tra
+        return d;
+    }
+}</code></pre>
+<div class="expect"><pre><code>ĐẠT       đơn hợp lệ được nhận
+ĐẠT       object VoHai bị từ chối, readObject của nó không chạy
+ĐẠT       đơn bị sửa byte thành tiền âm bị từ chối</code></pre></div>
+<p>Filter chặn <code>VoHai</code> <em>trước khi</em> nó được tạo, nên <code>readObject</code> độc không bao giờ chạy. Kiểm tra sau khi đọc chặn giá trị sai mà filter không thấy. Nếu được sửa <code>DonHang</code>, cách gọn hơn là đổi nó thành <code>record</code> có kiểm tra trong constructor. Còn cách tốt nhất trên thực tế: endpoint nhận JSON, không nhận byte Java serialization.</p>
+</details>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://www.oracle.com/java/technologies/javase/seccodeguide.html#8">Oracle Secure Coding Guidelines for Java SE, mục 8 "Serialization and Deserialization"</a>. Ngắn, có quy tắc đánh số, đúng góc nhìn backend. Thêm: <a href="https://cheatsheetseries.owasp.org/cheatsheets/Deserialization_Cheat_Sheet.html">OWASP Deserialization Cheat Sheet</a> (phần Java) và <em>Effective Java</em> 3rd ed., chương 12 (Item 85: "Prefer alternatives to Java serialization").</p>
+<p><strong>Bài tiếp theo:</strong> <a href="0040-jpms-module.html">Bài 40: JPMS, module trong Java</a>.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Spring Session lưu vào Redis kiểu gì?", "Kafka có dính lỗi này không?", "Jackson default typing nguy hiểm cụ thể thế nào?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0038-io-utf8-file-lon.html">← Bài 38: I/O, UTF-8, file lớn</a><a href="0040-jpms-module.html">Bài 40: JPMS →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

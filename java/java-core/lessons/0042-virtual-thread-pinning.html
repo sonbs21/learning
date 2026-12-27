@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual thread: carrier và pinning</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Virtual thread: carrier và pinning</h1>
+<p class="subtitle">Bài 42 · Mở rộng · Bật <code>spring.threads.virtual.enabled=true</code> mà app không nhanh lên, thậm chí chậm hơn: vì sao, và cách tìm ra chỗ bị "ghim"</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0017-thread-pool.html">Bài 17</a> (thread pool, phần virtual thread), <a href="0032-semaphore-latch-lock.html">Bài 32</a> (ReentrantLock, Semaphore)</span><span>Thư mục thực hành: <code>lab/l0042</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích được virtual thread chạy trên <strong>carrier thread</strong> thế nào, và vì sao nó rẻ.</li>
+  <li>Nhận ra <strong>pinning</strong> (bị ghim): khi virtual thread chờ mà không nhả carrier, và tìm ra chỗ đó bằng <code>jdk.tracePinnedThreads</code>.</li>
+  <li>Biết khi nào virtual thread <em>không</em> giúp được gì.</li>
+</ul>
+
+<h2>1 · Ôn bài 17 và bài 32 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Ở bài 17, 10 000 việc mỗi việc chờ 100 ms: virtual thread xong trong ~0,2 giây. Vì sao pool 100 thread thật thì không làm được vậy?</p>
+<p>(b) <code>ReentrantLock</code> làm được gì mà <code>synchronized</code> không làm được?</p>
+<details><summary>Kiểm tra</summary>(a) Thread thật đắt (mỗi cái ~1 MB stack, do hệ điều hành quản lý), nên pool chỉ có ít thread; 100 thread × chờ 100 ms thì 10 000 việc mất ~10 giây. Virtual thread rẻ nên cả 10 000 cái cùng chờ một lúc. (b) <code>tryLock</code> có timeout, khoá công bằng, nhiều điều kiện chờ. Mục 3 thêm một khác biệt nữa, chỉ có trên JDK 21–23.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Virtual thread cưỡi trên carrier</h2>
+<dl class="concept">
+  <dt>Carrier thread</dt><dd>Thread thật (của hệ điều hành) mà virtual thread "cưỡi" lên để chạy. Mặc định JVM có một <code>ForkJoinPool</code> riêng với số carrier bằng số CPU (máy này: 16).<a class="cite" href="https://openjdk.org/jeps/444">[JEP 444: Virtual Threads]</a></dd>
+  <dt>Mount / unmount</dt><dd>Khi virtual thread chờ I/O (<code>sleep</code>, đọc socket, gọi JDBC...), JVM cất stack của nó vào heap và <strong>nhả carrier</strong> cho virtual thread khác. Chờ xong, nó được gắn lên một carrier bất kỳ, không nhất thiết là carrier cũ.</dd>
+  <dt>Vì vậy rẻ</dt><dd>Hàng triệu virtual thread có thể cùng chờ trên vài chục carrier. Nhưng chỉ khi chúng <em>thật sự nhả</em> carrier lúc chờ.</dd>
+</dl>
+<pre><code>cd lab/l0042
+javac -d . *.java
+java ConGanh</code></pre>
+<div class="expect"><pre><code>việc 0 trước khi chờ: VirtualThread[#28]/runnable@ForkJoinPool-1-worker-1
+việc 1 trước khi chờ: VirtualThread[#30]/runnable@ForkJoinPool-1-worker-2
+việc 3 trước khi chờ: VirtualThread[#32]/runnable@<span class="hl">ForkJoinPool-1-worker-4</span>
+...
+việc 3 sau khi chờ : VirtualThread[#32]/runnable@<span class="hl">ForkJoinPool-1-worker-2</span>
+...</code></pre></div>
+<p>Phần sau dấu <code>@</code> là carrier. Việc 3 bắt đầu trên worker-4, chờ 100 ms, rồi chạy tiếp trên worker-2. Trong 100 ms đó, worker-4 rảnh để chạy việc khác.</p>
+
+<!-- ============================================================ -->
+<h2>3 · Pinning: chờ mà không nhả carrier</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd>Virtual thread bị <strong>ghim</strong> vào carrier: khi nó chờ, carrier cũng đứng chờ theo, không chạy được việc khác. Trên JDK 21, điều này xảy ra khi chờ <strong>bên trong khối <code>synchronized</code></strong> (hoặc trong code native).<a class="cite" href="https://openjdk.org/jeps/444#Pinning">[JEP 444: Pinning]</a></dd>
+  <dt>Hậu quả</dt><dd>Số việc chờ cùng lúc bị giới hạn bằng số carrier (16), y như một pool 16 thread thật. Virtual thread mất hết lợi thế.</dd>
+  <dt>Được sửa ở</dt><dd>JDK 24 (JEP 491): <code>synchronized</code> không còn ghim nữa.<a class="cite" href="https://openjdk.org/jeps/491">[JEP 491]</a> Nhưng rất nhiều hệ thống đang chạy JDK 21 (bản LTS), nên lỗi này còn gặp dài dài.</dd>
+</dl>
+<p><code>Ghim.java</code>: 500 việc, mỗi việc khoá một object <strong>của riêng nó</strong> (không ai tranh chấp) rồi chờ I/O 100 ms. Chỉ khác nhau ở loại khoá:</p>
+<pre><code>Object khoa = new Object();                 ReentrantLock khoa = new ReentrantLock();
+synchronized (khoa) { ngu(100); }           khoa.lock(); try { ngu(100); } finally { khoa.unlock(); }</code></pre>
+<pre><code>java Ghim</code></pre>
+<div class="expect"><pre><code>synchronized : 500 việc, <span class="hl">3814 ms</span>
+ReentrantLock: 500 việc, <span class="hl">104 ms</span></code></pre></div>
+<p>Chậm gấp hơn 30 lần dù không hề có tranh chấp khoá. Tính nhẩm: 500 việc ÷ 16 carrier ≈ 32 lượt × 100 ms ≈ 3,2 giây: đúng như một pool 16 thread. Tìm chỗ bị ghim bằng cờ có sẵn của JDK 21:</p>
+<pre><code>java -Djdk.tracePinnedThreads=short Ghim</code></pre>
+<div class="expect"><pre><code>VirtualThread[#37]/runnable@ForkJoinPool-1-worker-9 <span class="hl">reason:MONITOR</span>
+    <span class="hl">Ghim.lambda$main$0(Ghim.java:11)</span> &lt;== monitors:1</code></pre></div>
+<p><code>MONITOR</code> nghĩa là đang giữ khoá <code>synchronized</code>, và dòng 11 là chỗ đó. Trên production, dùng JFR (bài 35) và tìm event <code>jdk.VirtualThreadPinned</code>.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/core/virtual-threads.html">[Oracle: Virtual Threads guide]</a></p>
+<div class="remember">Trên JDK 21: trong code chạy bằng virtual thread, đừng chờ I/O bên trong <code>synchronized</code>. Đổi sang <code>ReentrantLock</code>, hoặc đưa phần chờ ra ngoài khối khoá. Kiểm tra cả thư viện: driver JDBC đời cũ, client HTTP cũ hay dùng <code>synchronized</code> quanh socket, nên hãy nâng lên bản đã hỗ trợ virtual thread.</div>
+
+<!-- ============================================================ -->
+<h2>4 · Khi nào virtual thread không giúp gì</h2>
+<p><code>TinhToan.java</code>: 64 việc thuần tính toán (đếm số nguyên tố, không chờ gì), chạy hai lượt để JIT warm-up (bài 8):</p>
+<pre><code>java TinhToan</code></pre>
+<div class="expect"><pre><code>pool 16 thread thật: 64 việc tính toán, 117 ms
+virtual thread      : 64 việc tính toán, 84 ms
+pool 16 thread thật: 64 việc tính toán, <span class="hl">81 ms</span>
+virtual thread      : 64 việc tính toán, <span class="hl">84 ms</span></code></pre></div>
+<p>Sau warm-up thì như nhau: máy chỉ có 16 CPU, thread loại nào cũng phải chia nhau 16 CPU đó. Virtual thread tăng <strong>số việc chờ cùng lúc</strong>, không làm CPU tính nhanh hơn.</p>
+<table>
+<tr><th>Tình huống</th><th>Virtual thread?</th></tr>
+<tr><td>Web server, mỗi request chủ yếu chờ DB / HTTP / Redis</td><td>Có, đây là chỗ nó mạnh nhất</td></tr>
+<tr><td>Tính toán nặng (mã hoá ảnh, xử lý số liệu)</td><td>Không giúp gì; dùng pool cỡ số CPU</td></tr>
+<tr><td>Cần giới hạn số kết nối tới DB (pool 20 connection)</td><td>Dùng <code>Semaphore</code> (bài 32), <strong>không</strong> gom virtual thread vào pool</td></tr>
+<tr><td>Code cũ đầy <code>synchronized</code> quanh I/O, đang ở JDK 21</td><td>Sửa pinning trước, hoặc nâng JDK 24+</td></tr>
+</table>
+<p>Virtual thread rẻ nên <strong>không bao giờ cần pool</strong>: mỗi việc một thread mới, như <code>newVirtualThreadPerTaskExecutor()</code>. JEP 444 nói rõ: muốn giới hạn số việc chạy đồng thời thì dùng Semaphore. Cũng cẩn thận với <code>ThreadLocal</code> (bài 30): một triệu virtual thread là một triệu bản sao.</p>
+
+<!-- ============================================================ -->
+<h2>5 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q42"></div>
+<script type="application/json" id="q42">[
+ {"q":"Virtual thread gọi <code>Thread.sleep(100)</code> (không trong synchronized). Carrier của nó làm gì trong 100 ms đó?",
+  "options":["Đứng chờ cùng virtual thread đó","Chạy những virtual thread khác","Bị hệ điều hành tắt đi cho đỡ tốn","Chạy GC trong lúc rảnh rỗi"],
+  "answer":1,
+  "why":"Virtual thread được tháo khỏi carrier (unmount); carrier rảnh để chạy virtual thread khác. Đó là lý do virtual thread rẻ."},
+ {"q":"JDK 21, 500 virtual thread, mỗi cái <code>synchronized</code> trên object riêng rồi chờ 100 ms. Máy 16 CPU. Mất khoảng bao lâu?",
+  "options":["Khoảng 100 ms, vì không tranh khoá","Khoảng 50 giây, vì chạy lần lượt","Khoảng 3 giây, như pool 16 thread","Không bao giờ xong, vì deadlock"],
+  "answer":2,
+  "why":"Chờ trong synchronized ghim virtual thread vào carrier: chỉ 16 việc chờ được cùng lúc. 500 ÷ 16 × 100 ms ≈ 3,2 s."},
+ {"q":"Cách nhanh nhất để tìm dòng code gây pinning trên JDK 21?",
+  "options":["-Djdk.tracePinnedThreads=short","Lấy heap dump rồi mở bằng MAT","Đếm số thread trong thread dump","Bật GC log rồi tìm Pause Full"],
+  "answer":0,
+  "why":"Cờ này in stack của virtual thread bị ghim kèm lý do (MONITOR). Trên production: event JFR jdk.VirtualThreadPinned."},
+ {"q":"Job xử lý ảnh, thuần CPU, chạy trên máy 8 CPU. Đổi sang virtual thread thì sao?",
+  "options":["Nhanh gấp nhiều lần vì nhẹ hơn","Chậm hẳn vì bị pinning liên tục","Lỗi vì virtual thread cấm tính toán","Gần như không thay đổi tốc độ"],
+  "answer":3,
+  "why":"Chỉ có 8 CPU để tính. Virtual thread giúp khi việc chủ yếu là chờ, không giúp việc tính toán."},
+ {"q":"DB chỉ chịu 20 connection, app chạy virtual thread. Giới hạn thế nào cho đúng?",
+  "options":["Dùng Semaphore 20 giấy phép","Pool cố định 20 virtual thread","Đặt 20 carrier thread thôi","Bọc mọi truy vấn bằng synchronized"],
+  "answer":0,
+  "why":"Virtual thread không nên gom vào pool. Giới hạn tài nguyên bằng Semaphore (bài 32). synchronized còn gây thêm pinning."},
+ {"q":"(Ôn bài 30) Có gì cần cẩn thận với <code>ThreadLocal</code> khi dùng một triệu virtual thread?",
+  "options":["ThreadLocal không chạy trên virtual","Một triệu bản sao giá trị trong heap","Các virtual thread dùng chung một giá trị","ThreadLocal tự remove sau mỗi lần sleep"],
+  "answer":1,
+  "why":"Mỗi virtual thread có bản ThreadLocal riêng. Cache object đắt tiền trong ThreadLocal (kiểu \"mỗi thread một cái\") sẽ thành một triệu cái."}
+]</script>
+
+<h2>6 · Thử thách: bật virtual thread mà không nhanh lên</h2>
+<div class="lab">
+<p><code>Challenge.java</code>: 1000 request chạy trên virtual thread, mỗi request mở một <code>KetNoi</code> riêng và truy vấn DB (giả lập 50 ms). <code>KetNoi</code> giống driver JDBC đời cũ: bảo vệ socket bằng <code>synchronized</code>.</p>
+<pre><code>java Challenge</code></pre>
+<div class="expect"><pre><code>1000 request: 5882 ms  CHƯA ĐẠT</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa class <code>KetNoi</code></strong> để 1000 request xong dưới 500 ms, và vẫn bảo đảm mỗi <code>KetNoi</code> chỉ cho một thread dùng mỗi lúc. Trước khi sửa, chạy với <code>-Djdk.tracePinnedThreads=short</code> để xác nhận nguyên nhân. Vì sao lại mất vài giây, tính nhẩm ra được không?</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static class KetNoi {
+    private final ReentrantLock khoa = new ReentrantLock();
+
+    String truyVan(String sql) {
+        khoa.lock();
+        try {
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return "ok";
+        } finally {
+            khoa.unlock();
+        }
+    }
+}</code></pre>
+<div class="expect"><pre><code>1000 request: 68 ms  ĐẠT</code></pre></div>
+<p>Tính nhẩm: 1000 ÷ 16 carrier ≈ 63 lượt × 50 ms ≈ 3,1 s; con số đo được cao hơn (~5,9 s trên máy này) vì còn chi phí tạo và lên lịch thread. <code>ReentrantLock</code> vẫn bảo đảm một thread mỗi lúc, nhưng khi chờ thì virtual thread nhả carrier. Ngoài đời, cách sửa thường là nâng driver (ví dụ PostgreSQL JDBC từ bản 42.6 đã thay <code>synchronized</code> bằng lock) hoặc nâng lên JDK 24+.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: bật virtual thread trong Spring Boot</summary>
+<p>Từ Spring Boot 3.2, chỉ cần <code>spring.threads.virtual.enabled=true</code> (trên Java 21): Tomcat xử lý mỗi request trên một virtual thread, <code>@Async</code> và scheduler cũng vậy.<a class="cite" href="https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-3.2-Release-Notes">[Spring Boot 3.2 Release Notes]</a> Trước khi bật trên production: chạy tải thử với JFR, xem có <code>jdk.VirtualThreadPinned</code> không; kiểm tra pool connection DB (HikariCP) đủ lớn, vì giờ số request chờ DB cùng lúc có thể tăng vọt; và nhớ ThreadLocal.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://openjdk.org/jeps/444">JEP 444: Virtual Threads</a>, đặc biệt các phần "Pinning" và "Do not pool virtual threads". Hướng dẫn thực hành: <a href="https://docs.oracle.com/en/java/javase/21/core/virtual-threads.html">Oracle Core Libraries: Virtual Threads</a>. Tiếp theo: <a href="https://openjdk.org/jeps/491">JEP 491</a> để xem JDK 24 sửa pinning thế nào.</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Virtual thread khác coroutine của Kotlin thế nào?", "WebFlux còn cần không khi đã có virtual thread?", "HikariCP có bị pinning không?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0041-on-tap-tong-hop.html">← Bài 41: Ôn tập tổng hợp</a><a href="0043-annotation-nang-cao.html">Bài 43: Annotation nâng cao →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I/O: UTF-8 và đọc file lớn</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>I/O: UTF-8 và đọc file lớn</h1>
+<p class="subtitle">Bài 38 · Ưu tiên 3 · Tên khách "Nguyễn" biến thành "Nguyá»…n", job import CSV chết vì OOM: hai lỗi I/O hay gặp nhất ở backend, và cách tránh cả hai</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0021-exception.html">Bài 21</a> (try-with-resources), <a href="0033-outofmemoryerror.html">Bài 33</a> (OOM)</span><span>Thư mục thực hành: <code>lab/l0038</code></span></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích được vì sao chữ tiếng Việt bị lỗi font kiểu "Nguyá»…n", và chỉ ra dòng code gây ra nó.</li>
+  <li>Biết API nào luôn dùng UTF-8, API nào dùng "charset mặc định của máy" (nguồn gốc của lỗi chỉ xảy ra trên server).</li>
+  <li>Đọc file hàng trăm MB với heap chỉ vài chục MB, và biết vì sao buffer làm code nhanh gấp ~20 lần.</li>
+</ul>
+
+<h2>1 · Ôn bài 21 và bài 33 (trả lời trong đầu trước)</h2>
+<div class="callout">
+<p>(a) Mở file trong <code>try (...)</code> thì có lợi gì so với mở bình thường?</p>
+<p>(b) <code>OutOfMemoryError: Java heap space</code> nghĩa là gì, và có phải lúc nào cũng do leak?</p>
+<details><summary>Kiểm tra</summary>(a) try-with-resources tự gọi <code>close()</code> kể cả khi có exception, nên file handle không bị rò. (b) Heap không còn chỗ cho object mới. Không nhất thiết là leak: có khi chương trình cố giữ <em>cùng lúc</em> quá nhiều dữ liệu sống, đúng như mục 4 của bài này.</details></div>
+
+<!-- ============================================================ -->
+<h2>2 · Byte và ký tự là hai thứ khác nhau</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Charset</strong> (bảng mã) là quy tắc đổi ký tự thành byte (<em>encode</em>) và byte thành ký tự (<em>decode</em>). File, socket, database chỉ chứa byte; <code>String</code> trong Java chứa ký tự. Mỗi lần đi qua ranh giới đó đều có một charset được dùng, ghi rõ hoặc ngầm định.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/nio/charset/Charset.html">[Javadoc Charset]</a></dd>
+  <dt>UTF-8</dt><dd>Bảng mã phổ biến nhất hiện nay: chữ ASCII mất 1 byte, chữ tiếng Việt có dấu mất 2–3 byte. <code>windows-1252</code>, <code>ISO-8859-1</code> là bảng mã cũ, mỗi byte là một ký tự, không có chữ "ễ".</dd>
+  <dt>Lỗi xảy ra khi</dt><dd>Ghi bằng bảng mã này, đọc bằng bảng mã khác. Byte vẫn đúng, chỉ có cách hiểu sai.</dd>
+</dl>
+<p><code>MatDau.java</code> ghi một cái tên ra file bằng UTF-8, rồi giải mã cùng các byte đó theo nhiều cách:</p>
+<pre><code>cd lab/l0038
+javac -d . *.java
+java MatDau</code></pre>
+<div class="expect"><pre><code>1) Số ký tự: <span class="hl">15</span>, số byte UTF-8: <span class="hl">21</span>
+2) Giải mã bằng UTF-8        : Nguyễn Thị Hằng
+3) Giải mã bằng windows-1252 : <span class="hl">Nguyá»…n Thá»‹ Háº±ng</span>
+4) Mã hoá bằng US-ASCII      : <span class="hl">Nguy?n Th? H?ng</span></code></pre></div>
+<ol>
+  <li><strong>15 ký tự nhưng 21 byte</strong>: "ễ", "ị", "ằ" mỗi chữ 3 byte. Vì vậy cột <code>VARCHAR(n)</code> hay giới hạn "tối đa n byte" phải tính theo byte, không theo <code>length()</code>.</li>
+  <li>Đúng bảng mã: đúng chữ.</li>
+  <li>Sai bảng mã khi <strong>đọc</strong>: 3 byte của "ễ" bị hiểu thành 3 ký tự "á»…". Đây là kiểu lỗi bạn thấy trên web và trong log; nó có tên là <em>mojibake</em>. Dữ liệu gốc vẫn còn, đọc lại đúng bảng mã là chữa được.</li>
+  <li>Sai bảng mã khi <strong>ghi</strong>: ASCII không có "ễ" nên thay bằng <code>?</code>. Dữ liệu <strong>mất hẳn</strong>, không cứu được.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2>3 · Bẫy: charset "mặc định của máy"</h2>
+<p>Nhiều API cũ không bắt bạn ghi charset, mà dùng charset mặc định của máy: <code>new FileReader(f)</code>, <code>new FileWriter(f)</code>, <code>new String(bytes)</code>, <code>s.getBytes()</code>. <code>MoiTruong.java</code> đọc lại file <code>khach.txt</code> (UTF-8) bằng <code>new FileReader("khach.txt")</code>, chạy trên hai "máy":</p>
+<pre><code>java MoiTruong                                      # laptop của bạn
+LC_ALL=C java -Dfile.encoding=COMPAT MoiTruong      # giả lập server cũ / JDK 17 trở xuống</code></pre>
+<div class="expect"><pre><code>charset mac dinh: UTF-8
+doc ra dung ten? true (15 ky tu)
+charset mac dinh: <span class="hl">US-ASCII</span>
+doc ra dung ten? <span class="hl">false (21 ky tu)</span></code></pre></div>
+<p>Cùng một code, cùng một file, hai kết quả. Từ <strong>JDK 18</strong>, charset mặc định là UTF-8 trên mọi máy (JEP 400); trước đó nó lấy theo hệ điều hành và locale: Windows thường là <code>windows-1252</code>, container tối giản với <code>LANG</code> trống thì là ASCII.<a class="cite" href="https://openjdk.org/jeps/400">[JEP 400: UTF-8 by Default]</a> Cờ <code>-Dfile.encoding=COMPAT</code> mà JEP 400 cung cấp để quay lại hành vi cũ chính là cách lab giả lập một server như thế. Rất nhiều hệ thống production vẫn chạy JDK 11 hoặc 17.</p>
+<p>Còn các method trong <code>java.nio.file.Files</code> (<code>readString</code>, <code>writeString</code>, <code>newBufferedReader</code>, <code>lines</code>...) thì <strong>luôn dùng UTF-8</strong> khi bạn không ghi charset, ở mọi phiên bản, không phụ thuộc máy.<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/nio/file/Files.html#newBufferedReader(java.nio.file.Path)">[Javadoc Files.newBufferedReader]</a></p>
+<div class="remember">Ở mọi chỗ đổi giữa byte và chữ, hãy <strong>ghi rõ charset</strong> (<code>StandardCharsets.UTF_8</code>), hoặc dùng <code>Files.*</code>. Đừng để code phụ thuộc vào máy nó chạy. Cùng một bài học với <code>ZoneId.systemDefault()</code> ở <a href="0037-java-time.html">bài 37</a>: thứ gì "mặc định theo máy" thì sẽ khác nhau giữa laptop và server.</div>
+
+<!-- ============================================================ -->
+<h2>4 · File lớn: đọc hết hay đọc từng dòng?</h2>
+<p>Tạo một file đơn hàng 2 triệu dòng (~100 MB) giống file import thật:</p>
+<pre><code>java TaoFile</code></pre>
+<div class="expect"><pre><code>đã tạo don.csv: 2000000 dòng, 103 MB</code></pre></div>
+<p><code>DocHet.java</code> làm theo cách hay thấy nhất: <code>Files.readAllLines</code> đọc hết vào một <code>List</code>, rồi cộng cột tiền. <code>DocTungDong.java</code> dùng <code>BufferedReader.readLine()</code>, mỗi lần một dòng. Chạy cả hai với heap nhỏ:</p>
+<pre><code>java -Xmx64m DocHet
+java -Xmx16m DocTungDong</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" <span class="hl">java.lang.OutOfMemoryError: Java heap space</span>
+tổng tiền: 999000000000, <span class="hl">388 ms</span></code></pre></div>
+<p>Với heap mặc định của máy (lớn), <code>DocHet</code> vẫn chạy được (~520 ms). Đó chính là cái bẫy: chạy tốt trên máy dev với file test 1 MB, rồi chết trên container 512 MB khi khách upload file thật. File 103 MB biến thành 2 triệu <code>String</code> trong heap, mỗi cái kèm header object và mảng byte bên trong (bài 4), nên tốn gấp mấy lần dung lượng file. Javadoc ghi rõ <code>readAllLines</code> và <code>readAllBytes</code> "không dành cho file lớn".<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/nio/file/Files.html#readAllLines(java.nio.file.Path,java.nio.charset.Charset)">[Javadoc Files.readAllLines]</a></p>
+<p>Đọc từng dòng thì lúc nào trong heap cũng chỉ có một dòng và một buffer 8 KB, nên <strong>16 MB heap là đủ cho file bao nhiêu GB cũng được</strong>. Có thể viết gọn bằng stream, nhưng phải đóng nó:</p>
+<pre><code>try (Stream&lt;String&gt; dong = Files.lines(Path.of("don.csv"))) {   // không đóng = rò file handle
+    long tong = dong.mapToLong(d -&gt; Long.parseLong(d.substring(d.lastIndexOf(',') + 1))).sum();
+}</code></pre>
+<p><a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/nio/file/Files.html#lines(java.nio.file.Path)">[Javadoc Files.lines: "should be used within a try-with-resources"]</a></p>
+
+<!-- ============================================================ -->
+<h2>5 · Vì sao cần "Buffered"</h2>
+<p><code>FileInputStream.read()</code> đọc <strong>một byte</strong>, và mỗi lần gọi là một lần nhờ hệ điều hành (system call). <code>BufferedInputStream</code> lấy một mẻ 8 KB một lần, rồi trả từng byte từ bộ nhớ. <code>TungByte.java</code> đếm dòng trong 20 MB đầu của file theo hai cách:</p>
+<pre><code>java TungByte</code></pre>
+<div class="expect"><pre><code>FileInputStream trần : 397395 dòng, <span class="hl">5857 ms</span>
+có BufferedInputStream: 397395 dòng, <span class="hl">304 ms</span></code></pre></div>
+<p>Nhanh gấp ~19 lần chỉ nhờ bọc thêm một lớp. Đây là pattern Decorator của <a href="0028-ke-thua-vs-composition.html">bài 28</a>: <code>BufferedInputStream</code> <em>chứa</em> một <code>InputStream</code> và thêm tính năng cho nó. Cả thư viện <code>java.io</code> được xây theo kiểu bọc lồng nhau như vậy: <code>new BufferedReader(new InputStreamReader(new FileInputStream(f), UTF_8))</code> = đọc byte, giải mã thành chữ, gom thành dòng. (Số ms tuỳ máy; tỉ lệ chênh mới là điều đáng nhớ.)</p>
+
+<dl class="concept">
+  <dt>java.io</dt><dd>API gốc (Java 1.0): <code>InputStream</code>/<code>OutputStream</code> cho byte, <code>Reader</code>/<code>Writer</code> cho chữ, ghép lồng nhau. Vẫn dùng hằng ngày.</dd>
+  <dt>java.nio.file</dt><dd>"NIO.2" (Java 7): <code>Path</code> và <code>Files</code>, method tiện ích, mặc định UTF-8, báo lỗi rõ hơn <code>java.io.File</code>. Nên dùng cho code mới làm việc với file.<a class="cite" href="https://dev.java/learn/java-io/">[dev.java: Java I/O API]</a></dd>
+  <dt>Channel, Buffer, Selector</dt><dd>Phần NIO cho I/O không chặn (non-blocking) trên mạng: một thread phục vụ hàng nghìn kết nối. Bạn ít khi viết trực tiếp, nhưng nó là nền của Netty, mà Spring WebFlux chạy trên Netty.</dd>
+</dl>
+
+<!-- ============================================================ -->
+<h2>6 · Tự kiểm tra</h2>
+<p>Không nhìn lại bài. Nghĩ ra đáp án trong đầu trước rồi mới bấm.</p>
+<div class="quiz" data-quiz="q38"></div>
+<script type="application/json" id="q38">[
+ {"q":"Màn hình hiện \"Nguyá»…n\" thay vì \"Nguyễn\". Chuyện gì đã xảy ra?",
+  "options":["Byte UTF-8 bị đọc bằng bảng mã khác","File bị hỏng byte khi đang ghi ra","Font chữ của máy thiếu chữ có dấu","Chuỗi bị cắt mất một nửa số byte"],
+  "answer":0,
+  "why":"Ba byte UTF-8 của \"ễ\" bị giải mã bằng windows-1252/ISO-8859-1 thành ba ký tự \"á»…\". Byte còn nguyên, đọc lại bằng UTF-8 là đúng."},
+ {"q":"Ghi \"Nguyễn\" bằng <code>getBytes(US_ASCII)</code> rồi lưu xuống. Đọc lại bằng UTF-8 được gì?",
+  "options":["Nguyễn, vì UTF-8 chứa cả ASCII","Nguyá»…n, giống lỗi đọc sai mã","Nguy?n, chữ ễ đã mất vĩnh viễn","Exception vì byte không hợp lệ"],
+  "answer":2,
+  "why":"ASCII không có \"ễ\" nên lúc <em>ghi</em> nó bị thay bằng <code>?</code>. Thông tin mất ngay từ lúc encode, đọc kiểu gì cũng không cứu được."},
+ {"q":"Code nào cho kết quả <strong>khác nhau</strong> giữa JDK 17 trên Windows và JDK 21 trên Linux?",
+  "options":["Files.readString(p)","Files.newBufferedReader(p)","Files.lines(p)","new FileReader(f)"],
+  "answer":3,
+  "why":"<code>FileReader</code> không ghi charset thì dùng charset mặc định của máy (Windows + JDK 17: windows-1252). Các method của <code>Files</code> luôn mặc định UTF-8."},
+ {"q":"Job import file CSV 2 GB, container có heap 512 MB. Cách đọc nào an toàn?",
+  "options":["Files.readAllLines rồi duyệt List","Files.readString rồi split dòng","BufferedReader đọc từng dòng một","Files.readAllBytes rồi new String"],
+  "answer":2,
+  "why":"Đọc từng dòng chỉ giữ một dòng và buffer 8 KB trong heap. Ba cách còn lại đều nạp cả file vào heap cùng lúc."},
+ {"q":"Vì sao <code>Files.lines(p)</code> nên nằm trong try-with-resources?",
+  "options":["Để stream chạy nhanh gấp đôi","Nó giữ file mở tới khi close","Để bắt được IOException bên trong","Nếu không, stream đọc mất dòng"],
+  "answer":1,
+  "why":"Stream của <code>Files.lines</code> giữ một file handle đang mở. Không đóng thì rò handle, chạy lâu sẽ gặp \"Too many open files\"."},
+ {"q":"(Ôn bài 28) <code>new BufferedInputStream(new FileInputStream(f))</code> là pattern gì?",
+  "options":["Kế thừa để override read()","Singleton dùng chung buffer","Decorator bọc thêm tính năng","Proxy tạo lúc chạy bằng JDK"],
+  "answer":2,
+  "why":"BufferedInputStream <em>chứa</em> một InputStream khác (composition) và thêm buffer cho nó: đúng Decorator ở bài 28."}
+]</script>
+
+<h2>7 · Thử thách: thống kê đơn Hà Nội với heap 32 MB</h2>
+<div class="lab">
+<p><code>Challenge.java</code> đếm số đơn và tổng tiền của thành phố "Hà Nội" trong <code>don.csv</code>. Code hiện tại có <strong>hai</strong> lỗi. Chạy với heap của một container nhỏ:</p>
+<pre><code>java -Xmx32m Challenge</code></pre>
+<div class="expect"><pre><code>Exception in thread "main" java.lang.OutOfMemoryError: Java heap space
+	at java.base/java.nio.file.Files.read(Files.java:3231)</code></pre></div>
+<p>Thử chạy không có <code>-Xmx32m</code>: không OOM nữa, nhưng vẫn sai.</p>
+<div class="expect"><pre><code>ra      : KetQua[soDon=<span class="hl">0</span>, tongTien=<span class="hl">0</span>]
+mong đợi: KetQua[soDon=500000, tongTien=249000000000]
+CHƯA ĐẠT</code></pre></div>
+<p>Nhiệm vụ: <strong>chỉ sửa <code>thongKe</code></strong> để <code>java -Xmx32m Challenge</code> in <code>ĐẠT</code>. Trước khi sửa, hãy nói được vì sao số đơn là 0 chứ không phải một số sai nào đó.</p>
+<details><summary>Xem lời giải</summary>
+<pre><code>static KetQua thongKe(Path file, String thanhPho) throws Exception {
+    long soDon = 0, tong = 0;
+    try (BufferedReader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+        String dong;
+        while ((dong = r.readLine()) != null) {
+            String[] cot = dong.split(",");
+            if (cot[2].equals(thanhPho)) {
+                soDon++;
+                tong += Long.parseLong(cot[3]);
+            }
+        }
+    }
+    return new KetQua(soDon, tong);
+}</code></pre>
+<div class="expect"><pre><code>ra      : KetQua[soDon=500000, tongTien=249000000000]
+mong đợi: KetQua[soDon=500000, tongTien=249000000000]
+ĐẠT</code></pre></div>
+<p><strong>Lỗi 1, OOM</strong>: <code>readString</code> nạp cả 103 MB vào một <code>String</code>, rồi <code>split</code> tạo thêm 2 triệu String nữa. Đọc từng dòng thì 32 MB thừa sức. <strong>Lỗi 2, số 0</strong>: file là UTF-8 nhưng được đọc bằng ISO-8859-1, nên cột thành phố thành một chuỗi rác bắt đầu bằng "HÃ", không bao giờ <code>equals("Hà Nội")</code>. Nguy hiểm ở chỗ: không có exception nào cả, chỉ có báo cáo doanh thu bằng 0. Viết <code>Files.lines(file)</code> trong try-with-resources cũng đúng.</p>
+</details>
+</div>
+
+<details class="deep"><summary>Đào sâu: UTF-8 ở các tầng khác của backend</summary>
+<p>Chữ đi qua nhiều ranh giới byte ↔ chữ, và tầng nào cũng phải là UTF-8:</p>
+<ul>
+  <li><strong>HTTP</strong>: header <code>Content-Type: application/json</code>; JSON theo chuẩn mặc định là UTF-8.<a class="cite" href="https://www.rfc-editor.org/rfc/rfc8259#section-8.1">[RFC 8259 §8.1]</a> Spring Boot mặc định UTF-8 cho request/response (<code>server.servlet.encoding.charset</code>).</li>
+  <li><strong>MySQL</strong>: <code>utf8</code> của MySQL thật ra chỉ chứa tối đa 3 byte mỗi ký tự, nên emoji (4 byte) bị lỗi. Dùng <code>utf8mb4</code>.<a class="cite" href="https://dev.mysql.com/doc/refman/8.0/en/charset-unicode-utf8mb4.html">[MySQL: utf8mb4]</a></li>
+  <li><strong>Log và console</strong>: từ JDK 19, <code>System.out</code> dùng <code>stdout.encoding</code> (theo terminal), khác với <code>file.encoding</code>. Log ra "?" chưa chắc dữ liệu đã hỏng; có thể chỉ là terminal không hiển thị được. Khi nghi ngờ, in mã byte ra (<code>Arrays.toString(s.getBytes(UTF_8))</code>) để biết chắc.</li>
+</ul>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p>Nguồn chính: <a href="https://openjdk.org/jeps/400">JEP 400: UTF-8 by Default</a>. Đọc phần "Motivation" để thấy chính đội JDK liệt kê các lỗi charset mặc định mà bạn vừa gặp. Hướng dẫn tổng quan: <a href="https://dev.java/learn/java-io/">dev.java: Java I/O API</a> (phần đọc/ghi file bằng <code>Files</code>).</p>
+
+<p class="ask">Có chỗ nào chưa hiểu, dù là chỗ nhỏ? Cứ hỏi agent (giáo viên của bạn). Ví dụ: "Upload file trong Spring thì đọc từng dòng thế nào?", "Unicode và UTF-8 khác gì nhau?", "Có nên dùng memory-mapped file cho file rất lớn không?"... Nhớ gửi kết quả quiz và câu trả lời thử thách để mình nhận xét.</p>
+
+<div class="footer-nav"><a href="0037-java-time.html">← Bài 37: java.time</a><a href="0039-serialization.html">Bài 39: Serialization →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>
