@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Test trong Spring Boot</h1>
+<p class="subtitle">Cheat sheet · từ <a href="../lessons/0026-unit-test-dau-tien.html">Bài 26</a>, <a href="../lessons/0027-test-controller-voi-webmvctest.html">27</a>, <a href="../lessons/0028-test-ca-ung-dung-springboottest.html">28</a></p>
+
+<h2>Chọn loại test</h2>
+<table>
+  <tr><th></th><th>Unit</th><th><code>@WebMvcTest</code></th><th><code>@SpringBootTest</code></th></tr>
+  <tr><td>Context</td><td>Không</td><td>Tầng web</td><td>Toàn bộ</td></tr>
+  <tr><td>Service</td><td>Tự <code>new</code></td><td><code>@MockitoBean</code></td><td>Bean thật</td></tr>
+  <tr><td>Câu hỏi</td><td>Luật đúng?</td><td>HTTP đúng?</td><td>Ráp lại chạy?</td></tr>
+</table>
+
+<h2>Dependency và lệnh</h2>
+<pre><code>spring-boot-starter-test   (scope test)   // JUnit 5, AssertJ, Mockito, MockMvc, JsonPath, Hamcrest
+
+mvn -o test                                        // chạy mọi test trong src/test/java
+mvn -o test -Dtest='ProductApiTest#tenMethod'      // chạy một test</code></pre>
+<p><code>Failures</code> = khẳng định sai. <code>Errors</code> = exception bất ngờ (kể cả context không dựng được).</p>
+
+<h2>Unit test</h2>
+<pre><code>@Test
+void createRejectsZeroPrice() {
+    ProductService service = new ProductService(new ProductRepository());   // Arrange
+    assertThatThrownBy(() -&gt; service.create("Áo", 0))                       // Act + Assert
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("Giá phải lớn hơn 0");
+}
+
+assertThat(x).isEqualTo(1L);   assertThat(list).hasSize(2);   assertThat(list).isEmpty();</code></pre>
+
+<h2><code>@WebMvcTest</code></h2>
+<pre><code>@WebMvcTest(ProductController.class)
+class ProductControllerTest {
+    @Autowired MockMvc mockMvc;
+    @MockitoBean ProductService productService;     // thiếu → "required a bean of type … could not be found"
+
+    @Test
+    void findById() throws Exception {
+        given(productService.findById(1L)).willReturn(Optional.of(new Product(1L, "Áo", 1)));
+        mockMvc.perform(get("/products/1"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.name").value("Áo"));
+    }
+}
+
+mockMvc.perform(post("/products").contentType(MediaType.APPLICATION_JSON).content("{...}"))
+then(productService).should(never()).create(anyString(), anyLong());
+then(productService).shouldHaveNoInteractions();</code></pre>
+<p>Mock chưa dặn trả giá trị rỗng: <code>null</code>, 0, <code>Optional.empty()</code>, list rỗng.</p>
+
+<h2><code>@SpringBootTest</code></h2>
+<pre><code>@SpringBootTest
+@AutoConfigureMockMvc
+class ProductApiTest { @Autowired MockMvc mockMvc; ... }
+
+String body = mockMvc.perform(post(...)).andReturn().getResponse().getContentAsString();
+Integer id = JsonPath.read(body, "$.id");                      // đọc id thay vì đoán
+.andExpect(jsonPath("$[*].name", hasItems("Áo", "Mũ")))        // "có chứa" thay vì đếm
+.andExpect(jsonPath("$[*].name", not(hasItem("Áo lỗi"))))</code></pre>
+
+<h2>Ghi nhớ</h2>
+<ul>
+  <li>Test giá trị <strong>biên</strong> (0, chuỗi rỗng), không chỉ giá trị sai rõ ràng.</li>
+  <li><code>@SpringBootTest</code> <strong>không chạy <code>main</code></strong>: test tự tạo dữ liệu.</li>
+  <li>Context được dùng lại giữa các test → dữ liệu trong bean sống qua nhiều test. Thứ tự test không phải thứ tự trong file.</li>
+  <li>Không khẳng định điều phụ thuộc test khác (id cụ thể, tổng số phần tử). <code>@DirtiesContext</code> chỉ là phương án cuối.</li>
+  <li>Mock kiểm tra tầng đang test, không kiểm tra tầng bị mock.</li>
+  <li>Test không ghi vào database dev: <code>@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:…")</code>. <strong>Đừng</strong> tạo <code>src/test/resources/application.properties</code>: nó che hẳn file của main (<a href="../lessons/0029-moc-4-quan-he-va-test.html">Mốc 4</a>).</li>
+</ul>
+<h2>Tầng repository (bài 48–49)</h2>
+<pre><code>@DataJpaTest                              // entity + repository, H2 in-memory, Flyway chạy, rollback mỗi test
+class ProductRepositoryTest {
+    @Autowired ProductRepository products;
+    @Autowired TestEntityManager em;      // em.flush(); em.clear();  trước khi đọc lại
+}
+
+@DataJpaTest @Testcontainers               // + spring-boot-testcontainers, org.testcontainers:postgresql, junit-jupiter
+class ProductRepositoryPgTest {
+    @Container @ServiceConnection
+    static PostgreSQLContainer&lt;?&gt; postgres = new PostgreSQLContainer&lt;&gt;("postgres:16-alpine");
+}</code></pre>
+<p>Không cần <code>@AutoConfigureTestDatabase(replace = NONE)</code> khi dùng <code>@ServiceConnection</code> (mặc định <code>NON_TEST</code>). <code>@Commit</code> làm dữ liệu rò sang test sau.</p>
+<p><strong>Có Security:</strong> thêm <code>spring-security-test</code>; <code>@Import(SecurityConfig.class)</code> vào <code>@WebMvcTest</code>; giả lập user bằng <code>.with(jwt())</code> (<a href="../lessons/0044-test-voi-security.html">bài 44</a>, <a href="security.html">Security</a>).</p>
+<p>Nguồn: <a href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html">Spring Boot: Testing Spring Boot Applications</a> · <a href="https://junit.org/junit5/docs/5.12.2/user-guide/index.html">JUnit 5 User Guide</a> · <a href="https://assertj.github.io/doc/">AssertJ</a></p>
+<p>Xem thêm: <a href="lo-trinh.html">Lộ trình</a> · <a href="glossary.html">Bảng thuật ngữ</a> · <a href="errors.html">Lỗi</a></p>
+</body>
+</html>

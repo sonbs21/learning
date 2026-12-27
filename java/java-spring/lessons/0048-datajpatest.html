@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 48 · @DataJpaTest</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Test riêng tầng repository: <code>@DataJpaTest</code></h1>
+<p class="subtitle">Bài 48 · Câu truy vấn cũng là logic. Kiểm tra nó trên database thật (in-memory), nhanh, sạch sau mỗi test, và một cái bẫy cache</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0027-test-controller-voi-webmvctest.html">bài 27</a> (test slice), <a href="0034-query-va-join-fetch.html">bài 34</a> (<code>@Query</code>), <a href="0046-flyway-migration.html">bài 46</a> (Flyway)</span><span>Thư mục thực hành: <code>lab/l0048</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 27–28:</strong> <code>@WebMvcTest</code> và <code>@SpringBootTest</code> khác nhau ở đâu?
+<details><summary>Xem lại</summary><p><code>@WebMvcTest</code> chỉ nạp tầng web; service/repository phải giả bằng <code>@MockitoBean</code>. <code>@SpringBootTest</code> nạp cả ứng dụng: thật hết, nhưng chậm hơn. Bài này là "lát cắt" thứ ba: chỉ tầng JPA.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết test <code>@DataJpaTest</code> cho derived query và <code>@Query</code>.</li>
+  <li>Giải thích ba điều slice này làm sẵn: database in-memory, chạy migration, rollback sau mỗi test.</li>
+  <li>Tránh bẫy "lưu rồi đọc lại" bằng <code>TestEntityManager.flush()</code> + <code>clear()</code>.</li>
+</ul>
+
+<h2>1 · Vì sao cần test repository?</h2>
+<p><code>lab/l0048</code> (điểm cuối bài 47, quay về H2, thêm migration <code>V3</code> cho cột <code>stock</code>) có hai method repository:</p>
+<pre><code>// Tìm theo tên, không phân biệt hoa thường: "áo" khớp "Áo thun"
+List&lt;Product&gt; findByNameContainingIgnoreCase(String keyword);
+
+// Sản phẩm sắp hết hàng: tồn kho dưới ngưỡng, ít nhất đứng trước
+@Query("select p from Product p where p.stock &lt; :min order by p.stock")
+List&lt;Product&gt; lowStock(int min);</code></pre>
+<p>Không có dòng Java logic nào, nhưng vẫn có thể sai: gõ nhầm tên method, <code>&lt;</code> thành <code>&lt;=</code>, quên <code>order by</code>. <code>@WebMvcTest</code> không bắt được (repository bị giả). <code>@SpringBootTest</code> bắt được nhưng phải bật cả app. Cần một thứ ở giữa.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@DataJpaTest</code>: test slice chỉ nạp entity, repository và hạ tầng JPA. <em>"If an embedded database is available on the classpath, it configures one as well. SQL queries are logged by default… Regular @Component and @ConfigurationProperties beans are not scanned… By default, data JPA tests are transactional and roll back at the end of each test."</em><a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.autoconfigured-spring-data-jpa">[Spring Boot: Auto-configured Data JPA Tests]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Kiểm tra câu SQL thật mà Hibernate sinh ra, trên database thật, mà không phải dựng web, service, security.</dd>
+  <dt>Dùng khi</dt><dd>Method repository có logic: derived query dài, <code>@Query</code>, phân trang, quan hệ, ràng buộc của bảng.</dd>
+  <dt>Không dùng khi</dt><dd>Method có sẵn của <code>JpaRepository</code> (<code>save</code>, <code>findById</code>): Spring Data đã test chúng rồi. Luật nghiệp vụ trong service: unit test (bài 26) nhanh hơn.</dd>
+</dl>
+
+<h2>2 · Bước 1: test đầu tiên</h2>
+<p>Tạo <code>src/test/java/dev/lab/ProductRepositoryTest.java</code>:</p>
+<pre><code>@DataJpaTest
+class ProductRepositoryTest {
+
+    @Autowired ProductRepository products;
+
+    @Test
+    void database_trong_khi_bat_dau() {
+        assertThat(products.count()).isEqualTo(0);
+    }
+
+    @Test
+    void tim_theo_ten_khong_phan_biet_hoa_thuong() {
+        products.save(new Product("Áo thun", 150000, 10));
+        products.save(new Product("Quần jean", 450000, 2));
+        assertThat(products.findByNameContainingIgnoreCase("ÁO"))
+                .extracting(Product::getName).containsExactly("Áo thun");
+    }
+
+    @Test
+    void sap_het_hang_xep_it_nhat_truoc() {
+        products.save(new Product("Áo thun", 150000, 10));
+        products.save(new Product("Quần jean", 450000, 2));
+        products.save(new Product("Mũ lưỡi trai", 90000, 0));
+        assertThat(products.lowStock(5))
+                .extracting(Product::getName).containsExactly("Mũ lưỡi trai", "Quần jean");
+    }
+}</code></pre>
+<p>Import: <code>org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest</code>, <code>static org.assertj.core.api.Assertions.assertThat</code>. <code>extracting(Product::getName)</code> lấy ra danh sách tên để so; <code>containsExactly</code> kiểm tra cả <em>thứ tự</em>.</p>
+<pre><code>cd lab/l0048
+mvn -o test</code></pre>
+<div class="expect"><pre><code>... FlywayExecutor : Database: <span class="hl">jdbc:h2:mem:f6676858-0479-4ff5-b87e-c7e3c4111308</span> (H2 2.3)
+... DbMigrate      : Successfully applied 3 migrations to schema "PUBLIC", now at version v3
+Hibernate: insert into product (name,stock,unit_price,id) values (?,?,?,default)
+...
+Hibernate: select p1_0.id,p1_0.name,p1_0.stock,p1_0.unit_price from product p1_0 where p1_0.stock&lt;? order by p1_0.stock
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>Đọc log:</p>
+<ol>
+  <li><strong>Database đã bị thay</strong>: <code>application.properties</code> trỏ tới file <code>./data/labdb</code>, nhưng test dùng <code>jdbc:h2:mem:&lt;chuỗi ngẫu nhiên&gt;</code>. Dữ liệu dev không bị đụng tới.</li>
+  <li><strong>Flyway vẫn chạy</strong> cả 3 migration: bảng trong test được tạo đúng như production, không phải do Hibernate đoán.</li>
+  <li><strong>SQL được in</strong>: bạn thấy câu <code>where p1_0.stock&lt;? order by p1_0.stock</code> mà <code>@Query</code> sinh ra.</li>
+  <li><code>database_trong_khi_bat_dau</code> xanh: <code>App</code> (một <code>@Component</code> thêm 3 sản phẩm lúc khởi động) không chạy trong slice này.</li>
+</ol>
+
+<h2>3 · Bước 2: mỗi test một database sạch</h2>
+<p>Ba test trên đều <code>save</code>, vậy sao test đếm vẫn ra 0, bất kể thứ tự chạy? Kiểm chứng bằng hai test chạy theo thứ tự cố định:</p>
+<pre><code>@DataJpaTest
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class RollbackTest {
+    @Autowired ProductRepository products;
+
+    @Test @Order(1)
+    void test_1_luu_mot_san_pham() {
+        products.save(new Product("Áo thun", 150000, 10));
+        assertThat(products.count()).isEqualTo(1);
+    }
+
+    @Test @Order(2)
+    void test_2_database_lai_trong() {
+        assertThat(products.count()).isEqualTo(0);
+    }
+}</code></pre>
+<div class="expect"><pre><code>[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>Mỗi test chạy trong một transaction, và transaction đó bị <strong>rollback</strong> khi test kết thúc. Giờ thêm <code>@Commit</code> (<code>org.springframework.test.annotation.Commit</code>) vào test 1:</p>
+<pre><code>@Test @Order(1) <span class="hl">@Commit</span></code></pre>
+<div class="expect"><pre><code>[ERROR]   RollbackTest.test_2_database_lai_trong:26
+expected: 0L
+ but was: <span class="bad-hl">1L</span></code></pre></div>
+<p>Dữ liệu của test 1 rò sang test 2. Đây đúng là lý do rollback là mặc định: test không phụ thuộc nhau, chạy theo thứ tự nào cũng được. Xóa <code>@Commit</code> đi.</p>
+
+<h2>4 · Bước 3: cái bẫy "lưu rồi đọc lại"</h2>
+<p>Test kiểu này rất phổ biến: lưu, rồi đọc lại để chắc dữ liệu đã vào database. Thêm hai test, in ra để thấy SQL:</p>
+<pre><code>@Autowired TestEntityManager em;   // org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager
+
+@Test
+void doc_lai_ngay_sau_khi_luu() {
+    Product saved = products.save(new Product("Áo thun", 150000, 10));
+    System.out.println("&gt;&gt;&gt; --- đọc lại ---");
+    Product found = products.findById(saved.getId()).orElseThrow();
+    System.out.println("&gt;&gt;&gt; cùng một object? " + (found == saved));
+}
+
+@Test
+void doc_lai_sau_flush_va_clear() {
+    Product saved = products.save(new Product("Áo thun", 150000, 10));
+    <span class="hl">em.flush();</span>
+    <span class="hl">em.clear();</span>
+    System.out.println("&gt;&gt;&gt; --- đọc lại ---");
+    Product found = products.findById(saved.getId()).orElseThrow();
+    System.out.println("&gt;&gt;&gt; cùng một object? " + (found == saved));
+}</code></pre>
+<p><strong>Đoán trước:</strong> test nào có câu <code>select</code>?</p>
+<div class="expect"><pre><code>Hibernate: insert into product (name,stock,unit_price,id) values (?,?,?,default)
+&gt;&gt;&gt; --- đọc lại ---
+<span class="hl">Hibernate: select p1_0.id,p1_0.name,p1_0.stock,p1_0.unit_price from product p1_0 where p1_0.id=?</span>
+&gt;&gt;&gt; cùng một object? false             ← doc_lai_sau_flush_va_clear
+Hibernate: insert into product (name,stock,unit_price,id) values (?,?,?,default)
+&gt;&gt;&gt; --- đọc lại ---
+&gt;&gt;&gt; cùng một object? <span class="bad-hl">true</span>              ← doc_lai_ngay_sau_khi_luu: không có select nào!</code></pre></div>
+<p>(JUnit tự chọn thứ tự chạy hai test; ở máy tôi, test có <code>flush</code> chạy trước.) Trong <code>doc_lai_ngay_sau_khi_luu</code>, <code>findById</code> <em>không hề hỏi database</em>: cả test nằm trong một transaction, và Hibernate trả lại đúng object nó đang giữ trong bộ nhớ của transaction (persistence context, cùng cơ chế giúp dirty checking ở bài 30). Test kiểu đó vẫn xanh kể cả khi một cột không được lưu đúng. <code>flush()</code> đẩy các lệnh <code>insert</code> xuống database; <code>clear()</code> xóa bộ nhớ đó, buộc lần đọc sau phải <code>select</code> thật.</p>
+<div class="remember">Test "lưu rồi đọc lại" trong <code>@DataJpaTest</code>: luôn <code>flush()</code> + <code>clear()</code> trước khi đọc, nếu không bạn chỉ đang test bộ nhớ của Hibernate.</div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@DataJpaTest</code>: chỉ entity + repository; <code>@Component</code> thường (như <code>App</code>) không chạy.</li>
+  <li>Database thay bằng H2 in-memory; Flyway vẫn chạy migration; SQL được in.</li>
+  <li>Mỗi test rollback khi kết thúc → test độc lập. <code>@Commit</code> làm dữ liệu rò sang test sau.</li>
+  <li>Lưu rồi đọc lại: <code>TestEntityManager.flush()</code> + <code>clear()</code> để có <code>select</code> thật.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q48"></div>
+<script type="application/json" id="q48">[
+ {"q":"<code>application.properties</code> trỏ tới H2 file <code>./data/labdb</code>. <code>@DataJpaTest</code> dùng database nào?",
+  "options":["Chính file ./data/labdb","Một H2 in-memory mới tạo","Không database, chỉ dùng mock","PostgreSQL trong container Docker"],
+  "answer":1,"why":"Log thật: <code>jdbc:h2:mem:f6676858-…</code>. Dữ liệu dev không bị đụng tới."},
+ {"q":"Test 1 lưu một sản phẩm. Test 2 chạy sau, đếm sản phẩm. Kết quả mặc định?",
+  "options":["0, vì test 1 đã bị rollback","1, vì test 1 đã lưu xong rồi","Lỗi, vì database đã bị đóng","Tùy thứ tự JUnit chọn chạy"],
+  "answer":0,"why":"Mỗi test là một transaction bị rollback. Thêm <code>@Commit</code> vào test 1 → test 2 nhận <code>1L</code>."},
+ {"q":"Lưu rồi <code>findById</code> ngay trong cùng test, không <code>flush</code>/<code>clear</code>. Điều gì xảy ra?",
+  "options":["Hibernate chạy select lấy dữ liệu mới","Test lỗi vì dữ liệu chưa được commit","Trả lại object trong bộ nhớ, không select","findById trả Optional rỗng vì chưa lưu"],
+  "answer":2,"why":"Kết quả thật: không có câu <code>select</code>, và <code>found == saved</code> là <code>true</code>."},
+ {"q":"Method nào <strong>ít cần</strong> viết test <code>@DataJpaTest</code> nhất?",
+  "options":["@Query lấy sản phẩm sắp hết hàng","Derived query dài với nhiều điều kiện","Truy vấn có phân trang và sắp xếp","save() có sẵn của JpaRepository"],
+  "answer":3,"why":"<code>save</code> là code của Spring Data, đã được test. Hãy test câu truy vấn <em>bạn</em> viết."},
+ {"q":"<em>(Ôn bài 47)</em> Dùng PostgreSQL mà chỉ có <code>flyway-core</code>. Lỗi gì?",
+  "options":["Migration checksum mismatch","password authentication failed","Unsupported Database: PostgreSQL","Schema-validation: missing column"],
+  "answer":2,"why":"Database ngoài H2/in-memory cần module riêng: <code>flyway-database-postgresql</code>."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Viết test cho đúng ranh giới của <code>lowStock</code>: sản phẩm có <code>stock</code> <strong>bằng</strong> ngưỡng (ví dụ <code>lowStock(2)</code> với Quần jean <code>stock = 2</code>) có được trả về không? Ghi dự đoán trước. Rồi cố tình đổi <code>&lt;</code> thành <code>&lt;=</code> trong <code>@Query</code>: test của bạn có đỏ không (bài 44: phá code để kiểm tra test)?</p>
+<p>Gửi output của cả hai lần chạy vào chat; tôi chưa chạy phần này.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.autoconfigured-spring-data-jpa">Spring Boot Reference: Auto-configured Data JPA Tests</a>. Đọc cả đoạn về <code>TestEntityManager</code> và <code>@AutoConfigureTestDatabase</code> (dùng khi muốn test chạy trên database thật thay vì in-memory).</p>
+<p>Tra nhanh: <a href="../reference/testing.html">Cheat sheet Test</a> · <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "persistence context là gì, sao nó giữ object?", "khi nào cần tắt rollback?", "<code>@DataJpaTest</code> có chạy service không?"</p>
+
+<div class="footer-nav"><a href="0047-postgresql-docker.html">← Bài 47: PostgreSQL thật</a><a href="0049-testcontainers.html">Bài 49: Testcontainers →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

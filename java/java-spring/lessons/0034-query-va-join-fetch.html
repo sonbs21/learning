@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 34 · @Query và join fetch</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1><code>@Query</code> và <code>join fetch</code>: tự viết câu truy vấn</h1>
+<p class="subtitle">Bài 34 · Khi tên method không đủ diễn đạt, viết JPQL; và lấy cả đơn, dòng hàng, sản phẩm trong một câu SQL</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0025-van-de-n-cong-1.html">bài 25</a>, <a href="0033-one-to-many-cascade.html">bài 33</a>, <a href="0017-query-method-tu-ten-ham.html">bài 17</a></span><span>Thư mục thực hành: <code>lab/l0034</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 33:</strong> <code>@OneToMany</code> mặc định là LAZY hay EAGER, và đọc <code>order.getItems()</code> gửi câu SQL nào?
+<details><summary>Xem lại</summary><p>LAZY. Gọi <code>getItems()</code> (trong transaction) gửi một câu riêng <code>select … from order_item … where i1_0.order_id=?</code>. Một đơn thì ổn. Bài này đọc <em>nhiều</em> đơn.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết truy vấn bằng <code>@Query</code> và JPQL, biết JPQL khác SQL ở đâu.</li>
+  <li>Dùng <code>join fetch</code> để lấy cha, con và cháu trong một câu SQL.</li>
+  <li>Biết <code>join fetch</code> có thể làm mất dòng, và khi nào dùng <code>left join fetch</code>.</li>
+</ul>
+
+<h2>1 · Hiện tượng: N+1 trên danh sách</h2>
+<p><code>lab/l0034</code> là bài 33 đã có cascade. <code>OrderService.seed()</code> tạo 3 đơn, mỗi đơn 2 dòng hàng. <code>printAll()</code> (có <code>@Transactional</code>) đọc <code>findAll()</code> rồi in dòng hàng của từng đơn.</p>
+<pre><code>cd lab/l0034
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> mấy câu SQL cho phần liệt kê?</p>
+<div class="expect"><pre><code>--- Liệt kê mọi đơn hàng kèm dòng hàng
+Hibernate: select o1_0.id from orders o1_0                                    <span class="hl">← 1</span>
+(có 3 đơn)
+Hibernate: select i1_0.order_id,... from order_item i1_0 left join product p1_0 ... where i1_0.order_id=?   <span class="bad-hl">← +1</span>
+Đơn 1: [1 x Áo thun, 2 x Mũ lưỡi trai]
+Hibernate: select i1_0.order_id,... from order_item i1_0 left join product p1_0 ... where i1_0.order_id=?   <span class="bad-hl">← +1</span>
+Đơn 2: [1 x Mũ lưỡi trai, 2 x Quần jean]
+Hibernate: select i1_0.order_id,... from order_item i1_0 left join product p1_0 ... where i1_0.order_id=?   <span class="bad-hl">← +1</span>
+Đơn 3: [1 x Quần jean, 2 x Áo thun]</code></pre></div>
+<p>Vấn đề N+1 của bài 25, lần này trên một <em>danh sách</em>: mỗi đơn, một câu lấy dòng hàng. Bài 25 sửa bằng <code>@EntityGraph</code>. Bài này học cách thứ hai, linh hoạt hơn: tự viết câu truy vấn.</p>
+
+<h2>2 · JPQL và <code>@Query</code></h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@Query("…")</code> trên một method repository: Spring Data chạy đúng câu bạn viết, thay vì đoán từ tên method (bài 17). Câu đó viết bằng <span class="term">JPQL</span> (Jakarta Persistence Query Language): trông giống SQL, nhưng nói về <strong>entity và field Java</strong>, không phải bảng và cột.<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html#jpa.query-methods.at-query">[Spring Data JPA: Using @Query]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Tên method có giới hạn: <code>findAllWithItemsAndProductsWhere…</code> sẽ dài vô tận, và không có cách nào nói "lấy kèm" bằng tên.</dd>
+  <dt>Dùng khi</dt><dd>Truy vấn có join, lấy kèm (<code>join fetch</code>), điều kiện phức tạp.</dd>
+  <dt>Không dùng khi</dt><dd>Derived query đã đủ rõ (<code>findByPriceLessThanEqual</code>): ngắn hơn và được kiểm tra lúc khởi động như nhau.</dd>
+</dl>
+<table>
+  <tr><th></th><th>SQL</th><th>JPQL</th></tr>
+  <tr><td>Từ đâu</td><td><code>from orders</code> (tên bảng)</td><td><code>from Order o</code> (tên class entity)</td></tr>
+  <tr><td>Nối bảng</td><td><code>join order_item i on i.order_id = o.id</code></td><td><code>join o.items i</code> (đi theo field)</td></tr>
+  <tr><td>Kết quả</td><td>Các dòng, các cột</td><td>Các object <code>Order</code></td></tr>
+</table>
+
+<h2>3 · Bước 1: <code>join fetch</code></h2>
+<p><code>join fetch</code> nghĩa là: "nối sang <code>items</code>, và <em>điền luôn</em> danh sách <code>items</code> của mỗi đơn bằng kết quả đó". Thêm vào <code>OrderRepository</code>:</p>
+<pre><code>import java.util.List;
+import org.springframework.data.jpa.repository.Query;
+...
+    <span class="hl">@Query("select o from Order o join fetch o.items")</span>
+    List&lt;Order&gt; findAllWithItems();</code></pre>
+<p>Rồi trong <code>OrderService.printAll()</code>, đổi <code>orders.findAll()</code> thành <code>orders.findAllWithItems()</code>. <strong>Đoán trước:</strong> còn mấy câu SQL?</p>
+<div class="expect"><pre><code>--- Liệt kê mọi đơn hàng kèm dòng hàng
+Hibernate: select o1_0.id,i1_0.order_id,i1_0.id,i1_0.product_id,i1_0.quantity from orders o1_0 <span class="hl">join order_item</span> i1_0 on o1_0.id=i1_0.order_id
+Hibernate: <span class="bad-hl">select p1_0.id,p1_0.name from product p1_0 where p1_0.id=?</span>
+Hibernate: <span class="bad-hl">select p1_0.id,p1_0.name from product p1_0 where p1_0.id=?</span>
+Hibernate: <span class="bad-hl">select p1_0.id,p1_0.name from product p1_0 where p1_0.id=?</span>
+(có 3 đơn)
+Đơn 1: [1 x Áo thun, 2 x Mũ lưỡi trai]
+...</code></pre></div>
+<p>Dòng hàng đã về trong một câu. Nhưng một N+1 <em>khác</em> lộ ra: câu join chỉ lấy <code>product_id</code>, nên Hibernate đi lấy từng sản phẩm (3 sản phẩm khác nhau → 3 câu). Trước đó lỗi này không thấy, vì câu lấy dòng hàng mặc định đã tự <code>left join product</code>. Đây là bài học hay gặp ngoài đời: <strong>sửa một N+1 có thể làm lộ ra N+1 kế tiếp</strong>. Luôn đếm lại câu SQL sau khi sửa.</p>
+
+<h2>4 · Bước 2: <code>join fetch</code> lồng nhau</h2>
+<p>JPQL cho phép đặt bí danh cho thứ vừa join (<code>i</code>), rồi join tiếp từ nó:</p>
+<pre><code>@Query("select o from Order o join fetch o.items i <span class="hl">join fetch i.product</span>")
+List&lt;Order&gt; findAllWithItems();</code></pre>
+<div class="expect"><pre><code>--- Liệt kê mọi đơn hàng kèm dòng hàng
+Hibernate: select o1_0.id,i1_0.order_id,i1_0.id,p1_0.id,p1_0.name,i1_0.quantity from orders o1_0
+           join order_item i1_0 on o1_0.id=i1_0.order_id join product p1_0 on p1_0.id=i1_0.product_id
+(có <span class="hl">3</span> đơn)
+Đơn 1: [1 x Áo thun, 2 x Mũ lưỡi trai]
+Đơn 2: [1 x Mũ lưỡi trai, 2 x Quần jean]
+Đơn 3: [1 x Quần jean, 2 x Áo thun]</code></pre></div>
+<p><strong>Một câu SQL</strong> cho cả ba bảng. Để ý dòng <code>(có 3 đơn)</code>: câu SQL trả về <em>6 dòng</em> (mỗi dòng hàng một dòng), vậy mà danh sách chỉ có 3 đơn, không bị lặp. Từ Hibernate 6, <em>"the returning duplicates of entities are now always filtered by Hibernate"</em>: Hibernate tự gộp các dòng thuộc cùng một đơn.<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.0/migration-guide/migration-guide.html#query-sqm-distinct">[Hibernate 6.0 Migration Guide: DISTINCT]</a> Các bài viết cũ (Hibernate 5) hay dặn thêm <code>distinct</code>; với phiên bản trong khoá này thì không cần.</p>
+<div class="remember"><code>join fetch</code> = join + điền dữ liệu vào quan hệ. Lấy kèm nhiều tầng thì join fetch lồng nhau qua bí danh. Sửa xong, <strong>đếm lại SQL</strong>.</div>
+
+<h2>5 · Cái bẫy: viết tên bảng thay vì tên entity</h2>
+<p>Quen tay viết SQL, rất dễ gõ <code>select o from orders o …</code> (tên bảng). Kết quả thật: app <strong>không khởi động</strong>:</p>
+<div class="expect"><pre><code>Caused by: org.hibernate.query.sqm.UnknownEntityException: <span class="bad-hl">Could not resolve root entity 'orders'</span></code></pre></div>
+<p><em>"Không tìm thấy entity tên <code>orders</code>"</em>. JPQL chỉ biết entity <code>Order</code>; <code>orders</code> là tên bảng do <code>@Table</code> đặt. Tin tốt: lỗi hiện ra lúc khởi động, không phải lúc khách đang dùng, giống derived query sai tên ở bài 17.</p>
+
+<h2>6 · <code>@Query</code> có tham số</h2>
+<p>Câu truy vấn nhận tham số bằng <code>:tên</code>, khớp với tên tham số của method:<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html#jpa.query-methods.at-query">[Spring Data JPA: Using @Query]</a></p>
+<pre><code>@Query("select o from Order o join o.items i where i.product.name = :productName")
+List&lt;Order&gt; findByProductName(String productName);</code></pre>
+<p>Đã chạy thật với <code>findByProductName("Quần jean")</code>:</p>
+<div class="expect"><pre><code>Hibernate: select o1_0.id from orders o1_0 join order_item i1_0 on o1_0.id=i1_0.order_id
+           join product p1_0 on p1_0.id=i1_0.product_id where p1_0.name=?
+Đơn 2
+Đơn 3</code></pre></div>
+<p><code>i.product.name</code> đi theo field: Hibernate tự thêm join sang <code>product</code>. Lần này là <code>join</code> thường (không <code>fetch</code>): chỉ dùng để <em>lọc</em>, không điền dữ liệu. Giá trị đi vào chỗ <code>?</code>, không bị ghép chuỗi, nên an toàn trước SQL injection. Spring Boot bật cờ biên dịch <code>-parameters</code> nên Spring đọc được tên tham số <code>productName</code>, không cần thêm <code>@Param</code>.</p>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@Query("JPQL")</code>: tự viết truy vấn. JPQL dùng tên entity và field, không dùng tên bảng/cột.</li>
+  <li><code>join fetch o.items i join fetch i.product</code>: lấy đơn + dòng hàng + sản phẩm trong 1 câu SQL.</li>
+  <li>Hibernate 6 tự loại đơn trùng khi join fetch danh sách.</li>
+  <li>Sai tên entity → lỗi khởi động <code>Could not resolve root entity</code>.</li>
+  <li>Tham số: <code>:tên</code> trong câu, cùng tên với tham số method.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q34"></div>
+<script type="application/json" id="q34">[
+ {"q":"Trong JPQL, sau <code>from</code> ta viết gì?",
+  "options":["Tên bảng như trong database","Tên class entity như Order","Tên repository như OrderRepository","Tên package chứa các entity"],
+  "answer":1,"why":"JPQL nói về entity. Viết <code>orders</code> (tên bảng) → <code>Could not resolve root entity 'orders'</code>."},
+ {"q":"Sau khi thêm <code>join fetch o.items</code>, vì sao vẫn còn 3 câu <code>select … from product … where id=?</code>?",
+  "options":["Vì join fetch không chạy với List","Vì transaction bị mở lại ba lần","Vì sản phẩm của mỗi dòng chưa được lấy kèm","Vì Hibernate luôn đọc product riêng"],
+  "answer":2,"why":"Câu join chỉ lấy <code>product_id</code>. Thêm <code>join fetch i.product</code> để lấy kèm sản phẩm."},
+ {"q":"Câu SQL của join fetch trả về 6 dòng (3 đơn × 2 dòng hàng). Danh sách Java có mấy phần tử?",
+  "options":["3, vì Hibernate 6 tự gộp đơn trùng","6, mỗi dòng SQL là một object","2, bằng số dòng hàng mỗi đơn","1, vì chỉ có một câu truy vấn"],
+  "answer":0,"why":"Log thật: <code>(có 3 đơn)</code>. Hibernate 6 luôn lọc entity trùng."},
+ {"q":"<code>join</code> (không <code>fetch</code>) trong <code>findByProductName</code> dùng để làm gì?",
+  "options":["Điền sẵn danh sách items của đơn","Tăng tốc bằng cách cache sản phẩm","Bắt buộc phải có, không có gì khác","Chỉ để lọc theo tên sản phẩm"],
+  "answer":3,"why":"<code>join</code> thường dùng cho điều kiện <code>where</code>; <code>join fetch</code> mới điền dữ liệu vào quan hệ."},
+ {"q":"<em>(Ôn bài 25)</em> Ngoài <code>join fetch</code>, cách nào khác để lấy kèm quan hệ trong một câu SQL?",
+  "options":["Đặt @Transactional lên repository","@EntityGraph(attributePaths = ...)","Đổi quan hệ sang FetchType.LAZY","Gọi getItems() trước khi đọc"],
+  "answer":1,"why":"<code>@EntityGraph</code> (bài 25) cũng thêm join để lấy kèm, không cần viết JPQL."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Trong <code>OrderService.seed()</code>, sau vòng lặp, thêm <code>orders.save(new Order());</code>, tức đơn 4, chưa có dòng hàng nào. Giữ <code>findAllWithItems()</code> có hai <code>join fetch</code>. <strong>Đoán trước:</strong> <code>printAll()</code> in mấy đơn?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<div class="expect"><pre><code>Hibernate: select ... from orders o1_0 join order_item i1_0 on ... join product p1_0 on ...
+(có <span class="bad-hl">3</span> đơn)
+Đơn 1: ...
+Đơn 2: ...
+Đơn 3: ...</code></pre></div>
+<p>Đơn 4 biến mất! <code>join</code> trong SQL là <em>inner join</em>: chỉ giữ những đơn có ít nhất một dòng hàng khớp. Đổi thành <code>left join fetch</code> ở cả hai chỗ:</p>
+<pre><code>@Query("select o from Order o left join fetch o.items i left join fetch i.product")</code></pre>
+<div class="expect"><pre><code>Hibernate: select ... from orders o1_0 left join order_item i1_0 on ... left join product p1_0 on ...
+(có 4 đơn)
+...
+Đơn 4: []</code></pre></div>
+</details>
+<p>Rồi trả lời trong chat: <em>"Khi nào nên dùng <code>join fetch</code>, khi nào <code>left join fetch</code>? Trong <code>shop/</code>, API liệt kê đơn hàng nên dùng loại nào, vì sao?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html#jpa.query-methods.at-query">Spring Data JPA Reference: Using @Query</a>. Về cú pháp JPQL đầy đủ (join, fetch, hàm): <a href="https://docs.hibernate.org/orm/6.6/querylanguage/html_single/">Hibernate Query Language guide</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "viết SQL thuần trong <code>@Query</code> được không?", "<code>join fetch</code> hai danh sách cùng lúc thì sao?", "<code>join fetch</code> có dùng chung với phân trang được không?"</p>
+
+<div class="footer-nav"><a href="0033-one-to-many-cascade.html">← Bài 33: @OneToMany</a><a href="0035-phan-trang-pageable.html">Bài 35: Phân trang →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 6 · Vòng đời của bean</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Bean sinh ra, làm việc, rồi được dọn dẹp thế nào?</h1>
+<p class="subtitle">Bài 6 · Vòng đời bean: <code>@PostConstruct</code> và <code>@PreDestroy</code></p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0005-singleton-va-prototype.html">bài 5</a></span><span>Thư mục thực hành: <code>lab/l0006</code></span></div>
+
+<div class="callout"><strong>Ôn bài 5:</strong> Bean singleton được tạo lúc nào? Bean prototype được tạo lúc nào? Vì sao bean singleton nên stateless?
+<details><summary>Xem lại</summary><p>Singleton: một lần, lúc khởi động. Prototype: mỗi lần có người xin. Singleton được mọi request dùng chung, nên field thay đổi theo người dùng sẽ bị lộ dữ liệu và gặp race condition.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Kể được 3 giai đoạn trong đời một bean singleton, theo đúng thứ tự.</li>
+  <li>Biết đặt code "khởi động" và code "dọn dẹp" ở đâu.</li>
+  <li>Biết ngoại lệ quan trọng: bean prototype không được dọn dẹp.</li>
+</ul>
+
+<h2>1 · Câu chuyện: một cửa hàng trong ngày</h2>
+<div class="analogy">
+<p>Một cửa hàng mỗi ngày đi qua 3 giai đoạn:</p>
+<ol>
+  <li><strong>Mở cửa:</strong> bật đèn, mở két tiền, khởi động máy POS. Làm <em>trước</em> khi khách vào.</li>
+  <li><strong>Bán hàng:</strong> phục vụ khách cả ngày.</li>
+  <li><strong>Đóng cửa:</strong> chốt sổ, khoá két, tắt máy. Làm <em>sau</em> khi khách cuối cùng đã về. Nếu quên bước này thì két để mở qua đêm.</li>
+</ol>
+</div>
+<p>Bean cũng vậy. Nhiều bean cần làm gì đó khi bắt đầu (mở kết nối tới mail server, nạp dữ liệu vào cache) và khi kết thúc (đóng kết nối, ghi nốt dữ liệu ra file). Spring cho bạn hai "móc" (hook) để treo code vào đúng hai thời điểm đó.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@PostConstruct</code> đặt trên một method: Spring gọi nó <strong>ngay sau khi</strong> tạo bean và tiêm xong dependency. <code>@PreDestroy</code>: Spring gọi nó <strong>ngay trước khi</strong> container đóng lại (lúc app tắt). Cả hai nằm trong package <code>jakarta.annotation</code>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/postconstruct-and-predestroy-annotations.html">[Spring docs: @PostConstruct and @PreDestroy]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Tài nguyên bên ngoài (kết nối mạng, file, thread pool) phải được <em>mở</em> và <em>đóng</em> đúng lúc. Quên đóng thì rò rỉ tài nguyên. Mở ở chỗ tuỳ tiện thì dễ mở khi dependency chưa sẵn sàng.</dd>
+  <dt>Dùng khi</dt><dd><code>@PostConstruct</code>: kiểm tra cấu hình, nạp cache, mở kết nối. <code>@PreDestroy</code>: đóng kết nối, tắt thread pool (<a href="../../java-core/lessons/0017-thread-pool.html">java-core bài 17</a>), ghi nốt dữ liệu.</dd>
+  <dt>Không dùng khi</dt><dd>Việc nặng, chạy lâu (gọi API mất vài phút) trong <code>@PostConstruct</code>: app sẽ khởi động rất chậm. Và đừng trông chờ <code>@PreDestroy</code> trên bean <code>prototype</code>: nó không bao giờ được gọi (mục 4).</dd>
+</dl>
+
+<h2>2 · Xem code trong lab</h2>
+<p><code>lab/l0006/src/main/java/dev/lab/EmailSender.java</code> in ra mỗi giai đoạn với một chữ cái:</p>
+<pre><code>@Component
+public class EmailSender implements MessageSender {
+
+    public EmailSender() {
+        System.out.println("[A] constructor: tạo object EmailSender");
+    }
+
+    <span class="hl">@PostConstruct</span>
+    public void connect() {
+        System.out.println("[B] @PostConstruct: mở kết nối tới mail server");
+    }
+
+    @Override
+    public void send(String to, String message) { ... }
+
+    <span class="hl">@PreDestroy</span>
+    public void disconnect() {
+        System.out.println("[C] @PreDestroy: đóng kết nối mail server");
+    }
+}</code></pre>
+<p>Ngoài ra có <code>ShoppingCart</code> với <code>@Scope("prototype")</code> (bài 5), cũng có cả <code>@PostConstruct</code> lẫn <code>@PreDestroy</code>, in ra <code>[giỏ] ...</code>.</p>
+<p><code>main</code> in "1." trước khi khởi động, "2." khi dùng bean, "3." ở dòng cuối cùng của <code>main</code>.</p>
+
+<h2>3 · Chạy và quan sát thứ tự</h2>
+<p><strong>Đoán trước:</strong> sắp xếp các dòng <code>1. 2. 3. [A] [B] [C]</code> theo thứ tự in ra. Dòng <code>[giỏ] @PreDestroy</code> có xuất hiện không?</p>
+<pre><code>cd lab/l0006
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>1. Khởi động Spring
+[A] constructor: tạo object EmailSender
+[B] @PostConstruct: mở kết nối tới mail server
+2. App đang chạy, dùng bean
+    [EMAIL] tới an@example.com: Xin chào!
+[giỏ] @PostConstruct
+3. Hết main, app sắp tắt
+[C] @PreDestroy: đóng kết nối mail server</code></pre></div>
+<p>Đọc từng phần:</p>
+<ol class="flow">
+  <li><strong>[A] rồi [B], trước dòng "2."</strong>: bean singleton được tạo lúc khởi động (bài 5). Spring gọi constructor trước, tiêm dependency, rồi mới gọi <code>@PostConstruct</code>.</li>
+  <li><strong>"2."</strong>: bean đã sẵn sàng, đang làm việc. Giỏ hàng (prototype) chỉ được tạo lúc được xin, nên <code>[giỏ] @PostConstruct</code> in ở đây.</li>
+  <li><strong>[C] sau dòng "3."</strong>: <code>main</code> chạy xong, app tắt, container đóng, Spring gọi <code>@PreDestroy</code> trên các bean singleton.</li>
+  <li><strong>Không có <code>[giỏ] @PreDestroy</code></strong>. Xem mục 4.</li>
+</ol>
+
+<h2>4 · Ngoại lệ: prototype không được dọn dẹp</h2>
+<p>Với bean <code>prototype</code>, Spring tạo object, gọi <code>@PostConstruct</code>, giao cho bạn, rồi <strong>không theo dõi nó nữa</strong>. Container không giữ danh sách các giỏ hàng đã phát ra, nên lúc tắt app nó cũng không biết phải gọi <code>@PreDestroy</code> cho ai.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html#beans-factory-scopes-prototype">[Spring docs: The Prototype Scope]</a></p>
+<div class="analogy"><p>Máy in (singleton) là tài sản của văn phòng, nên cuối ngày bảo vệ đi tắt. Tờ giấy nháp (prototype) đã phát cho từng người, nên bảo vệ không đi thu lại. Ai cầm thì người đó lo.</p></div>
+<div class="remember">Bean prototype giữ tài nguyên (file, kết nối) thì <strong>người dùng bean</strong> phải tự dọn dẹp. Spring không làm giúp.</div>
+
+<h2>5 · Thí nghiệm: <code>@PostConstruct</code> ném lỗi</h2>
+<p>Giả sử mail server đang sập. Trong <code>connect()</code>, thêm một dòng ngay sau dòng in <code>[B]</code>:</p>
+<pre><code>throw new IllegalStateException("Không kết nối được mail server");</code></pre>
+<p><strong>Đoán trước:</strong> app có chạy tiếp tới dòng "2." không?</p>
+<div class="expect"><pre><code>1. Khởi động Spring
+[A] constructor: tạo object EmailSender
+[B] @PostConstruct: mở kết nối tới mail server
+... ERROR ... Application run failed
+org.springframework.beans.factory.BeanCreationException: Error creating bean with name 'emailSender': <span class="bad-hl">Invocation of init method failed</span>
+Caused by: java.lang.IllegalStateException: Không kết nối được mail server</code></pre></div>
+<p><strong>Không.</strong> Lỗi trong <code>@PostConstruct</code> làm việc tạo bean thất bại (<code>init method</code> chính là method <code>@PostConstruct</code>), và cả app dừng lúc khởi động. Đây là điều <em>tốt</em>: thà app không lên còn hơn lên được mà không gửi được email nào. Đọc lỗi thì tìm dòng <code>Caused by:</code> cuối cùng, đó là nguyên nhân gốc. Nhớ xoá dòng <code>throw</code> sau khi thử.</p>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Vòng đời singleton: <strong>constructor → tiêm dependency → <code>@PostConstruct</code></strong> (lúc khởi động) → dùng → <strong><code>@PreDestroy</code></strong> (lúc tắt).</li>
+  <li><code>@PostConstruct</code> = mở cửa hàng. <code>@PreDestroy</code> = đóng cửa hàng.</li>
+  <li>Bean prototype: có <code>@PostConstruct</code>, <strong>không</strong> có <code>@PreDestroy</code>.</li>
+  <li><code>@PostConstruct</code> ném lỗi → app không khởi động được. Tìm dòng <code>Caused by:</code> cuối cùng.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q6"></div>
+<script type="application/json" id="q6">[
+ {"q":"Với bean singleton, thứ tự nào đúng?",
+  "options":["@PostConstruct → constructor → @PreDestroy","constructor → @PostConstruct → @PreDestroy","constructor → @PreDestroy → @PostConstruct","@PreDestroy → constructor → @PostConstruct"],
+  "answer":1,"why":"Tạo object (constructor) → tiêm xong → <code>@PostConstruct</code>. Lúc tắt app → <code>@PreDestroy</code>."},
+ {"q":"Vì sao <code>@PreDestroy</code> của bean <code>prototype</code> không được gọi?",
+  "options":["Prototype không được phép có method public","Spring gọi nó ngay sau khi trả bean về","Container không theo dõi bean prototype đã phát ra","@PreDestroy chỉ chạy được trong web app"],
+  "answer":2,"why":"Spring giao bean prototype cho người xin rồi buông tay. Nó không giữ danh sách, nên không biết dọn ai."},
+ {"q":"Method <code>@PostConstruct</code> ném exception. Chuyện gì xảy ra?",
+  "options":["App vẫn chạy, chỉ bean đó bị bỏ qua","App dừng lúc khởi động, báo lỗi tạo bean","Spring tự gọi lại method đó thêm 3 lần","Lỗi chỉ hiện khi gọi method của bean đó"],
+  "answer":1,"why":"Lỗi trong init method khiến việc tạo bean thất bại, nên container không khởi động được: <code>BeanCreationException ... Invocation of init method failed</code>."},
+ {"q":"Bean có một <code>ExecutorService</code> (thread pool, java-core bài 17). Nên gọi <code>shutdown()</code> ở đâu?",
+  "options":["Trong constructor của bean","Trong method @PostConstruct","Trong method @PreDestroy","Trong mỗi method nghiệp vụ"],
+  "answer":2,"why":"<code>@PreDestroy</code> chạy lúc app tắt, đúng lúc cần dọn dẹp tài nguyên như thread pool."},
+ {"q":"<em>(Ôn bài 5)</em> Bean prototype được tạo lúc nào?",
+  "options":["Một lần lúc khởi động","Mỗi lần có người xin","Khi container đóng lại","Khi Maven biên dịch"],
+  "answer":1,"why":"Chính vì vậy <code>[giỏ] @PostConstruct</code> in ra sau dòng \"2.\", không phải lúc khởi động."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Tạo bean <code>ProductCache</code> (singleton, <code>@Component</code>) có field <code>private final Map&lt;Long, String&gt; products = new HashMap&lt;&gt;();</code>. Trong <code>@PostConstruct</code>, nạp sẵn 2 sản phẩm vào map và in "Đã nạp N sản phẩm vào cache". Trong <code>@PreDestroy</code>, in "Xoá cache, còn N sản phẩm". Lấy bean ra trong <code>main</code> và in một sản phẩm.</p>
+<p><strong>Đoán trước</strong> vị trí của 2 dòng này so với "1.", "2.", "3.".</p>
+<details><summary>Xem đáp án</summary>
+<p>"Đã nạp 2 sản phẩm" in giữa "1." và "2." (lúc khởi động). "Xoá cache, còn 2 sản phẩm" in sau "3." (lúc tắt). Map này được ghi <em>một lần</em> lúc khởi động, sau đó chỉ đọc, nên dùng trong singleton vẫn ổn. Nếu nhiều request cùng <em>ghi</em> vào map thì phải dùng <code>ConcurrentHashMap</code> (bài 5).</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Kể lại vòng đời của một bean singleton, từ lúc app khởi động tới lúc app tắt."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/postconstruct-and-predestroy-annotations.html">Spring Framework Reference: Using @PostConstruct and @PreDestroy</a>. Ngắn, một ví dụ.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC, DI &amp; Bean</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "tắt app bằng Ctrl+C thì <code>@PreDestroy</code> có chạy không?", "app bị kill -9 thì sao?"</p>
+
+<div class="footer-nav"><a href="0005-singleton-va-prototype.html">← Bài 5: Singleton và prototype</a><a href="0007-application-properties-va-value.html">Bài 7: application.properties →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

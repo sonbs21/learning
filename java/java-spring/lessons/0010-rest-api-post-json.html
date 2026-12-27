@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 10 · Tạo dữ liệu bằng POST</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Tạo sản phẩm mới bằng POST và JSON</h1>
+<p class="subtitle">Bài 10 · <code>@PostMapping</code>, <code>@RequestBody</code>, status 201, và vì sao dữ liệu biến mất khi tắt app</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0009-rest-api-get.html">bài 9</a></span><span>Thư mục thực hành: <code>lab/l0010</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 9:</strong> Status 404 ở <code>/products/99</code> và 404 ở <code>/hello</code> khác nhau thế nào? Ai chuyển object thành JSON?
+<details><summary>Xem lại</summary><p><code>/products/99</code>: code của bạn ném <code>ResponseStatusException</code> vì không có sản phẩm đó. <code>/hello</code>: Spring không tìm thấy method nào cho đường dẫn đó. JSON do Jackson tạo.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nhận dữ liệu JSON từ client và biến nó thành object Java.</li>
+  <li>Trả đúng status <code>201 Created</code> khi tạo mới.</li>
+  <li>Đọc được 4 lỗi hay gặp: 400, 415, 405, và "thiếu field mà không báo lỗi".</li>
+  <li>Hiểu vì sao cần database (dẫn sang các bài sau).</li>
+</ul>
+
+<h2>1 · Chiều ngược lại: client gửi dữ liệu lên</h2>
+<p>Ở bài 9, JSON chỉ đi một chiều: server → client. Giờ app quản trị của cửa hàng muốn <strong>thêm sản phẩm mới</strong>. Nó gửi request <code>POST /products</code>, và trong <strong>body</strong> của request có JSON:</p>
+<pre><code>{"name":"Áo thun","price":150000}</code></pre>
+<div class="analogy"><p>GET giống khách hỏi "cho xem thực đơn". POST giống khách <strong>đưa một tờ đơn đã điền</strong> ("đặt bàn: tên An, 4 người"). Nhà hàng đọc tờ đơn, ghi vào sổ, cấp cho một <em>mã đặt bàn</em>, rồi đưa lại tờ xác nhận có mã đó.</p></div>
+<p>Spring cần làm ngược với bài 9: đọc chuỗi JSON → tạo object Java. Jackson cũng làm việc này. Bạn chỉ cần nói "lấy body làm tham số" bằng <code>@RequestBody</code>.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@RequestBody</code> đặt trên tham số của method controller: Spring đọc body của request (JSON), dùng Jackson tạo ra object kiểu của tham số đó, rồi truyền vào.<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-methods/requestbody.html">[Spring docs: @RequestBody]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để không phải tự đọc chuỗi JSON và tự tách từng field bằng tay.</dd>
+  <dt>Dùng khi</dt><dd>Client gửi dữ liệu có cấu trúc lên, thường với <code>POST</code> (tạo) hoặc <code>PUT</code> (sửa).</dd>
+  <dt>Không dùng khi</dt><dd>Với <code>GET</code>: GET không nên có body. Dữ liệu nhỏ để lọc/tìm kiếm thì đặt trên URL (<code>@PathVariable</code>, hoặc <code>?page=2</code> với <code>@RequestParam</code>).</dd>
+</dl>
+
+<h2>2 · Xem code trong lab</h2>
+<p><code>lab/l0010</code> tiếp nối bài 9, với 3 thay đổi.</p>
+
+<h3>① Record riêng cho dữ liệu gửi lên</h3>
+<pre><code>// NewProduct.java: dữ liệu client gửi lên khi tạo sản phẩm: không có id, vì id do server cấp.
+public record NewProduct(String name, long price) {
+}</code></pre>
+<p>Vì sao không dùng luôn <code>Product</code>? Vì <code>Product</code> có <code>id</code>, mà <strong>client không được tự chọn id</strong>, server mới là bên cấp mã. Tách hai record ra thì client không thể gửi id bậy. Kiểu record chuyên để chở dữ liệu qua lại như vậy gọi là <span class="term">DTO</span> (Data Transfer Object).</p>
+
+<h3>② Service lưu được dữ liệu mới, an toàn đa luồng</h3>
+<pre><code>@Service
+public class ProductService {
+    // Bean singleton: MỌI request dùng chung map này, cùng lúc, từ nhiều thread.
+    // Vì vậy dùng ConcurrentHashMap và AtomicLong (an toàn đa luồng), không dùng HashMap và long.
+    private final Map&lt;Long, Product&gt; products = new <span class="hl">ConcurrentHashMap</span>&lt;&gt;();
+    private final <span class="hl">AtomicLong</span> nextId = new AtomicLong(1);
+
+    public Product create(String name, long price) {
+        Product product = new Product(nextId.getAndIncrement(), name, price);
+        products.put(product.id(), product);
+        return product;
+    }
+    // findAll, findById như bài 9
+}</code></pre>
+<p>Đây là chỗ bài 5 trở thành thực tế. <code>ProductService</code> là singleton và <strong>có trạng thái thay đổi</strong> (danh sách sản phẩm). Hai request tạo sản phẩm có thể chạy cùng lúc trên 2 thread của Tomcat. Với <code>HashMap</code> và <code>long nextId++</code>, ta sẽ gặp race condition: trùng id, mất sản phẩm (<a href="../../java-core/lessons/0014-race-condition.html">java-core bài 14</a>). <code>ConcurrentHashMap</code> và <code>AtomicLong.getAndIncrement()</code> giải quyết việc đó.</p>
+
+<h3>③ Method POST trong controller</h3>
+<pre><code><span class="hl">@PostMapping</span>                                    // POST /products
+<span class="hl">@ResponseStatus(HttpStatus.CREATED)</span>             // trả 201 thay vì 200
+public Product create(<span class="hl">@RequestBody NewProduct request</span>) {
+    return productService.create(request.name(), request.price());
+}</code></pre>
+<ul>
+  <li><code>@PostMapping</code>: cùng đường dẫn <code>/products</code> với <code>findAll</code>, nhưng khác method. <code>GET /products</code> và <code>POST /products</code> là hai endpoint khác nhau.</li>
+  <li><code>@ResponseStatus(HttpStatus.CREATED)</code>: mặc định thành công là <code>200 OK</code>. Với việc <em>tạo mới</em>, quy ước HTTP là <code>201 Created</code>.<a class="cite" href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/201">[MDN: 201 Created]</a></li>
+  <li>Trả về sản phẩm vừa tạo, <em>có id</em>, để client biết mã của nó. Giống tờ xác nhận có mã đặt bàn.</li>
+</ul>
+
+<h2>3 · Bước 1: tạo sản phẩm</h2>
+<p><strong>Terminal 1:</strong></p>
+<pre><code>cd lab/l0010
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Terminal 2.</strong> Danh sách lúc đầu (bài này không có dữ liệu mẫu):</p>
+<pre><code>curl -i http://localhost:8080/products</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 200
+Content-Type: application/json
+
+[]</code></pre></div>
+<p>Tạo sản phẩm thứ nhất. Lệnh dài, đọc từng phần ở bảng phía dưới:</p>
+<pre><code>curl -i -X POST http://localhost:8080/products \
+     -H 'Content-Type: application/json' \
+     -d '{"name":"Áo thun","price":150000}'</code></pre>
+<table>
+  <tr><th>Phần</th><th>Nghĩa</th></tr>
+  <tr><td><code>-X POST</code></td><td>Dùng method POST (mặc định curl dùng GET)</td></tr>
+  <tr><td><code>-H 'Content-Type: application/json'</code></td><td>Thêm header, báo cho server biết "body tôi gửi là JSON"</td></tr>
+  <tr><td><code>-d '{...}'</code></td><td>Nội dung body (d = data)</td></tr>
+  <tr><td><code>\</code> cuối dòng</td><td>Lệnh còn tiếp ở dòng dưới (chỉ để dễ đọc)</td></tr>
+</table>
+<p><strong>Đoán trước:</strong> status code là gì? Body trả về có những gì?</p>
+<div class="expect"><pre><code><span class="hl">HTTP/1.1 201</span>
+Content-Type: application/json
+
+{"id":1,"name":"Áo thun","price":150000}</code></pre></div>
+<p>Tạo thêm một sản phẩm, rồi xem lại danh sách:</p>
+<pre><code>curl -i -X POST http://localhost:8080/products \
+     -H 'Content-Type: application/json' \
+     -d '{"name":"Quần jean","price":450000}'
+curl -i http://localhost:8080/products</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 201
+...
+{"id":2,"name":"Quần jean","price":450000}
+
+HTTP/1.1 200
+...
+[{"id":1,"name":"Áo thun","price":150000},{"id":2,"name":"Quần jean","price":450000}]</code></pre></div>
+
+<h2>4 · Bước 2: bốn lỗi hay gặp</h2>
+<p>Với mỗi lệnh, <strong>đoán status code trước</strong>.</p>
+
+<h3>a. JSON viết sai</h3>
+<pre><code>curl -i -X POST http://localhost:8080/products \
+     -H 'Content-Type: application/json' -d '{"name":"Mũ", "price":}'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 400</span>
+...
+{"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}</code></pre></div>
+<p>Thiếu giá trị sau <code>"price":</code>, nên Jackson không đọc được. Lỗi của client → 400. Method <code>create</code> không được gọi.</p>
+
+<h3>b. Quên header Content-Type</h3>
+<pre><code>curl -i -X POST http://localhost:8080/products -d '{"name":"Mũ","price":1}'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 415</span>
+Accept: application/json, application/*+json
+...
+{"timestamp":"...","status":415,"error":"Unsupported Media Type","path":"/products"}</code></pre></div>
+<p>Không có <code>-H</code> thì curl tự đặt <code>Content-Type</code> là kiểu dữ liệu form, không phải JSON. <code>415 Unsupported Media Type</code> là "tôi không nhận kiểu dữ liệu này". Header <code>Accept</code> trong response còn nói rõ server nhận kiểu gì: <code>application/json</code>. Đây là lỗi <strong>rất hay gặp</strong> khi thử API bằng tay.</p>
+
+<h3>c. Sai method</h3>
+<pre><code>curl -i -X POST http://localhost:8080/products/1</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 405</span>
+Allow: GET
+...
+{"timestamp":"...","status":405,"error":"Method Not Allowed","path":"/products/1"}</code></pre></div>
+<p>Đường dẫn <code>/products/1</code> có tồn tại, nhưng chỉ nhận <code>GET</code>. <code>405 Method Not Allowed</code>, và header <code>Allow: GET</code> cho biết method nào được phép.</p>
+
+<h3>d. Thiếu field: không có lỗi nào cả!</h3>
+<pre><code>curl -i -X POST http://localhost:8080/products \
+     -H 'Content-Type: application/json' -d '{"name":"Mũ"}'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 201</span>
+...
+{"id":3,"name":"Mũ",<span class="bad-hl">"price":0</span>}</code></pre></div>
+<p>Đây là lỗi <strong>nguy hiểm nhất</strong> trong bốn lỗi, vì nó <em>không báo gì</em>. JSON thiếu <code>price</code>, Jackson để field <code>long</code> ở giá trị mặc định là <code>0</code>, và cửa hàng vừa có một chiếc mũ <strong>miễn phí</strong>. Gửi thiếu <code>name</code> thì <code>name</code> sẽ là <code>null</code>.</p>
+<div class="remember">Spring chỉ kiểm tra <em>JSON có đúng cú pháp không</em>, không kiểm tra <em>dữ liệu có hợp lý không</em> (giá &gt; 0, tên không rỗng). Việc đó gọi là <strong>validation</strong>, một mốc trong dự án sắp tới.</div>
+
+<h2>5 · Bước 3: tắt rồi bật lại</h2>
+<p>Ở terminal 1, bấm <code>Ctrl+C</code>, rồi chạy lại <code>mvn -o -q spring-boot:run</code>. Ở terminal 2:</p>
+<pre><code>curl -i http://localhost:8080/products</code></pre>
+<p><strong>Đoán trước:</strong> 3 sản phẩm vừa tạo còn không?</p>
+<div class="expect"><pre><code>HTTP/1.1 200
+...
+[]</code></pre></div>
+<p><strong>Mất hết.</strong> Dữ liệu chỉ nằm trong <code>ConcurrentHashMap</code>, tức là trong RAM của bean <code>ProductService</code>. Tắt app thì JVM giải phóng bộ nhớ, và dữ liệu cũng mất theo. Một cửa hàng thật không thể mất hết sản phẩm mỗi lần khởi động lại server. Ta cần lưu ra một nơi bền vững, tức là <strong>database</strong>, chủ đề tiếp theo của khoá học.</p>
+
+<h2>6 · Mốc dự án sắp tới</h2>
+<div class="callout"><strong>Mốc 1: API cửa hàng (trong bộ nhớ).</strong> Bạn đã có đủ nền để tự xây phiên bản đầu tiên của dự án xuyên suốt: sản phẩm (GET/POST), đơn hàng (<code>POST /orders</code> dùng <code>OrderService</code> + <code>MessageSender</code> từ bài 1–3), cấu hình cửa hàng bằng <code>ShopProperties</code> (bài 8). Trước đó, 3 bài ngắn sẽ bổ sung những mảnh còn thiếu: lọc/tìm kiếm (<a href="0011-request-param-loc-va-tim-kiem.html">bài 11</a>), sửa/xoá (<a href="0012-put-delete-response-entity.html">bài 12</a>), chia tầng (<a href="0013-chia-tang-controller-service-repository.html">bài 13</a>). Rồi đến <a href="0014-moc-1-api-cua-hang.html">đề Mốc 1</a>. Xem <a href="../reference/lo-trinh.html">lộ trình</a>.</div>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@PostMapping</code> + <code>@RequestBody</code>: JSON trong body → object Java (Jackson làm).</li>
+  <li>Tạo mới thì trả <code>201 Created</code> (<code>@ResponseStatus</code>), kèm object có id do server cấp.</li>
+  <li>Dùng record riêng (DTO) cho dữ liệu gửi lên, không cho client tự đặt id.</li>
+  <li>400 = JSON sai cú pháp. 415 = thiếu/sai <code>Content-Type</code>. 405 = sai method. Thiếu field = <strong>không lỗi</strong>, giá trị mặc định → cần validation.</li>
+  <li>Bean singleton có trạng thái → <code>ConcurrentHashMap</code>, <code>AtomicLong</code>. Dữ liệu trong RAM mất khi tắt app → cần database.</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q10"></div>
+<script type="application/json" id="q10">[
+ {"q":"Gửi POST có body JSON nhưng quên <code>-H 'Content-Type: application/json'</code>. Status là gì?",
+  "options":["201 Created","400 Bad Request","415 Unsupported Media Type","405 Method Not Allowed"],
+  "answer":2,"why":"Server không nhận kiểu dữ liệu đó. Response còn có header <code>Accept: application/json</code> để nhắc."},
+ {"q":"Gửi <code>{\"name\":\"Mũ\"}</code>, thiếu <code>price</code> (kiểu <code>long</code>). Kết quả?",
+  "options":["400, vì thiếu field bắt buộc","201, và price nhận giá trị 0","500, vì price bị null","415, vì body không đầy đủ"],
+  "answer":1,"why":"Spring/Jackson không coi thiếu field là lỗi. Kiểu <code>long</code> có mặc định là 0. Muốn chặn thì cần validation."},
+ {"q":"Vì sao dùng <code>NewProduct</code> (không có id) thay vì <code>Product</code> cho <code>@RequestBody</code>?",
+  "options":["Jackson không đọc được field kiểu Long","Record có id không thể dùng làm tham số","Để client không tự đặt id, server mới cấp","Để response trả về nhanh hơn một chút"],
+  "answer":2,"why":"Id là việc của server. DTO riêng cho dữ liệu vào giúp chặn client gửi id bậy."},
+ {"q":"Vì sao <code>ProductService</code> dùng <code>AtomicLong</code> thay vì <code>long nextId++</code>?",
+  "options":["Bean singleton bị nhiều thread gọi cùng lúc","AtomicLong lưu được số lớn hơn long","Spring bắt buộc field phải là object","long không dùng được trong một record"],
+  "answer":0,"why":"Nhiều request = nhiều thread, cùng gọi vào một object singleton. <code>nextId++</code> không nguyên tử nên có thể cấp trùng id (java-core bài 14)."},
+ {"q":"<em>(Ôn bài 6)</em> Muốn ghi danh sách sản phẩm ra file trước khi app tắt, đặt code ở đâu?",
+  "options":["Trong constructor","Trong @PostConstruct","Trong @PreDestroy","Trong method create"],
+  "answer":2,"why":"<code>@PreDestroy</code> chạy lúc container đóng. (Nhưng nếu app bị kill đột ngột thì không chạy, nên database vẫn là cách đúng.)"}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Không có validation, ta tự chặn tạm trong controller: nếu <code>price &lt;= 0</code> hoặc <code>name</code> là <code>null</code> hay rỗng thì ném <code>new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá phải lớn hơn 0 và tên không được trống")</code>.</p>
+<p>Gọi lại lệnh <strong>d</strong> (thiếu price). <strong>Đoán trước:</strong> status là gì? Câu thông báo của bạn có hiện trong body JSON không?</p>
+<details><summary>Xem đáp án</summary>
+<p>Status <code>400</code>. Nhưng câu thông báo <strong>không</strong> hiện trong body: mặc định Spring Boot ẩn chi tiết lỗi, để không vô tình lộ thông tin nội bộ ra ngoài (cấu hình <code>server.error.include-message</code>, mặc định là <code>never</code>).<a class="cite" href="https://docs.spring.io/spring-boot/appendix/application-properties/index.html#application-properties.server.server.error.include-message">[docs: server.error.include-message]</a> Thử thêm <code>server.error.include-message=always</code> vào <code>application.properties</code> (bài 7) rồi gọi lại xem. Cách làm đúng (validation + tự thiết kế thông báo lỗi) sẽ học ở mốc dự án.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Vì sao request thiếu field <code>price</code> lại trả 201 chứ không phải 400?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-methods/requestbody.html">Spring Framework Reference: @RequestBody</a> (ngắn). Về các status code: <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Status">MDN: HTTP response status codes</a>. Đọc các mục 200, 201, 400, 404, 405, 415.</p>
+<p>Tra nhanh: <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "PUT khác POST thế nào?", "Postman dùng thế nào?", "sao không dùng <code>synchronized</code> thay cho <code>ConcurrentHashMap</code>?"</p>
+
+<div class="footer-nav"><a href="0009-rest-api-get.html">← Bài 9: REST API GET</a><a href="0011-request-param-loc-va-tim-kiem.html">Bài 11: Lọc và tìm kiếm →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

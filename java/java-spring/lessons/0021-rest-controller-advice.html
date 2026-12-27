@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 21 · Xử lý lỗi tập trung</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Xử lý lỗi tập trung với <code>@RestControllerAdvice</code></h1>
+<p class="subtitle">Bài 21 · Bỏ hết <code>try/catch</code> trong controller, gom việc "dịch lỗi sang HTTP" về một class, và tự chọn JSON lỗi trả cho client</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0013-chia-tang-controller-service-repository.html">bài 13</a> (controller dịch lỗi), <a href="0012-put-delete-response-entity.html">bài 12</a></span><span>Thư mục thực hành: <code>lab/l0021</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 13:</strong> Service ném <code>IllegalArgumentException("Giá phải lớn hơn 0")</code> mà controller không bắt. Client nhận status gì? Ở bài 13, ta sửa thế nào?
+<details><summary>Xem lại</summary><p><code>500</code>, vì Spring coi mọi exception lạ là lỗi server. Bài 13 thêm <code>try/catch</code> trong <code>create</code>, đổi sang <code>ResponseStatusException(BAD_REQUEST)</code> để ra <code>400</code>. Bài 13 cũng báo trước: viết <code>try/catch</code> ở từng method sẽ lặp lại khắp nơi. Bài này giải quyết đúng chuyện đó.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết một class <code>@RestControllerAdvice</code> bắt exception cho <em>mọi</em> controller.</li>
+  <li>Dùng <code>@ExceptionHandler</code> để chọn status và body JSON cho từng loại lỗi.</li>
+  <li>Trả câu thông báo cho client đọc (điều mà bài 10, 13 chưa làm được).</li>
+  <li>Hiểu một cái bẫy: bắt exception quá rộng thì bắt luôn những thứ bạn không định bắt.</li>
+</ul>
+
+<h2>1 · Vấn đề: <code>try/catch</code> mọc khắp nơi</h2>
+<p>Ở Mốc 1, mỗi method nhận dữ liệu có cùng một khối:</p>
+<pre><code>try {
+    return productService.create(...);
+} catch (IllegalArgumentException e) {
+    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+}</code></pre>
+<p>Có 10 endpoint là có 10 khối giống hệt. Muốn đổi định dạng lỗi thì phải sửa 10 chỗ. Lại còn một điểm khó chịu: câu "Giá phải lớn hơn 0" không bao giờ tới được client, vì body lỗi mặc định của Spring Boot giấu nó đi.</p>
+
+<div class="analogy"><p>Mỗi nhân viên phục vụ trong nhà hàng tự xử lý khiếu nại theo cách riêng: người xin lỗi, người im lặng, người gọi quản lý. Khách nhận câu trả lời lộn xộn. Cách tốt hơn: có <strong>một quầy chăm sóc khách hàng</strong>. Phục vụ gặp sự cố gì cũng chuyển về quầy đó, và quầy có sẵn quy trình cho từng loại: "món hết" thì xin lỗi và gợi ý món khác, "sai hoá đơn" thì kiểm tra lại. Khách luôn nhận câu trả lời theo cùng một mẫu.</p></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@RestControllerAdvice</code> đánh dấu một class chứa các method <code>@ExceptionHandler</code>. Khi <em>bất kỳ</em> controller nào ném exception ra ngoài, Spring tìm method xử lý khớp với loại exception đó và dùng kết quả của nó làm response.<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-advice.html">[Spring docs: Controller Advice]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để việc "dịch lỗi sang HTTP" nằm ở <em>một chỗ</em>: controller sạch, định dạng lỗi thống nhất.</dd>
+  <dt>Dùng khi</dt><dd>Hầu như mọi REST API có từ hai endpoint trở lên.</dd>
+  <dt>Không dùng khi</dt><dd>Một lỗi chỉ có ý nghĩa ở đúng một chỗ và cần xử lý đặc biệt. Khi đó cứ xử lý ngay tại đó (ví dụ <code>ResponseEntity.notFound()</code> như bài 12).</dd>
+</dl>
+
+<h2>2 · Lab ở trạng thái đầu</h2>
+<p><code>lab/l0021</code> là lab bài 13 ở <strong>trạng thái đầu</strong>: service ném <code>IllegalArgumentException</code>, controller không có <code>try/catch</code>. Có thêm một class chuẩn bị sẵn:</p>
+<pre><code>// Exception của RIÊNG cửa hàng: "không tìm thấy thứ bạn hỏi".
+public class NotFoundException extends RuntimeException {
+    public NotFoundException(String message) { super(message); }
+}</code></pre>
+<p>Chạy và nhắc lại vấn đề. <strong>Terminal 1:</strong> <code>cd lab/l0021 &amp;&amp; mvn -o -q spring-boot:run</code>. Đợi dòng <code>Đã nạp 2 sản phẩm mẫu</code>. <strong>Terminal 2:</strong></p>
+<pre><code>curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":-5}'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 500</span>
+{"timestamp":"...","status":500,"error":"Internal Server Error","path":"/products"}</code></pre></div>
+
+<h2>3 · Bước 1: quầy chăm sóc khách hàng</h2>
+<p>Tắt server. Tạo 2 file mới trong <code>src/main/java/dev/lab/</code>.</p>
+<p><strong>① Hình dạng của một câu trả lời lỗi.</strong> Một record nhỏ, Jackson sẽ biến nó thành <code>{"error":"..."}</code>:</p>
+<pre><code>// ErrorResponse.java
+public record ErrorResponse(String error) {
+}</code></pre>
+<p><strong>② Quầy xử lý lỗi:</strong></p>
+<pre><code>// GlobalExceptionHandler.java
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+<span class="hl">@RestControllerAdvice</span>
+public class GlobalExceptionHandler {
+
+    <span class="hl">@ExceptionHandler(IllegalArgumentException.class)</span>   // bắt loại exception này
+    @ResponseStatus(HttpStatus.BAD_REQUEST)                 // trả 400
+    public ErrorResponse handleBadRequest(IllegalArgumentException e) {
+        return new ErrorResponse(e.getMessage());           // body = câu thông báo của service
+    }
+}</code></pre>
+<table>
+  <tr><th>Phần</th><th>Nghĩa</th></tr>
+  <tr><td><code>@RestControllerAdvice</code></td><td>"Class này phục vụ <em>mọi</em> <code>@RestController</code>". Nó cũng là một bean (component scan như bài 2), và kết quả trả về được viết thành JSON</td></tr>
+  <tr><td><code>@ExceptionHandler(X.class)</code></td><td>"Khi có exception kiểu <code>X</code> (hoặc class con của nó) bay ra khỏi controller, gọi method này"<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-exceptionhandler.html">[Spring docs: Exceptions]</a></td></tr>
+  <tr><td>Tham số <code>e</code></td><td>Chính exception đã bị ném, nên lấy được <code>e.getMessage()</code></td></tr>
+  <tr><td><code>@ResponseStatus</code> + kiểu trả về</td><td>Giống một method controller bình thường (bài 10): status + body JSON</td></tr>
+</table>
+<p>Chạy lại, gửi lại đúng lệnh trên, và thêm một lệnh tên trống. <strong>Đoán trước:</strong> body lần này có gì?</p>
+<pre><code>curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":-5}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":" ","price":5}'</code></pre>
+<div class="expect"><pre><code><span class="hl">HTTP/1.1 400</span>
+Content-Type: application/json
+
+<span class="hl">{"error":"Giá phải lớn hơn 0"}</span>
+
+HTTP/1.1 400
+Content-Type: application/json
+
+{"error":"Tên sản phẩm không được trống"}</code></pre></div>
+<p>Hai điều mới so với bài 13:</p>
+<ul>
+  <li><strong>Controller không có một dòng <code>try/catch</code> nào</strong>, mà vẫn ra 400. Exception bay ra khỏi controller, quầy chăm sóc khách hàng đón lấy.</li>
+  <li><strong>Client đọc được lý do.</strong> Lần này chính bạn viết body, nên bạn quyết định đưa câu thông báo vào. (Chỉ đưa thông báo bạn tự viết cho người dùng. Đừng đưa chi tiết kỹ thuật, xem bước 3.)</li>
+</ul>
+
+<h2>4 · Bước 2: thêm loại lỗi "không tìm thấy"</h2>
+<p>Trong <code>ProductController.findById</code>, đổi <code>ResponseStatusException</code> thành exception riêng của cửa hàng:</p>
+<pre><code>return productService.findById(id)
+        .orElseThrow(() -&gt; new <span class="hl">NotFoundException("Không có sản phẩm " + id)</span>);</code></pre>
+<p>Thêm một method vào <code>GlobalExceptionHandler</code>:</p>
+<pre><code>@ExceptionHandler(NotFoundException.class)
+@ResponseStatus(HttpStatus.NOT_FOUND)
+public ErrorResponse handleNotFound(NotFoundException e) {
+    return new ErrorResponse(e.getMessage());
+}</code></pre>
+<p>Chạy lại. <strong>Đoán trước:</strong></p>
+<pre><code>curl -i http://localhost:8080/products/99
+curl -i http://localhost:8080/products/1</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 404
+Content-Type: application/json
+
+{"error":"Không có sản phẩm 99"}
+
+HTTP/1.1 200
+Content-Type: application/json
+
+{"id":1,"name":"Áo thun","price":150000}</code></pre></div>
+<p>Giờ mọi lỗi của cửa hàng có <strong>cùng một hình dạng</strong>: <code>{"error":"…"}</code>. App mobile chỉ cần viết một đoạn code để hiện lỗi cho người dùng. Controller chỉ còn nói "không tìm thấy" bằng ngôn ngữ của cửa hàng, quầy lo nốt phần HTTP.</p>
+
+<h2>5 · Bước 3 (thí nghiệm): bắt quá rộng</h2>
+<p>Thử một đường dẫn có id không phải số. Ở bài 9, Spring tự trả 400 với body mặc định. <strong>Đoán trước:</strong> giờ body là gì?</p>
+<pre><code>curl -i http://localhost:8080/products/abc</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 400
+Content-Type: application/json
+
+<span class="bad-hl">{"error":"For input string: \"abc\""}</span></code></pre></div>
+<p>Bất ngờ: <code>handleBadRequest</code> của bạn đã xử lý lỗi này, và đưa ra một câu kỹ thuật tiếng Anh mà người dùng không hiểu. Vì sao?</p>
+<ol>
+  <li>Spring không đổi được <code>"abc"</code> sang <code>Long</code>, nên ném <code>MethodArgumentTypeMismatchException</code>.</li>
+  <li><em>Nguyên nhân</em> (cause) bên trong nó là <code>NumberFormatException: For input string: "abc"</code>, mà <code>NumberFormatException</code> là <strong>class con của <code>IllegalArgumentException</code></strong>.</li>
+  <li><code>@ExceptionHandler</code> không chỉ xét exception bên ngoài, mà còn xét cả các <em>nguyên nhân</em> bên trong nó. Tài liệu Spring nói rõ việc khớp này xảy ra "ở mọi tầng nguyên nhân", và tự nhận là "có thể gây bất ngờ".<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-exceptionhandler.html">[Spring docs: Exception Mapping]</a></li>
+</ol>
+<div class="remember"><code>IllegalArgumentException</code> là exception <em>có sẵn của Java</em>, được rất nhiều thư viện dùng. Bắt nó ở quầy chung là bắt luôn lỗi của người khác. Lỗi nghiệp vụ của bạn nên có <strong>exception riêng</strong> (như <code>NotFoundException</code>). Mốc 3 sẽ yêu cầu điều này.</div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@RestControllerAdvice</code> = một quầy xử lý lỗi cho mọi controller. Controller không cần <code>try/catch</code>.</li>
+  <li>Mỗi <code>@ExceptionHandler(X.class)</code> + <code>@ResponseStatus</code> = một quy trình: lỗi loại X → status nào, body gì.</li>
+  <li>Tự định nghĩa body lỗi (<code>record ErrorResponse(String error)</code>) → mọi lỗi cùng hình dạng, và client đọc được thông báo.</li>
+  <li>Handler khớp cả class con <em>và</em> cả nguyên nhân bên trong. Bắt exception chung của Java thì dễ bắt nhầm → dùng exception riêng cho lỗi nghiệp vụ.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q21"></div>
+<script type="application/json" id="q21">[
+ {"q":"Có <code>@RestControllerAdvice</code> bắt <code>IllegalArgumentException</code>. Controller nào được hưởng?",
+  "options":["Chỉ controller cùng file với nó","Mọi controller trong ứng dụng","Chỉ controller có ghi @Advice","Chỉ những method có try/catch"],
+  "answer":1,"why":"Advice áp dụng cho mọi controller (trừ khi bạn giới hạn lại). Đó là ý nghĩa của \"tập trung\"."},
+ {"q":"Service ném <code>NotFoundException</code>, advice có <code>@ExceptionHandler(NotFoundException.class)</code> + <code>@ResponseStatus(NOT_FOUND)</code>. Client nhận gì?",
+  "options":["500 và body lỗi mặc định Spring","400 và body lỗi mặc định Spring","200 và body rỗng không gì cả","404 và body do handler trả về"],
+  "answer":3,"why":"Handler quyết định cả status (qua <code>@ResponseStatus</code>) lẫn body (giá trị trả về)."},
+ {"q":"Vì sao <code>GET /products/abc</code> lại rơi vào handler của <code>IllegalArgumentException</code>?",
+  "options":["Nguyên nhân bên trong là NumberFormatException","Spring đổi mọi lỗi 400 thành IllegalArgument","Vì id kiểu Long không nhận được chữ","Vì handler đó được khai báo đầu tiên"],
+  "answer":0,"why":"<code>NumberFormatException</code> extends <code>IllegalArgumentException</code>, và Spring khớp handler với cả các nguyên nhân bên trong."},
+ {"q":"Lợi ích chính của <code>record ErrorResponse(String error)</code> dùng chung cho mọi lỗi là gì?",
+  "options":["Trả lỗi nhanh hơn body mặc định","Spring bắt buộc phải có record lỗi","Client đọc mọi lỗi theo một hình dạng","Record giúp ẩn đi mã status code"],
+  "answer":2,"why":"Một hình dạng thống nhất: app mobile chỉ cần một đoạn code đọc lỗi."},
+ {"q":"<em>(Ôn bài 12)</em> <code>ResponseEntity.notFound().build()</code> và ném exception (được advice xử lý) khác nhau thế nào về body?",
+  "options":["notFound() trống body, advice có body","Cả hai đều trả body JSON giống nhau","notFound() có body, advice thì không","Cả hai đều không có body nào cả"],
+  "answer":0,"why":"<code>build()</code> không có body (<code>Content-Length: 0</code>). Advice trả về <code>ErrorResponse</code> nên có JSON."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Sửa lỗi ở bước 3 mà <em>không</em> xoá handler <code>IllegalArgumentException</code>: thêm một handler riêng cho <code>MethodArgumentTypeMismatchException</code> (package <code>org.springframework.web.method.annotation</code>), trả <code>400</code> với thông báo <code>"Tham số 'id' không đúng kiểu"</code>. Tên tham số lấy bằng <code>e.getName()</code>.</p>
+<p><strong>Đoán trước:</strong> có hai handler cùng "khớp" với <code>/products/abc</code> (một khớp trực tiếp, một khớp qua nguyên nhân). Handler nào thắng?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>@ExceptionHandler(MethodArgumentTypeMismatchException.class)
+@ResponseStatus(HttpStatus.BAD_REQUEST)
+public ErrorResponse handleTypeMismatch(MethodArgumentTypeMismatchException e) {
+    return new ErrorResponse("Tham số '" + e.getName() + "' không đúng kiểu");
+}</code></pre>
+<div class="expect"><pre><code>/products/abc -&gt; {"error":"Tham số 'id' không đúng kiểu"} 400
+/products/99  -&gt; {"error":"Không có sản phẩm 99"} 404
+POST giá -5   -&gt; {"error":"Giá phải lớn hơn 0"}</code></pre></div>
+<p>Handler khớp <strong>trực tiếp</strong> thắng handler khớp qua nguyên nhân. Tài liệu Spring: khớp với exception gốc "thường được ưu tiên hơn" khớp với nguyên nhân.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Trước và sau khi có <code>@RestControllerAdvice</code>, controller của bạn khác gì? Vì sao nên dùng exception riêng cho lỗi nghiệp vụ?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-exceptionhandler.html">Spring Framework Reference: Exceptions (@ExceptionHandler)</a>. Đọc phần "Exception Mapping", ngắn và có đúng ví dụ về khớp nguyên nhân.</p>
+<p>Tra nhanh: <a href="../reference/errors.html">Cheat sheet validation và lỗi</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "lỗi không lường trước (bug) thì nên trả gì?", "nên log lỗi ở đâu?", "<code>ProblemDetail</code> là gì?"</p>
+
+<div class="footer-nav"><a href="0020-validation-voi-valid.html">← Bài 20: Validation</a><a href="0022-tra-loi-validation-tung-field.html">Bài 22: Báo lỗi từng field →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 52 · Ôn phỏng vấn 2</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Ôn phỏng vấn (2/2): Dữ liệu, Transaction và Bảo mật</h1>
+<p class="subtitle">Bài 52 · 15 câu hay gặp nhất ở vị trí Backend Java: JPA, N+1, transaction, migration, Spring Security, JWT</p>
+<div class="meta"><span>~40 phút mỗi lượt</span><span>Ôn lại: bài 15–17, 24–25, 30–36, 41–49</span><span>Không cần lab</span></div>
+
+<div class="callout"><strong>Cách luyện giống bài 51:</strong> nói to câu trả lời khoảng một phút → mở đáp án → tự chấm Nhớ rõ / Lơ mơ / Quên → câu chưa nhớ thì mở bài gốc. Khung trả lời: <em>định nghĩa → vì sao tồn tại → ví dụ thật bạn đã chạy → bẫy</em>. Phần này có nhiều "con số thật" từ lab (số câu SQL, mã lỗi): nhắc được chúng khi trả lời là dấu hiệu bạn đã làm thật.</div>
+
+<h2>Bộ thẻ</h2>
+<div class="cards" data-cards="pv-du-lieu-bao-mat"></div>
+<script type="application/json" id="pv-du-lieu-bao-mat">[
+ {"q":"JPA, Hibernate và Spring Data JPA khác nhau thế nào?",
+  "a":"<p><strong>JPA</strong>: bộ quy tắc (đặc tả) về ánh xạ object ↔ bảng. <strong>Hibernate</strong>: thư viện làm theo quy tắc đó và viết SQL. <strong>Spring Data JPA</strong>: tự cài đặt repository: <code>interface … extends JpaRepository&lt;Product, Long&gt;</code> là có ngay <code>save</code>, <code>findAll</code>, <code>findById</code> (trả <code>Optional</code>), derived query từ tên method.</p>",
+  "src":"0015-entity-va-jpa-repository.html","label":"bài 15"},
+ {"q":"<code>ddl-auto</code> có những giá trị nào? Production dùng gì, vì sao?",
+  "a":"<p><code>create-drop</code> (mặc định với H2 in-memory), <code>create</code>, <code>update</code>, <code>validate</code>, <code>none</code>.</p><p>Production: schema do migration (Flyway) quản lý, Hibernate chỉ <code>validate</code>. Vì <code>update</code> chỉ biết <em>thêm</em>: đổi tên field thì nó thêm cột mới, lỗi DDL chỉ là WARN rồi app sập lúc truy vấn (đã chạy thật ở bài 46: <code>Column \"P1_0.UNIT_PRICE\" not found</code>).</p>",
+  "src":"0046-flyway-migration.html","label":"bài 16, 46"},
+ {"q":"Flyway làm gì? Vì sao không được sửa migration đã chạy?",
+  "a":"<p>Mỗi thay đổi schema là một file <code>V&lt;số&gt;__&lt;mô_tả&gt;.sql</code> trong <code>db/migration</code>, chạy đúng một lần theo thứ tự lúc khởi động; bảng <code>flyway_schema_history</code> ghi phiên bản + <strong>checksum</strong>.</p><p>Sửa file đã chạy → checksum lệch → <code>Migration checksum mismatch</code>, app không khởi động. Database đã chạy bản cũ không tự đổi theo, các máy sẽ lệch nhau. Muốn đổi: viết file mới (V2, V3). PostgreSQL cần thêm <code>flyway-database-postgresql</code> (bài 47).</p>",
+  "src":"0046-flyway-migration.html","label":"bài 46, 47"},
+ {"q":"Khi nào dùng derived query, khi nào <code>@Query</code>? JPQL khác SQL chỗ nào?",
+  "a":"<p>Derived query: <code>findByPriceLessThanEqual</code>, <code>findByNameContainingIgnoreCase</code>… Spring tạo truy vấn từ tên; sai tên thuộc tính → lỗi ngay lúc khởi động. Tên quá dài, cần join fetch hay truy vấn phức tạp → <code>@Query</code>.</p><p>JPQL dùng <strong>tên entity và field</strong>, không dùng tên bảng/cột: <code>from orders</code> → <code>Could not resolve root entity 'orders'</code>. Bẫy: getter <code>getProductId()</code> làm <code>existsByProductId</code> hỏng; dùng <code>existsByProduct_Id</code> (Mốc 4).</p>",
+  "src":"0034-query-va-join-fetch.html","label":"bài 17, 34"},
+ {"q":"N+1 là gì? Phát hiện và sửa thế nào?",
+  "a":"<p>1 câu lấy danh sách + 1 câu cho mỗi phần tử để lấy quan hệ. Kết quả vẫn đúng, chỉ chậm dần theo dữ liệu. Phát hiện: bật <code>show-sql</code>, đếm câu, tìm câu lặp lại.</p><p>Sửa: <code>@EntityGraph</code> hoặc <code>join fetch</code> (1 câu có join); với danh sách + phân trang thì dùng <code>hibernate.default_batch_fetch_size</code> (đã đo ở Mốc 5: 5 câu còn 2 câu với 4 đơn).</p>",
+  "src":"0025-van-de-n-cong-1.html","label":"bài 25, 34, 36"},
+ {"q":"EAGER và LAZY khác nhau thế nào? <code>LazyInitializationException</code> xảy ra khi nào?",
+  "a":"<p>Mặc định <code>@ManyToOne</code> EAGER (luôn join), <code>@OneToMany</code> LAZY. LAZY: Hibernate đặt <strong>proxy</strong> vào field; proxy biết id, hỏi field khác thì nó gửi <code>select</code>, nhưng chỉ khi session (transaction) còn mở.</p><p>Lỗi <code>could not initialize proxy … no session</code>: đụng quan hệ LAZY chưa tải, ngoài transaction. Sửa: đọc trong method <code>@Transactional</code>, hoặc lấy kèm bằng <code>@EntityGraph</code>/<code>join fetch</code>.</p>",
+  "src":"0032-fetch-lazy.html","label":"bài 32"},
+ {"q":"<code>@OneToMany(mappedBy)</code> và <code>cascade</code> làm gì? Quên một trong hai thì sao?",
+  "a":"<p><code>mappedBy = \"order\"</code> nói phía con (<code>@ManyToOne Order order</code>) giữ khóa ngoại: một quan hệ, một cột. Thiếu <code>mappedBy</code> → Hibernate tạo thêm bảng nối, ghi quan hệ hai lần.</p><p>Không cascade: <code>save(cha)</code> không lưu con, <strong>không báo lỗi</strong>. <code>CascadeType.ALL</code>: lưu/xóa lan xuống con. Quên gắn phía con (<code>item.order</code>) → con lưu với <code>order_id</code> null.</p>",
+  "src":"0033-one-to-many-cascade.html","label":"bài 33"},
+ {"q":"<code>@Transactional</code> đảm bảo điều gì? Exception loại nào làm rollback?",
+  "a":"<p>Tất cả hoặc không gì cả: commit khi method xong, rollback khi có exception. Không có transaction thì mỗi lời gọi repository tự commit → lỗi giữa chừng để lại dữ liệu dở dang (kho trừ mà không có đơn: 10→8→5 ở bài 30).</p><p>Mặc định chỉ rollback với <strong>unchecked</strong> exception; checked cần <code>rollbackFor</code>. Trong transaction, đổi field của entity đã đọc là đủ (dirty checking); SQL gửi lúc flush, trước commit. Bẫy self-invocation: bài 31.</p>",
+  "src":"0030-transactional.html","label":"bài 30, 31"},
+ {"q":"Phân trang trong Spring Data thế nào? Vì sao không nên <code>join fetch</code> danh sách cùng <code>Pageable</code>?",
+  "a":"<p><code>Page&lt;T&gt; findAll(Pageable)</code>; <code>?page=</code> từ 0, <code>?size=</code> mặc định 20, <code>?sort=price,desc</code>. SQL có <code>offset … fetch first …</code> + câu count. <code>VIA_DTO</code> cho JSON <code>{content, page}</code> ổn định.</p><p>Join một danh sách làm mỗi đơn chiếm nhiều dòng SQL, database không cắt trang được: Hibernate cảnh báo <code>HHH90003004 … applying in memory</code> và tải hết về rồi mới cắt. Dùng batch fetch thay vào.</p>",
+  "src":"0035-phan-trang-pageable.html","label":"bài 35, 36"},
+ {"q":"Authentication khác authorization thế nào? 401 khác 403?",
+  "a":"<p><strong>Authentication</strong>: bạn là ai. <strong>Authorization</strong>: bạn được làm gì.</p><p><strong>401</strong>: chưa biết bạn là ai (thiếu/sai đăng nhập), đăng nhập lại có thể giải quyết. <strong>403</strong>: biết bạn là ai nhưng không cho. Ví dụ thật: <code>khach</code> DELETE sản phẩm → 403; user tên <code>admin</code> không có role ADMIN cũng 403 (tên không phải role). Spring Security là chuỗi filter (16 cái mặc định) chạy trước controller.</p>",
+  "src":"0042-user-mat-khau-phan-quyen.html","label":"bài 41, 42"},
+ {"q":"CSRF là gì? Khi nào được tắt?",
+  "a":"<p>Trang lạ lợi dụng việc trình duyệt <em>tự</em> gửi cookie đăng nhập để gửi request thay bạn. Spring Security chống bằng token bí mật trong form.</p><p>Tắt được khi API chỉ phục vụ client không phải trình duyệt, gửi thông tin đăng nhập trong header (Basic, JWT). Bẫy đã gặp: chưa tắt CSRF, POST đúng mật khẩu vẫn 401, vì <code>CsrfFilter</code> trả 403 rồi trang <code>/error</code> (cũng bị khóa) đổi thành 401. Bật DEBUG cho <code>org.springframework.security</code> để thấy lý do thật.</p>",
+  "src":"0042-user-mat-khau-phan-quyen.html","label":"bài 42"},
+ {"q":"Lưu mật khẩu thế nào cho đúng? <code>{bcrypt}</code> ở đầu chuỗi là gì?",
+  "a":"<p>Không bao giờ lưu mật khẩu gốc: <strong>băm</strong> một chiều (BCrypt), lúc đăng nhập băm mật khẩu gửi lên rồi so sánh. Lộ database cũng không ra mật khẩu gốc. Mỗi lần băm ra chuỗi khác (salt) nhưng vẫn khớp.</p><p><code>PasswordEncoderFactories.createDelegatingPasswordEncoder()</code> lưu <code>{bcrypt}$2a$10$…</code>: tiền tố ghi thuật toán, để sau này đổi thuật toán mà mật khẩu cũ vẫn kiểm tra được. HTTP Basic chỉ là Base64, giải ngược được → bắt buộc HTTPS.</p>",
+  "src":"0042-user-mat-khau-phan-quyen.html","label":"bài 41, 42"},
+ {"q":"JWT gồm những gì? \"Được ký\" khác \"được mã hóa\" thế nào? Nhược điểm lớn nhất?",
+  "a":"<p><code>header.payload.chữ-ký</code>. Payload là Base64URL: <strong>ai cũng đọc được</strong>, nên không đặt bí mật vào đó. Chữ ký tính từ header + payload + khóa bí mật: sửa payload → 401 <code>Invalid signature</code> (đã thử: tự nâng scope lên ADMIN).</p><p>Nhược điểm: server không lưu gì nên không thu hồi được token đã phát; nó còn dùng được tới khi hết hạn, cộng 60 giây du di lệch đồng hồ (đã đo: hạn 2 giây vẫn 201 ở giây 5, 401 ở giây 65). Vì vậy hạn ngắn; đường truyền phải HTTPS.</p>",
+  "src":"0043-jwt.html","label":"bài 43"},
+ {"q":"Khách A gọi <code>GET /orders/2</code> là đơn của khách B. Trả gì, làm sao code đảm bảo?",
+  "a":"<p><strong>404</strong>, không phải 403: 403 xác nhận \"đơn này có thật\", kẻ xấu đổi id liên tục là dò được dữ liệu (OWASP A01 Broken Access Control). Lấy người gọi từ token (<code>Authentication auth</code>, <code>auth.getName()</code>), không tin body; truy vấn <code>findByIdAndCustomer(id, customer)</code> nên đơn của người khác đơn giản là \"không tìm thấy\".</p><p>Test: <code>.with(jwt().jwt(j -&gt; j.subject(\"chi\")))</code> xem đơn của <code>binh</code> → 404. Nhớ <code>@Import(SecurityConfig.class)</code> trong <code>@WebMvcTest</code>, nếu không test chạy với Security mặc định.</p>",
+  "src":"0045-moc-6-khoa-shop.html","label":"Mốc 6, bài 44"},
+ {"q":"Vì sao test repository trên H2 chưa đủ? Testcontainers giải quyết thế nào?",
+  "a":"<p>H2 khác PostgreSQL: đã thấy câu SQL hỏi tên bảng <code>'PRODUCT'</code> đúng trên H2 nhưng trả rỗng trên PostgreSQL (chữ thường), không lỗi nào báo (bài 47). Test xanh trên H2 chưa chắc đúng trên production.</p><p>Testcontainers tạo PostgreSQL thật trong Docker cho mỗi lần chạy test, cổng ngẫu nhiên, tự dọn; <code>@ServiceConnection</code> cho Boot dùng nó làm datasource (không cần <code>@AutoConfigureTestDatabase(replace = NONE)</code>). Đổi lại: chậm hơn, cần Docker.</p>",
+  "src":"0049-testcontainers.html","label":"bài 47–49"}
+]</script>
+
+<h2>Sau hai bài ôn</h2>
+<p>Đây là bài cuối của lộ trình chính: 52 bài, 7 mốc dự án. Kiến thức trong các thẻ chỉ thật sự là của bạn khi bạn có thể kể nó qua <strong>dự án của chính mình</strong>. Thứ tự đề xuất từ đây:</p>
+<ol>
+  <li>Làm các mốc <code>shop/</code> từ Mốc 1 (<a href="0014-moc-1-api-cua-hang.html">bài 14</a>) tới Mốc 7. Mỗi mốc có máy chấm tự động; gửi output cho teacher.</li>
+  <li>Mỗi tuần ôn hai bộ thẻ một lần, chỉ các câu Lơ mơ / Quên.</li>
+  <li>Khi đã xong <code>shop/</code>: nhờ teacher phỏng vấn thử cả buổi, hoặc đem dự án đi hỏi cộng đồng (xem <code>RESOURCES.md</code>).</li>
+</ol>
+
+<hr>
+<p><strong>Nguồn chính:</strong> <a href="https://owasp.org/Top10/A01_2021-Broken_Access_Control/">OWASP Top 10 · A01 Broken Access Control</a> cho phần bảo mật, và <a href="https://docs.spring.io/spring-boot/3.5/reference/data/sql.html">Spring Boot Reference: SQL Databases</a> cho phần dữ liệu.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/security.html">Cheat sheet Security</a> · <a href="../reference/testing.html">Cheat sheet Test</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Muốn được hỏi vặn như phỏng vấn thật? Nhắn teacher (Claude): "phỏng vấn thử tôi về N+1" hay bất kỳ thẻ nào; teacher sẽ hỏi tiếp và chỉ chỗ thiếu.</p>
+
+<div class="footer-nav"><a href="0051-on-phong-van-spring-web.html">← Bài 51: Ôn phỏng vấn 1</a><a href="../reference/lo-trinh.html">Lộ trình →</a></div>
+
+<script src="../assets/flashcards.js"></script>
+</body>
+</html>

@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 46 · Flyway</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Schema cũng là code: migration với Flyway</h1>
+<p class="subtitle">Bài 46 · Mở đầu Phần 12. Thôi để Hibernate tự đoán bảng; mỗi thay đổi database là một file SQL có số thứ tự</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0016-luu-xuong-file-va-ddl-auto.html">bài 16</a> (<code>ddl-auto</code>), <a href="0015-entity-va-jpa-repository.html">bài 15</a> (entity)</span><span>Thư mục thực hành: <code>lab/l0046</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 16:</strong> <code>spring.jpa.hibernate.ddl-auto=update</code> làm gì?
+<details><summary>Xem lại</summary><p>Lúc khởi động, Hibernate so entity với bảng thật rồi tự chạy <code>create table</code> / <code>alter table … add column</code> để bảng "đuổi kịp" entity. Tiện khi học. Bài này cho thấy vì sao không nên dùng nó cho database có dữ liệu thật.</p></details></div>
+
+<div class="analogy"><strong>Hình dung:</strong> Sửa nhà bằng cách nói với thợ "làm cho giống bản vẽ mới". Thợ chỉ biết <em>xây thêm</em>: bản vẽ đổi tên phòng "kho" thành "bếp", thợ xây thêm một phòng bếp trống, phòng kho đầy đồ vẫn nằm đó. Cách làm chuyên nghiệp là đưa thợ <em>từng lệnh có đánh số</em>: "lệnh 1: xây phòng kho; lệnh 2: đổi biển kho thành bếp". Sổ ghi rõ lệnh nào đã làm xong.</div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Thấy tận mắt <code>ddl-auto=update</code> hỏng khi đổi tên một cột.</li>
+  <li>Viết migration <code>V1__…sql</code>, <code>V2__…sql</code> và đọc bảng <code>flyway_schema_history</code>.</li>
+  <li>Giải thích hai luật: không sửa migration đã chạy; <code>ddl-auto=validate</code> để bắt chỗ entity lệch với bảng.</li>
+</ul>
+
+<h2>1 · Hiện tượng: đổi tên một field, app sập</h2>
+<p><code>lab/l0046</code> là app không có web: entity <code>Product(id, name, price)</code>, H2 dạng file, <code>ddl-auto=update</code>. Lúc chạy, app thêm 2 sản phẩm (nếu bảng trống), hỏi database xem bảng <code>PRODUCT</code> có những cột nào, rồi in dữ liệu.</p>
+<pre><code>cd lab/l0046
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>&gt;&gt;&gt; Cột của bảng: [ID, NAME, PRICE]
+&gt;&gt;&gt; Product{id=1, name=Áo thun, price=150000}
+&gt;&gt;&gt; Product{id=2, name=Quần jean, price=450000}</code></pre></div>
+<p>Giờ một yêu cầu rất bình thường: đổi tên <code>price</code> thành <code>unitPrice</code> cho rõ nghĩa. Trong <code>Product.java</code>, đổi field (và chỗ dùng nó trong constructor, <code>toString</code>):</p>
+<pre><code>private long <span class="hl">unitPrice</span>;</code></pre>
+<p><strong>Đoán trước:</strong> Hibernate sẽ đổi tên cột, hay làm gì?</p>
+<div class="expect"><pre><code>WARN ... GenerationTarget encountered exception accepting command : Error executing DDL "<span class="bad-hl">alter table if exists product add column unit_price bigint not null</span>" via JDBC [NULL not allowed for column "UNIT_PRICE";]
+&gt;&gt;&gt; Cột của bảng: [ID, NAME, PRICE]
+ERROR ... SqlExceptionHelper : <span class="bad-hl">Column "P1_0.UNIT_PRICE" not found</span>; SQL statement:
+ERROR ... SpringApplication : Application run failed</code></pre></div>
+<p>Đọc từ trên xuống:</p>
+<ol>
+  <li>Hibernate không biết đây là "đổi tên". Nó chỉ thấy entity có cột <code>unit_price</code> mà bảng chưa có, nên <em>thêm cột mới</em>. Cột <code>PRICE</code> cũ chứa giá thật vẫn nằm nguyên.</li>
+  <li>Cột mới là <code>not null</code> (vì <code>long</code> nguyên thủy), mà bảng đã có 2 dòng: chúng lấy giá trị gì? Không có, nên lệnh thất bại. Hibernate chỉ in <strong>WARN</strong> rồi cho app chạy tiếp.</li>
+  <li>Tới câu truy vấn đầu tiên, cột <code>UNIT_PRICE</code> không tồn tại: sập.</li>
+</ol>
+<p>Trên server thật, đây là app không khởi động được ngay sau khi deploy. Hoàn tác thay đổi (đổi lại <code>price</code>), rồi làm lại cho đúng.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Database migration</strong>: mỗi thay đổi schema là một file SQL có phiên bản (<code>V1__…</code>, <code>V2__…</code>), chạy đúng một lần, theo thứ tự. <strong>Flyway</strong> là công cụ chạy các file đó và ghi lại file nào đã chạy trong bảng <code>flyway_schema_history</code>. Theo tài liệu Spring Boot, file có dạng <code>V&lt;VERSION&gt;__&lt;NAME&gt;</code>, mặc định nằm trong <code>classpath:db/migration</code>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/how-to/data-initialization.html#howto.data-initialization.migration-tool.flyway">[Spring Boot: Execute Flyway Migrations on Startup]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Thay đổi schema cần được <em>xem lại</em>, <em>lặp lại được</em> trên mọi máy (dev, test, production) và <em>giữ dữ liệu</em>. Một file SQL nằm trong git làm được cả ba; <code>ddl-auto</code> thì không.</dd>
+  <dt>Dùng khi</dt><dd>Mọi database có dữ liệu bạn không muốn mất: staging, production, và tốt nhất là cả máy dev để giống production.</dd>
+  <dt>Không dùng khi</dt><dd>Bản thử nghiệm vứt đi, test dùng database in-memory tạo mới mỗi lần. Ở đó <code>ddl-auto=create-drop</code> vẫn ổn.</dd>
+</dl>
+
+<h2>2 · Bước 1: thêm Flyway và migration đầu tiên</h2>
+<p>Thêm vào <code>pom.xml</code> (phiên bản do Spring Boot quản lý):</p>
+<pre><code>&lt;dependency&gt;
+    &lt;groupId&gt;org.flywaydb&lt;/groupId&gt;
+    &lt;artifactId&gt;<span class="hl">flyway-core</span>&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+<p>Tạo file <code>src/main/resources/db/migration/V1__create_product.sql</code> (<strong>hai</strong> dấu gạch dưới sau số phiên bản):</p>
+<pre><code>create table product (
+    id    bigint generated by default as identity primary key,
+    name  varchar(255),
+    price bigint not null
+);</code></pre>
+<p>Trong <code>application.properties</code>: đổi <code>ddl-auto</code> và bật log của Flyway:</p>
+<pre><code>spring.jpa.hibernate.ddl-auto=<span class="hl">validate</span>
+logging.level.org.flywaydb=info</code></pre>
+<p>Tài liệu Boot: <em>"If you are using a higher-level database migration tool, like Flyway or Liquibase, you should use them alone to create and initialize the schema."</em><a class="cite" href="https://docs.spring.io/spring-boot/3.5/how-to/data-initialization.html#howto.data-initialization.using-hibernate">[Spring Boot: Initialize a Database Using Hibernate]</a> Vì vậy Hibernate giờ chỉ <code>validate</code> (kiểm tra), không tự sửa bảng nữa. Chạy:</p>
+<div class="expect"><pre><code>Caused by: org.flywaydb.core.api.FlywayException: <span class="bad-hl">Found non-empty schema(s) "PUBLIC" but no schema history table.</span> Use baseline() or set baselineOnMigrate to true to initialize the schema history table.</code></pre></div>
+<p>Flyway thấy database đã có bảng (do <code>ddl-auto</code> tạo ở bước 1) nhưng không có sổ ghi chép, nên từ chối đoán. Với database thật đang chạy, người ta dùng <em>baseline</em> ("coi trạng thái hiện tại là phiên bản 1"). Ở đây database chỉ là đồ thử: xóa thư mục <code>./data</code> rồi chạy lại.</p>
+<pre><code>rm -rf data
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>Schema history table "PUBLIC"."flyway_schema_history" does not exist yet
+Successfully validated 1 migration (execution time 00:00.012s)
+Creating Schema History table "PUBLIC"."flyway_schema_history" ...
+Current version of schema "PUBLIC": &lt;&lt; Empty Schema &gt;&gt;
+Migrating schema "PUBLIC" to version "1 - create product"
+<span class="hl">Successfully applied 1 migration to schema "PUBLIC", now at version v1</span> (execution time 00:00.012s)
+&gt;&gt;&gt; Cột của bảng: [ID, NAME, PRICE]
+&gt;&gt;&gt; Product{id=1, name=Áo thun, price=150000}
+&gt;&gt;&gt; Product{id=2, name=Quần jean, price=450000}</code></pre></div>
+<p>Chạy lần nữa: <code>Current version of schema "PUBLIC": 1</code>, rồi <code>Schema "PUBLIC" is up to date. No migration necessary.</code> Mỗi migration chỉ chạy <strong>một lần</strong>.</p>
+
+<h2>3 · Bước 2: đọc sổ ghi chép</h2>
+<p>Thêm vào <code>App.run</code>, ngay trước dòng in sản phẩm:</p>
+<pre><code>System.out.println("&gt;&gt;&gt; Lịch sử migration: " + jdbc.queryForList(
+        "select coalesce(\"version\", '-') || ' ' || \"description\" || ' (checksum ' || coalesce(cast(\"checksum\" as varchar), '-') || ')' from \"flyway_schema_history\" order by \"installed_rank\"", String.class));</code></pre>
+<p>Kết quả xuất hiện ở bước 3 bên dưới. Mỗi dòng gồm phiên bản, mô tả (lấy từ tên file), và <strong>checksum</strong>: một con số tính từ nội dung file. <em>"The flyway_schema_history table tracks which versioned migrations have already been applied and stores the checksum to make sure they haven't changed."</em><a class="cite" href="https://documentation.red-gate.com/fd/migrations-271585107.html">[Flyway: Migrations]</a></p>
+
+<h2>4 · Bước 3: đổi tên cột, đúng cách</h2>
+<p>Giờ đổi tên lại, nhưng lần này <em>bạn</em> nói rõ ý định bằng SQL. Tạo <code>V2__rename_price_to_unit_price.sql</code>:</p>
+<pre><code>alter table product rename column price to unit_price;</code></pre>
+<p>Và đổi field trong <code>Product.java</code> thành <code>unitPrice</code> như bước 1. <strong>Đoán trước:</strong> giá của hai sản phẩm còn không?</p>
+<div class="expect"><pre><code>Migrating schema "PUBLIC" to version "2 - rename price to unit price"
+Successfully applied 1 migration to schema "PUBLIC", now at version <span class="hl">v2</span> (execution time 00:00.003s)
+&gt;&gt;&gt; Cột của bảng: [ID, NAME, <span class="hl">UNIT_PRICE</span>]
+&gt;&gt;&gt; Lịch sử migration: [- &lt;&lt; Flyway Schema History table created &gt;&gt; (checksum -), 1 create product (checksum -25971994), 2 rename price to unit price (checksum -157290885)]
+&gt;&gt;&gt; Product{id=1, name=Áo thun, <span class="hl">unitPrice=150000</span>}
+&gt;&gt;&gt; Product{id=2, name=Quần jean, unitPrice=450000}</code></pre></div>
+<p>Cột được đổi tên, dữ liệu giữ nguyên. File V2 nằm trong git: đồng nghiệp pull về, chạy app là database của họ cũng tới v2. Server production cũng vậy khi deploy.</p>
+
+<h2>5 · Hai luật, kèm hai lỗi thật</h2>
+<h3>Luật 1: không bao giờ sửa migration đã chạy</h3>
+<p>Thử sửa <code>V1__create_product.sql</code>: đổi <code>varchar(255)</code> thành <code>varchar(100)</code>, rồi chạy:</p>
+<div class="expect"><pre><code><span class="bad-hl">Migration checksum mismatch for migration version 1</span>
+-&gt; Applied to database : -25971994
+-&gt; Resolved locally    : -805855516</code></pre></div>
+<p>Checksum trong sổ (-25971994) khác checksum của file hiện tại: Flyway từ chối khởi động. Lý do: V1 đã chạy trên database này rồi, sửa file không làm database thay đổi theo, và các máy khác nhau sẽ lệch nhau. Muốn đổi gì: viết <strong>file mới</strong> (V3, V4…). Đổi lại <code>varchar(255)</code> trước khi đi tiếp.</p>
+
+<h3>Luật 2: <code>validate</code> bắt chỗ entity lệch với bảng</h3>
+<p>Thêm field <code>private int stock;</code> vào <code>Product</code>, không viết migration:</p>
+<div class="expect"><pre><code>Schema "PUBLIC" is up to date. No migration necessary.
+Caused by: org.hibernate.tool.schema.spi.SchemaManagementException: <span class="bad-hl">Schema-validation: missing column [stock] in table [product]</span></code></pre></div>
+<p>Flyway nói "database đã mới nhất" (đúng: không có migration mới nào). Hibernate kiểm tra entity với bảng và thấy thiếu cột. Lỗi xảy ra ngay lúc khởi động, với thông báo chỉ đúng chỗ, thay vì sập giữa chừng như bước 1. Sửa nó là thử thách của bài này.</p>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>ddl-auto=update</code> chỉ biết thêm, không hiểu "đổi tên"; lỗi DDL chỉ là WARN. Không dùng cho dữ liệu thật.</li>
+  <li>Flyway: <code>flyway-core</code> + <code>db/migration/V&lt;số&gt;__&lt;mô_tả&gt;.sql</code>, chạy theo thứ tự, mỗi file một lần.</li>
+  <li><code>flyway_schema_history</code> ghi phiên bản + checksum. Sửa file đã chạy → <code>checksum mismatch</code>.</li>
+  <li>Dùng Flyway thì đặt <code>ddl-auto=validate</code>: Hibernate chỉ kiểm tra, báo <code>missing column</code> nếu lệch.</li>
+  <li>Database có bảng nhưng chưa có sổ → <code>Found non-empty schema(s)</code> → baseline (thật) hoặc xóa (đồ thử).</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q46"></div>
+<script type="application/json" id="q46">[
+ {"q":"Với <code>ddl-auto=update</code>, đổi field <code>price</code> thành <code>unitPrice</code>. Hibernate làm gì với bảng?",
+  "options":["Đổi tên cột price thành unit_price","Xóa cột price, tạo cột unit_price","Thử thêm cột unit_price, giữ cột price","Không làm gì, chờ bạn tự sửa bảng"],
+  "answer":2,"why":"Kết quả thật: <code>alter table … add column unit_price bigint not null</code> (thất bại vì bảng đã có dữ liệu), cột <code>PRICE</code> vẫn còn."},
+ {"q":"V1 đã chạy trên database. Bạn sửa nội dung file V1 rồi khởi động lại. Kết quả?",
+  "options":["Flyway báo checksum mismatch, không khởi động","Flyway chạy lại V1 với nội dung mới","Flyway bỏ qua vì V1 đã chạy rồi","Hibernate tự sửa bảng theo file mới"],
+  "answer":0,"why":"Checksum trong <code>flyway_schema_history</code> khác checksum file: <code>Migration checksum mismatch for migration version 1</code>."},
+ {"q":"Muốn thêm cột <code>stock</code> cho bảng đang có dữ liệu. Cách đúng là gì?",
+  "options":["Sửa V1 thêm dòng stock int","Đổi ddl-auto sang update một lần","Xóa thư mục data rồi chạy lại","Tạo file migration mới, ví dụ V3"],
+  "answer":3,"why":"Thay đổi schema luôn là file mới. Sửa V1 → checksum mismatch; xóa data → mất dữ liệu thật."},
+ {"q":"Dùng Flyway thì nên đặt <code>ddl-auto</code> là gì?",
+  "options":["update","validate","create-drop","create"],
+  "answer":1,"why":"Flyway lo tạo/sửa bảng; Hibernate chỉ kiểm tra entity khớp bảng, báo lỗi như <code>missing column [stock]</code>."},
+ {"q":"<em>(Ôn Mốc 6)</em> Vì sao <code>GET /orders/2</code> của người khác nên trả 404 thay vì 403?",
+  "options":["Vì 404 nhanh hơn 403 khi trả về","Để không tiết lộ là đơn đó có tồn tại","Vì Spring Security không hỗ trợ 403","Vì 403 chỉ dành cho request POST"],
+  "answer":1,"why":"403 xác nhận \"đơn này có thật\"; đổi id liên tục là dò được dữ liệu. 404 không tiết lộ gì (OWASP A01)."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Làm app khởi động lại được khi có field <code>stock</code> ở Luật 2, <strong>không</strong> xóa <code>./data</code> và <strong>không</strong> sửa V1/V2. Hai sản phẩm cũ phải có <code>stock = 0</code>. Gợi ý: cột <code>not null</code> trên bảng đã có dữ liệu cần một giá trị mặc định (nhớ lỗi ở bước 1).</p>
+<p>Đối chiếu khi xong (đã chạy thật): log có <code>now at version v3</code> và <code>&gt;&gt;&gt; Cột của bảng: [ID, NAME, UNIT_PRICE, STOCK]</code>. Gửi file migration của bạn vào chat để review. Câu hỏi kèm theo: <em>"<code>shop/</code> đang dùng <code>ddl-auto=update</code>. Nếu chuyển sang Flyway, V1 của shop cần những bảng nào?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/how-to/data-initialization.html#howto.data-initialization.migration-tool">Spring Boot How-to: Use a Higher-level Database Migration Tool</a>, mục Flyway. Sau đó đọc <a href="https://documentation.red-gate.com/fd/versioned-migrations-273973333.html">Flyway: Versioned migrations</a> để biết quy tắc đặt tên và phiên bản.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "migration bị lỗi giữa chừng thì sao?", "rollback một migration được không?", "Flyway khác Liquibase thế nào?"</p>
+
+<div class="footer-nav"><a href="0045-moc-6-khoa-shop.html">← Mốc 6: Khóa shop</a><a href="0047-postgresql-docker.html">Bài 47: PostgreSQL thật →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

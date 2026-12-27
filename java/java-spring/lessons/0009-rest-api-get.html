@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 9 · REST API đầu tiên: GET</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>REST API đầu tiên: đọc danh sách sản phẩm</h1>
+<p class="subtitle">Bài 9 · HTTP là gì, <code>@RestController</code>, <code>@GetMapping</code>, <code>@PathVariable</code>, gọi API bằng <code>curl</code></p>
+<div class="meta"><span>~45 phút</span><span>Cần biết: <a href="0005-singleton-va-prototype.html">bài 5</a>, <a href="0008-profile-va-configuration-properties.html">bài 8</a></span><span>Thư mục thực hành: <code>lab/l0009</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 5 và 8:</strong> Bean singleton được dùng chung bởi ai? Bật profile <code>dev</code> bằng biến môi trường thế nào?
+<details><summary>Xem lại</summary><p>Mọi nơi trong app, và trong web thì là mọi request, từ nhiều thread cùng lúc. <code>SPRING_PROFILES_ACTIVE=dev</code>.</p></details></div>
+
+<p>Đây là việc chính hằng ngày của một backend engineer: <strong>nhận yêu cầu từ app mobile hoặc trang web, xử lý, rồi trả dữ liệu về</strong>. Bài này đặt nền: hiểu một yêu cầu HTTP trông như thế nào, rồi viết API đầu tiên chỉ để <em>đọc</em> dữ liệu. Bài 10 sẽ thêm việc <em>tạo</em> dữ liệu.</p>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Đọc được một HTTP request và response: method, đường dẫn, status code, body JSON.</li>
+  <li>Viết một controller trả về danh sách sản phẩm và một sản phẩm theo id.</li>
+  <li>Gọi API bằng <code>curl</code>, giải thích được vì sao ra 200, 404, 400.</li>
+</ul>
+
+<h2>1 · HTTP: khách gọi món, bếp trả món</h2>
+<div class="analogy">
+<p>Ở nhà hàng, khách viết <strong>phiếu gọi món</strong> đưa cho bồi bàn. Phiếu ghi: <em>làm gì</em> ("cho xem", "gọi thêm"), <em>món nào</em> ("phở bò, bàn 5"). Bếp làm xong thì trả lại <strong>khay</strong>, trên đó có một mẩu giấy ghi kết quả ("OK", "hết món") và phần ăn.</p>
+</div>
+<p>Trên web cũng vậy. App mobile (gọi là <span class="term">client</span>) gửi một <strong>request</strong> (yêu cầu) tới server. Server trả về một <strong>response</strong> (phản hồi). Ngôn ngữ chung của hai bên là <span class="term">HTTP</span>.</p>
+<table>
+  <tr><th>Phần</th><th>Trong nhà hàng</th><th>Trong HTTP</th><th>Ví dụ</th></tr>
+  <tr><td rowspan="2">Request</td><td>Làm gì</td><td><strong>Method</strong></td><td><code>GET</code> = đọc, <code>POST</code> = tạo mới</td></tr>
+  <tr><td>Món nào</td><td><strong>Đường dẫn</strong> (path)</td><td><code>/products/1</code></td></tr>
+  <tr><td rowspan="2">Response</td><td>Mẩu giấy kết quả</td><td><strong>Status code</strong></td><td><code>200</code> OK, <code>404</code> không có</td></tr>
+  <tr><td>Phần ăn</td><td><strong>Body</strong></td><td><code>{"id":1,"name":"Áo thun"}</code></td></tr>
+</table>
+<p>Status code là một con số 3 chữ số. Chữ số đầu tiên cho biết loại kết quả:<a class="cite" href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Status">[MDN: HTTP response status codes]</a></p>
+<ul>
+  <li><strong>2xx</strong>: thành công. <code>200 OK</code>, <code>201 Created</code> (đã tạo).</li>
+  <li><strong>4xx</strong>: <em>client</em> sai. <code>400 Bad Request</code> (yêu cầu viết sai), <code>404 Not Found</code> (không có thứ đó).</li>
+  <li><strong>5xx</strong>: <em>server</em> lỗi. <code>500 Internal Server Error</code>.</li>
+</ul>
+<p>Body thường viết bằng <span class="term">JSON</span>: một dạng văn bản để chở dữ liệu. <code>{...}</code> là một object, <code>[...]</code> là một danh sách, bên trong là các cặp <code>"tên": giá trị</code>.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>REST API</strong>: một cách thiết kế API trên HTTP, trong đó mỗi <em>tài nguyên</em> (sản phẩm, đơn hàng) có một đường dẫn (<code>/products</code>, <code>/products/1</code>), còn <em>hành động</em> được nói bằng HTTP method (<code>GET</code> để đọc, <code>POST</code> để tạo…).</dd>
+  <dt>Sinh ra vì</dt><dd>Để mọi loại client (web, mobile, server khác) nói chuyện với backend bằng một quy ước chung, dễ đoán: thấy <code>GET /products/1</code> là biết "đọc sản phẩm số 1".</dd>
+  <dt>Dùng khi</dt><dd>Backend cung cấp dữ liệu cho web/mobile. Đây là kiểu API phổ biến nhất, và là thứ bạn sẽ viết nhiều nhất khi đi làm.</dd>
+  <dt>Không dùng khi</dt><dd>Cần đẩy dữ liệu liên tục theo thời gian thực (chat, giá chứng khoán): người ta dùng WebSocket. Ngoài phạm vi khoá này.</dd>
+</dl>
+
+<h2>2 · Spring Boot nhận request thế nào?</h2>
+<p>Thư mục <code>lab/l0009</code> dùng <code>spring-boot-starter-web</code> thay cho <code>spring-boot-starter</code> (xem <code>pom.xml</code>). Chỉ đổi một dòng đó, Spring Boot tự bật <strong>Tomcat</strong>: một web server được nhúng sẵn bên trong app, lắng nghe request ở <span class="term">port</span> 8080. (Port là "số cửa" trên máy. Một máy có nhiều cửa, mỗi chương trình đứng ở một cửa.)</p>
+<p>Đường đi của request <code>GET http://localhost:8080/products/1</code>:</p>
+<ol class="flow">
+  <li><code>curl</code> (đóng vai app mobile) gửi request tới máy này (<code>localhost</code>), cửa 8080.</li>
+  <li><strong>Tomcat</strong> nhận request, giao cho một <strong>thread</strong> trong thread pool của nó (<a href="../../java-core/lessons/0017-thread-pool.html">java-core bài 17</a>).</li>
+  <li><strong>Spring MVC</strong> (phần web của Spring) tìm method có đường dẫn khớp với <code>/products/{id}</code>.</li>
+  <li>Spring chuyển chữ <code>"1"</code> trong URL thành <code>Long id = 1</code>, rồi gọi method của bạn.</li>
+  <li>Method trả về một object <code>Product</code>. Thư viện <strong>Jackson</strong> (Spring Boot cấu hình sẵn) chuyển object đó thành JSON và gửi về.</li>
+</ol>
+
+<h2>3 · Xem code trong lab</h2>
+<p>Ba file. <code>Product.java</code> là dữ liệu, một <code>record</code>:</p>
+<pre><code>public record Product(Long id, String name, long price) {
+}</code></pre>
+<p><code>ProductService.java</code> giữ 2 sản phẩm mẫu trong RAM. Chưa có database, sẽ học sau:</p>
+<pre><code>@Service
+public class ProductService {
+    private final List&lt;Product&gt; products = List.of(
+            new Product(1L, "Áo thun", 150000),
+            new Product(2L, "Quần jean", 450000));
+
+    public List&lt;Product&gt; findAll() { return products; }
+
+    public Optional&lt;Product&gt; findById(Long id) {
+        return products.stream().filter(p -&gt; p.id().equals(id)).findFirst();
+    }
+}</code></pre>
+<p><code>List.of(...)</code> tạo danh sách <em>không sửa được</em>, nên an toàn khi nhiều thread cùng đọc (bài 5). <code>Optional</code> là "có thể có, có thể không" (<a href="../../java-core/lessons/0026-java-hien-dai.html">java-core bài 26</a>).</p>
+<p><code>ProductController.java</code> là phần mới:</p>
+<pre><code><span class="hl">@RestController</span>                       // ①
+<span class="hl">@RequestMapping("/products")</span>          // ②
+public class ProductController {
+
+    private final ProductService productService;
+
+    public ProductController(ProductService productService) {   // DI, như bài 2
+        this.productService = productService;
+    }
+
+    <span class="hl">@GetMapping</span>                                     // ③ GET /products
+    public List&lt;Product&gt; findAll() {
+        return productService.findAll();
+    }
+
+    <span class="hl">@GetMapping("/{id}")</span>                            // ④ GET /products/1, /products/2...
+    public Product findById(<span class="hl">@PathVariable</span> Long id) {  // ⑤
+        return productService.findById(id)
+                .orElseThrow(() -&gt; new <span class="hl">ResponseStatusException(HttpStatus.NOT_FOUND)</span>);  // ⑥
+    }
+}</code></pre>
+<ol>
+  <li><code>@RestController</code>: "class này nhận request web, và giá trị method trả về <em>chính là</em> body của response (chuyển thành JSON)". Nó cũng là một <code>@Component</code>, nên cũng là bean, cũng được tiêm dependency.<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html">[Spring docs: Mapping Requests]</a></li>
+  <li><code>@RequestMapping("/products")</code>: mọi đường dẫn trong class này bắt đầu bằng <code>/products</code>.</li>
+  <li><code>@GetMapping</code> (không có gì thêm): xử lý <code>GET /products</code>.</li>
+  <li><code>@GetMapping("/{id}")</code>: <code>{id}</code> là một <em>chỗ trống</em> trong đường dẫn, khớp với <code>/products/1</code>, <code>/products/99</code>…</li>
+  <li><code>@PathVariable Long id</code>: lấy phần điền vào chỗ trống <code>{id}</code>, đổi sang <code>Long</code>.</li>
+  <li>Không tìm thấy thì ném <code>ResponseStatusException(NOT_FOUND)</code>, và Spring trả status 404 cho client.</li>
+</ol>
+<p><code>App.java</code> chỉ còn <code>SpringApplication.run(App.class, args);</code>. Không gọi <code>getBean</code> nữa, vì giờ request từ bên ngoài sẽ gọi vào controller.</p>
+
+<h2>4 · Bước 1: bật server</h2>
+<p>Mở <strong>terminal thứ nhất</strong>:</p>
+<pre><code>cd lab/l0009
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>... INFO ... o.s.b.w.embedded.tomcat.TomcatWebServer  : <span class="hl">Tomcat started on port 8080 (http)</span> with context path '/'
+... INFO ... dev.lab.App                              : Started App in 0.909 seconds</code></pre></div>
+<p>Khác các bài trước: app <strong>không tự thoát</strong>. Nó đứng chờ request, giống nhà hàng mở cửa chờ khách. Cứ để nguyên terminal này. Khi cần tắt thì bấm <code>Ctrl+C</code>.</p>
+
+<h2>5 · Bước 2: gọi API</h2>
+<p>Mở <strong>terminal thứ hai</strong>. <code>curl</code> là chương trình gửi HTTP request từ dòng lệnh. Cờ <code>-i</code> bảo nó in cả status code và header, không chỉ body. Với mỗi lệnh, hãy <strong>đoán status code trước</strong> rồi mới chạy.</p>
+
+<h3>Lấy tất cả sản phẩm</h3>
+<pre><code>curl -i http://localhost:8080/products</code></pre>
+<div class="expect"><pre><code><span class="hl">HTTP/1.1 200</span>
+Content-Type: application/json
+
+[{"id":1,"name":"Áo thun","price":150000},{"id":2,"name":"Quần jean","price":450000}]</code></pre></div>
+<p>Dòng đầu là status: <code>200</code> (OK). <code>Content-Type: application/json</code> là một <em>header</em>, dòng thông tin kèm theo, ở đây báo "body là JSON". Sau dòng trống là body: một <strong>danh sách</strong> <code>[...]</code> gồm 2 object. Bạn không viết dòng nào để đổi <code>List&lt;Product&gt;</code> thành chữ: Jackson tự làm, lấy tên field của record làm tên trong JSON.</p>
+<p>(Có thể bạn thấy thêm vài header như <code>Date</code>, <code>Transfer-Encoding</code>, <code>Keep-Alive</code>. Trong bài này cứ bỏ qua.)</p>
+
+<h3>Lấy một sản phẩm</h3>
+<pre><code>curl -i http://localhost:8080/products/1</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 200
+Content-Type: application/json
+
+{"id":1,"name":"Áo thun","price":150000}</code></pre></div>
+<p>Lần này body là <strong>một object</strong> <code>{...}</code>, vì method trả về một <code>Product</code>.</p>
+
+<h3>Sản phẩm không tồn tại</h3>
+<pre><code>curl -i http://localhost:8080/products/99</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 404</span>
+Content-Type: application/json
+
+{"timestamp":"2026-11-26T03:31:24.211+00:00","status":404,"error":"Not Found","path":"/products/99"}</code></pre></div>
+<p>Status <code>404</code> do code của bạn ném <code>ResponseStatusException(NOT_FOUND)</code>. Body JSON kia là <em>thông báo lỗi mặc định</em> của Spring Boot, bạn không viết nó. (Ở mốc dự án về xử lý lỗi, ta sẽ tự thiết kế thông báo lỗi đẹp hơn.)</p>
+
+<h3>Id không phải số</h3>
+<pre><code>curl -i http://localhost:8080/products/abc</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 400</span>
+Content-Type: application/json
+
+{"timestamp":"...","status":400,"error":"Bad Request","path":"/products/abc"}</code></pre></div>
+<p>Status <code>400</code>: client gửi sai. Spring không đổi được <code>"abc"</code> thành <code>Long</code>, nên trả 400 <strong>trước khi</strong> method của bạn được gọi.</p>
+
+<h3>Đường dẫn không ai xử lý</h3>
+<pre><code>curl -i http://localhost:8080/hello</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 404
+...
+{"timestamp":"...","status":404,"error":"Not Found","path":"/hello"}</code></pre></div>
+<p>Không có method nào gắn với <code>/hello</code>, nên cũng là 404.</p>
+
+<div class="remember">404 ở <code>/products/99</code> là do <strong>code của bạn</strong> quyết định ("không có sản phẩm này"). 404 ở <code>/hello</code> là do <strong>Spring</strong> ("không có đường dẫn này"). 400 ở <code>/products/abc</code> là Spring chặn từ trước khi tới code của bạn.</div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>HTTP request = method + đường dẫn (+ body). Response = status code + body.</li>
+  <li>2xx thành công, 4xx client sai, 5xx server lỗi.</li>
+  <li><code>@RestController</code> + <code>@RequestMapping</code> + <code>@GetMapping</code>: method trả về object, Jackson đổi thành JSON.</li>
+  <li><code>@GetMapping("/{id}")</code> + <code>@PathVariable</code>: lấy giá trị từ đường dẫn.</li>
+  <li><code>ResponseStatusException(HttpStatus.NOT_FOUND)</code> → 404.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q9"></div>
+<script type="application/json" id="q9">[
+ {"q":"Status code nào nghĩa là <em>client gửi yêu cầu sai</em>?",
+  "options":["200 OK","201 Created","400 Bad Request","500 Server Error"],
+  "answer":2,"why":"4xx là lỗi phía client. 400 = yêu cầu viết sai (ví dụ id là chữ)."},
+ {"q":"<code>GET /products/abc</code> trả về 400. Method <code>findById</code> có được gọi không?",
+  "options":["Có, rồi ném lỗi ở bên trong method","Không, Spring chặn từ trước khi gọi","Có, và tham số id nhận giá trị null","Không, vì Tomcat từ chối mọi request"],
+  "answer":1,"why":"Spring phải đổi <code>\"abc\"</code> thành <code>Long</code> trước khi gọi method. Đổi không được thì trả 400 luôn."},
+ {"q":"Ai chuyển object <code>Product</code> thành chuỗi JSON?",
+  "options":["Tomcat, web server nhúng sẵn","Code trong ProductService","Thư viện Jackson, Boot cấu hình sẵn","Lệnh curl ở phía client"],
+  "answer":2,"why":"Spring Boot thấy Jackson trong project nên tự cấu hình nó. Bạn chỉ cần trả về object."},
+ {"q":"<code>@PathVariable Long id</code> lấy giá trị từ đâu?",
+  "options":["Phần {id} trong đường dẫn","Body JSON của request","File application.properties","Một header tên là id"],
+  "answer":0,"why":"<code>/products/1</code> khớp với <code>/products/{id}</code>, nên <code>id = 1</code>."},
+ {"q":"<em>(Ôn bài 5)</em> 100 request cùng lúc gọi <code>ProductController</code>. Có bao nhiêu object controller?",
+  "options":["100, mỗi request một object","Một, dùng chung cho mọi request","Bằng số thread của Tomcat","Một mỗi giây, tạo lại liên tục"],
+  "answer":1,"why":"Controller là bean singleton. Mọi request (trên nhiều thread) dùng chung một object, nên controller phải stateless."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Thêm một endpoint (một đường dẫn + method) <code>GET /products/cheap</code>, trả về các sản phẩm có giá dưới 200 000. Viết logic lọc trong <code>ProductService</code>.</p>
+<p><strong>Đoán trước:</strong> <code>/products/cheap</code> có bị nhầm với <code>/products/{id}</code> (id = "cheap" → 400) không?</p>
+<details><summary>Xem đáp án</summary>
+<p><strong>Không.</strong> Khi nhiều mẫu đường dẫn cùng khớp, Spring chọn mẫu <em>cụ thể hơn</em>. <code>/products/cheap</code> (chữ cố định) cụ thể hơn <code>/products/{id}</code> (chỗ trống).<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html#mvc-ann-requestmapping-pattern-comparison">[Spring docs: Pattern Comparison]</a> Kết quả: <code>200</code> với <code>[{"id":1,"name":"Áo thun","price":150000}]</code>. Hãy chạy thử để tự xác nhận.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Kể lại đường đi của request <code>GET /products/1</code> từ curl tới khi JSON quay về."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://spring.io/guides/gs/rest-service">Spring Guide: Building a RESTful Web Service</a>. Hướng dẫn chính thức, khoảng 15 phút, làm đúng thứ bạn vừa làm. Về HTTP: <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Overview">MDN: An overview of HTTP</a>.</p>
+<p>Tra nhanh: <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "localhost là gì?", "Postman khác gì curl?", "đổi port 8080 thế nào?" (gợi ý: bài 7)</p>
+
+<div class="footer-nav"><a href="0008-profile-va-configuration-properties.html">← Bài 8: Profile</a><a href="0010-rest-api-post-json.html">Bài 10: Tạo dữ liệu bằng POST →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

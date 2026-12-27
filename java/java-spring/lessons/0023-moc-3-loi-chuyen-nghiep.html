@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mốc 3 · Lỗi chuyên nghiệp</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Mốc dự án 3: cửa hàng báo lỗi "chuyên nghiệp"</h1>
+<p class="subtitle">Bài 23 · Áp dụng validation, exception riêng và <code>@RestControllerAdvice</code> vào <code>shop/</code></p>
+<div class="meta"><span>~2 giờ</span><span>Cần: <a href="0019-moc-2-cua-hang-co-database.html">Mốc 2</a> đạt, bài <a href="0020-validation-voi-valid.html">20</a>–<a href="0022-tra-loi-validation-tung-field.html">22</a></span><span>Thư mục dự án: <code>shop/</code></span></div>
+
+<div class="callout"><strong>Mục tiêu:</strong> status code giữ nguyên như Mốc 1–2 (20 mục cũ vẫn phải đạt). Chỉ <em>body</em> của lỗi đổi sang hình dạng của cửa hàng, và code gọn hơn: controller không còn <code>try/catch</code>.</div>
+
+<h2>1 · Đề bài</h2>
+<ol>
+  <li><strong>Validation</strong> (bài 20): thêm <code>spring-boot-starter-validation</code>.
+    <ul>
+      <li><code>NewProduct</code>: tên không trống, giá &gt; 0.</li>
+      <li><code>NewOrder</code>: <code>productId</code> bắt buộc (đổi kiểu sang <code>Long</code> nếu đang là <code>long</code>), <code>quantity</code> từ 1 đến 5.</li>
+      <li><code>@Valid</code> ở <strong>mọi</strong> endpoint nhận body: POST và PUT sản phẩm, POST đơn hàng.</li>
+    </ul></li>
+  <li><strong>Exception riêng</strong> (bài 21): service không ném <code>IllegalArgumentException</code> nữa. Dùng exception của cửa hàng, ví dụ <code>NotFoundException</code> (404) và <code>BusinessRuleException</code> (400).</li>
+  <li><strong>Một <code>@RestControllerAdvice</code> duy nhất</strong> xử lý: exception riêng, <code>MethodArgumentNotValidException</code> (bài 22), <code>MethodArgumentTypeMismatchException</code> (thử thách bài 21). Không có handler cho <code>IllegalArgumentException</code>, <code>RuntimeException</code> hay <code>Exception</code>.</li>
+  <li><strong>Controller không còn <code>try/catch</code></strong>. "Không tìm thấy" thì ném <code>NotFoundException</code>, để advice lo phần còn lại.</li>
+  <li><strong>Hình dạng lỗi</strong>:
+<pre><code>Lỗi validation:   {"error":"Dữ liệu không hợp lệ","fields":{"price":"Giá phải lớn hơn 0"}}
+Lỗi khác:         {"error":"Không có sản phẩm 99"}</code></pre>
+    Câu chữ do bạn chọn, nhưng tên key (<code>error</code>, <code>fields</code>) và tên field phải đúng như trên. Không còn body mặc định có <code>timestamp</code>.</li>
+</ol>
+
+<h2>2 · Tình trạng hiện tại (đã chạy thật với bản giải Mốc 2)</h2>
+<p>Máy chấm <code>kiem-tra-3.sh</code> chạy trên dự án Mốc 2 cho thấy những gì phải sửa:</p>
+<div class="expect"><pre><code>== Phần 2: lỗi có hình dạng thống nhất
+  ✘ POST   /products {"name":"","price":-5}
+       nhận được: 400 {"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}
+  ...
+  ✘ GET    /products/99
+       nhận được: 404                                  ← body trống (ResponseEntity.of)
+  ...
+  ✘ POST   /orders {"quantity":1}
+       nhận được: <span class="bad-hl">500</span> {"timestamp":"...","status":500,"error":"Internal Server Error","path":"/orders"}
+...
+== Phần 3: đọc code
+src/main/java/dev/shop/OrderController.java:9:        try { return service.place(r.productId(), r.quantity()); }
+...
+  ✘ Controller vẫn còn try/catch (các dòng ở trên)
+
+Phần 2: 0/9 đạt.</code></pre></div>
+<p>Dòng <strong>500</strong> đáng chú ý. Thiếu <code>productId</code> thì nó là <code>null</code>, rồi đi tới <code>productRepository.findById(null)</code>. Log ghi:</p>
+<div class="expect"><pre><code>ERROR ... InvalidDataAccessApiUsageException: The given id must not be null] with root cause
+java.lang.IllegalArgumentException: The given id must not be null</code></pre></div>
+<p>Dịch: <em>"id truyền vào không được null"</em>. Dữ liệu sai lọt sâu tới tận tầng repository rồi mới nổ, và client nhận "lỗi server" trong khi lỗi là của client. <code>@NotNull</code> trên <code>productId</code> sẽ chặn nó ngay ở cửa, và trả 400 kèm <code>fields.productId</code>.</p>
+
+<h2>3 · Gợi ý</h2>
+<details><summary>① Cấu trúc file gợi ý</summary>
+<pre><code>dev/shop/
+  NotFoundException.java          (đã có từ Mốc 1)
+  BusinessRuleException.java      mới: extends RuntimeException
+  ErrorResponse.java              mới: record(String error)
+  ValidationErrorResponse.java    mới: record(String error, Map&lt;String,String&gt; fields)
+  GlobalExceptionHandler.java     mới: @RestControllerAdvice, 4 handler</code></pre>
+</details>
+<details><summary>② GET/PUT/DELETE trả 404 thế nào khi không còn ResponseEntity.of?</summary>
+<p>Cho controller ném <code>NotFoundException</code>:</p>
+<pre><code>@GetMapping("/{id}")
+public Product findById(@PathVariable Long id) {
+    return service.findById(id).orElseThrow(() -&gt; new NotFoundException("Không có sản phẩm " + id));
+}
+
+@DeleteMapping("/{id}")
+@ResponseStatus(HttpStatus.NO_CONTENT)
+public void delete(@PathVariable Long id) {
+    if (!service.delete(id)) {
+        throw new NotFoundException("Không có sản phẩm " + id);
+    }
+}</code></pre>
+<p>Method <code>void</code> + <code>@ResponseStatus(NO_CONTENT)</code> = 204 không có body. Đây là cách viết gọn hơn <code>ResponseEntity&lt;Void&gt;</code> của bài 12 khi lỗi đã có advice lo.</p>
+</details>
+<details><summary>③ Validation trùng với luật ở service thì sao?</summary>
+<p>Có thể giữ cả hai: annotation chặn ở cửa HTTP, luật ở service bảo vệ những đường vào khác (<code>main</code>, job sau này). Khi đó luật ở service ném <code>BusinessRuleException</code>, không ném <code>IllegalArgumentException</code>. Máy chấm không bắt buộc giữ hay bỏ, nhưng teacher sẽ hỏi bạn chọn gì và vì sao.</p>
+</details>
+
+<h2>4 · Tự chấm</h2>
+<pre><code>cd shop
+bash kiem-tra-3.sh</code></pre>
+<p>Giống <code>kiem-tra-2.sh</code>, script tự bật và tắt server, và <strong>xoá <code>shop/data/</code></strong>. Có 3 phần:</p>
+<ol>
+  <li>Chạy lại 20 mục của Mốc 1: status phải giữ nguyên.</li>
+  <li>9 request lỗi: kiểm tra status, body có <code>error</code>/<code>fields</code>, và <em>không</em> có <code>timestamp</code> hay <code>For input string</code>.</li>
+  <li>Đọc code: các file <code>*Controller.java</code> không có <code>try</code>/<code>catch</code>, advice không bắt <code>IllegalArgumentException</code>, <code>RuntimeException</code> hay <code>Exception</code>.</li>
+</ol>
+<p>Khi hoàn thành (kết quả thật từ bản giải của teacher):</p>
+<div class="expect"><pre><code>Kết quả: 20/20 đạt.
+== Phần 2: lỗi có hình dạng thống nhất
+  ✔ POST   /products {"name":"","price":-5}
+  ✔ POST   /products {"name":"Mũ"}
+  ✔ PUT    /products/1 {"name":"","price":1}
+  ✔ GET    /products/99
+  ✔ GET    /products/abc
+  ✔ POST   /orders {"productId":1,"quantity":0}
+  ✔ POST   /orders {"quantity":1}
+  ✔ POST   /orders {"productId":99,"quantity":1}
+  ✔ GET    /orders/99
+
+== Phần 3: đọc code
+  ✔ Không controller nào có try/catch
+  ✔ Advice chỉ bắt exception riêng / exception của Spring
+
+Phần 2: 9/9 đạt.
+Hoàn thành Mốc 3! Báo teacher để được review code.</code></pre></div>
+
+<h2>5 · Nộp bài</h2>
+<div class="lab">
+<p>Đạt hết thì nhắn teacher <em>"Xong Mốc 3"</em>. Câu hỏi review có thể gồm:</p>
+<ul>
+  <li>Vì sao thiếu <code>productId</code> từng ra 500, và vì sao giờ là 400?</li>
+  <li>Bạn giữ hay bỏ luật kiểm tra giá trong service? Vì sao?</li>
+  <li>Nếu sau này có một bug thật (ví dụ <code>NullPointerException</code>), client nhận gì? Có nên thêm handler cho <code>Exception</code> không, và nếu có thì phải cẩn thận điều gì?</li>
+</ul>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-exceptionhandler.html">Spring Framework Reference: Exceptions</a>. Đọc lại phần "Exception Mapping" sau khi làm xong, bạn sẽ hiểu nó sâu hơn lần đầu.</p>
+<p>Tra nhanh: <a href="../reference/errors.html">Cheat sheet validation và lỗi</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Bí ở đâu cứ hỏi teacher (Claude), kèm output của máy chấm và phần cuối <code>target/kiem-tra-3.log</code>.</p>
+
+<div class="footer-nav"><a href="0022-tra-loi-validation-tung-field.html">← Bài 22: Báo lỗi từng field</a><a href="0024-quan-he-many-to-one.html">Bài 24: Quan hệ giữa entity →</a></div>
+</body>
+</html>

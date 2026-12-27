@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mốc 6 · Khóa shop</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Mốc dự án 6: khóa API cửa hàng bằng JWT</h1>
+<p class="subtitle">Bài 45 · Áp dụng bài 41–44 vào <code>shop/</code>: đăng nhập lấy token, phân quyền, mỗi khách chỉ thấy đơn của mình</p>
+<div class="meta"><span>~3 giờ, chia nhiều buổi</span><span>Cần: Mốc 5 đạt, bài 41–44</span><span>Thư mục dự án: <code>shop/</code></span></div>
+
+<div class="callout"><strong>Lưu ý:</strong> sau mốc này, mọi request ghi (POST/PUT/DELETE) và mọi request về đơn hàng đều cần token. Vì vậy <code>kiem-tra-5.sh</code> (gửi request không có token) sẽ không còn đúng; <code>kiem-tra-6.sh</code> thay thế nó. Trước khi bắt đầu, nên <code>git commit</code> bản Mốc 5 để có chỗ quay lại.</div>
+
+<h2>1 · Đề bài</h2>
+<ul>
+  <li><strong>Đăng nhập (bài 42–43):</strong> hai user trong bộ nhớ, mật khẩu băm: <code>khach</code>/<code>khach123</code> (role USER) và <code>quanly</code>/<code>quanly123</code> (USER, ADMIN). <code>POST /auth/token</code> với HTTP Basic trả <code>{"token":"…"}</code>. Payload có <code>sub</code>, <code>exp</code>, và <code>scope</code> (<code>"USER"</code> hoặc <code>"USER ADMIN"</code>).</li>
+  <li><strong>Phân quyền:</strong>
+    <table>
+      <tr><th>Request</th><th>Ai được</th></tr>
+      <tr><td><code>GET /products/**</code></td><td>Mọi người, không cần token</td></tr>
+      <tr><td><code>POST</code>/<code>PUT</code>/<code>DELETE /products/**</code></td><td>Chỉ ADMIN (người khác: 403; không token: 401)</td></tr>
+      <tr><td><code>/orders/**</code></td><td>Ai có token hợp lệ</td></tr>
+    </table>
+  </li>
+  <li><strong>Đơn hàng có chủ:</strong> đơn lưu tên người đặt (lấy từ token, <em>không</em> lấy từ body). <code>GET /orders</code> chỉ trả đơn của chính người gọi (vẫn phân trang như Mốc 5). <code>GET /orders/{id}</code> của người khác → <strong>404</strong>.</li>
+  <li><strong>Khóa ký:</strong> đọc qua thuộc tính <code>shop.jwt.secret</code>; khi chạy thật, giá trị đến từ biến môi trường <code>SHOP_JWT_SECRET</code>. Máy chấm đặt khóa riêng và kiểm tra token được ký đúng bằng khóa đó.</li>
+  <li><strong>Mọi luật của Mốc 5 vẫn giữ:</strong> tồn kho, 409 khi thiếu hàng (rollback), 400 có <code>fields</code>, 409 khi xóa sản phẩm đã có đơn.</li>
+  <li><strong>Test:</strong> <code>mvn test</code> xanh, ≥ 8 test, có dùng <code>jwt()</code> (bài 44), không ghi vào <code>./data</code>.</li>
+</ul>
+<p>Các trạng thái máy chấm đã ghi nhận trên bản giải của teacher:</p>
+<pre><code>POST /auth/token   (Basic khach:khach123)          → 200 {"token":"eyJhbGciOiJIUzI1NiJ9.eyJ…"}
+POST /products     (token khach)                    → 403
+POST /products     (token quanly)                   → 201  (id 4, stock 3)
+POST /orders       (không token)                    → 401
+POST /orders       (token khach) {"items":[…]}      → 201  (id 1, total 420000)
+GET  /orders/2     (token khach; đơn 2 của quanly)  → 404 {"error":"…"}</code></pre>
+
+<h2>2 · Gợi ý</h2>
+
+<h3>① Dependency và cấu hình</h3>
+<p>Thêm <code>spring-boot-starter-security</code>, <code>spring-boot-starter-oauth2-resource-server</code>, và cho test: <code>spring-security-test</code> (<code>&lt;scope&gt;test&lt;/scope&gt;</code>). Chép <code>SecurityConfig</code> và <code>TokenController</code> từ lời giải bài 43 làm điểm xuất phát, đổi package thành <code>dev.shop</code>.</p>
+<pre><code># application.properties
+shop.jwt.secret=${SHOP_JWT_SECRET:khoa-dev-chi-dung-tren-may-minh-32-byte-tro-len}
+shop.jwt.ttl-seconds=3600</code></pre>
+<p><code>${TÊN:mặc-định}</code>: lấy biến môi trường <code>SHOP_JWT_SECRET</code>, không có thì dùng giá trị sau dấu hai chấm (chỉ cho máy dev). Một điều đã chạy thật: kể cả khi bạn viết thẳng <code>shop.jwt.secret=abc…</code>, biến môi trường <code>SHOP_JWT_SECRET</code> vẫn <em>ghi đè</em> được nó, vì trong thứ tự ưu tiên của Spring Boot, biến môi trường đứng sau <code>application.properties</code> và <em>"later property sources can override the values defined in earlier ones"</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/features/external-config.html">[Spring Boot: Externalized Configuration]</a> Cái không ghi đè được là khóa viết cứng trong <strong>code Java</strong> (xem phần Tự chấm). Viết <code>${SHOP_JWT_SECRET:…}</code> vẫn đáng làm: người đọc file thấy ngay "giá trị thật đến từ biến môi trường".</p>
+
+<h3>② Quy tắc trong chain</h3>
+<pre><code>.authorizeHttpRequests(auth -&gt; auth
+    .requestMatchers(HttpMethod.GET, "/products/**").permitAll()
+    .requestMatchers("/products/**").hasAuthority("SCOPE_ADMIN")    // mọi method còn lại
+    .anyRequest().authenticated())</code></pre>
+<p>Thứ tự quan trọng (bài 42): GET khớp dòng đầu và dừng ở đó; POST/PUT/DELETE trượt xuống dòng hai. <code>/auth/token</code> và <code>/orders/**</code> rơi vào <code>anyRequest()</code>.</p>
+
+<h3>③ Ai đang gọi?</h3>
+<p>Thêm tham số <code>Authentication auth</code> vào method controller; <code>auth.getName()</code> trả <code>sub</code> của token (hoặc tên user nếu gọi bằng Basic). Truyền xuống service, đừng để service tự đi tìm.</p>
+<pre><code>@PostMapping @ResponseStatus(HttpStatus.CREATED)
+public Order place(@Valid @RequestBody NewOrder body, Authentication auth) {
+    return service.place(auth.getName(), body.items());
+}</code></pre>
+<p>Trong <code>Order</code>: thêm field <code>String customer</code> (gắn <code>@JsonIgnore</code> nếu không muốn nó lộ trong JSON). Trong repository, hai derived query (bài 17):</p>
+<pre><code>Page&lt;Order&gt; findByCustomer(String customer, Pageable pageable);
+Optional&lt;Order&gt; findByIdAndCustomer(Long id, String customer);</code></pre>
+<p>Vì sao đơn của người khác trả <strong>404</strong> chứ không phải 403? 403 nói "đơn này có tồn tại, nhưng không phải của bạn": kẻ xấu đổi số id liên tục là dò ra được shop có bao nhiêu đơn. 404 không tiết lộ gì. <code>findByIdAndCustomer</code> cho bạn hành vi này miễn phí: đơn của người khác đơn giản là "không tìm thấy". Lỗi "đổi id trên URL là xem được dữ liệu người khác" thuộc nhóm đứng đầu OWASP Top 10: Broken Access Control.<a class="cite" href="https://owasp.org/Top10/A01_2021-Broken_Access_Control/">[OWASP A01:2021]</a></p>
+
+<h3>④ Test cũ sẽ đỏ: sửa theo bài 44</h3>
+<ul>
+  <li><code>@WebMvcTest</code>: thêm <code>@Import(SecurityConfig.class)</code>; request ghi thêm <code>.with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))</code>.</li>
+  <li><code>@SpringBootTest</code> + <code>@AutoConfigureMockMvc</code>: chọn tên người dùng bằng <code>.with(jwt().jwt(j -&gt; j.subject("binh")))</code>. Thế là viết được test "binh đặt đơn, chi xem đơn đó → 404".</li>
+  <li>Thử endpoint token trong test: <code>.with(httpBasic("khach", "khach123"))</code> (cùng lớp <code>SecurityMockMvcRequestPostProcessors</code>).</li>
+  <li>Test rollback của Mốc 5 vẫn cần, chỉ thêm token.</li>
+</ul>
+<p>Mỗi quy tắc nên có cặp test "được" / "không được" (bài 44). Bản giải của teacher có 8 test: 4 cho sản phẩm (ẩn danh xem được, ẩn danh 401, khách 403, quản lý 201), 4 cho đơn (rollback, ẩn danh 401, chỉ thấy đơn của mình, lấy token bằng Basic).</p>
+
+<h3>⑤ Các bài cần xem lại</h3>
+<ul>
+  <li>Chain, thứ tự quy tắc, 401 vs 403, BCrypt: <a href="0042-user-mat-khau-phan-quyen.html">bài 42</a>.</li>
+  <li>Encoder/decoder, <code>SCOPE_</code>, <code>TokenController</code>: <a href="0043-jwt.html">bài 43</a>.</li>
+  <li><code>@Import</code>, <code>jwt()</code>, test xanh nhầm: <a href="0044-test-voi-security.html">bài 44</a>.</li>
+  <li>Relaxed binding, biến môi trường: <a href="0007-application-properties-va-value.html">bài 7</a>.</li>
+</ul>
+
+<h2>3 · Tự chấm</h2>
+<pre><code>cd shop
+bash kiem-tra-6.sh</code></pre>
+<p>Tắt server của bạn trước. Script tự bật/tắt server, xóa <code>shop/data/</code>, đặt <code>SHOP_JWT_SECRET</code> riêng, chạy khoảng 11 giây. 6 phần: test tự động; đăng nhập và token (kể cả kiểm tra chữ ký bằng khóa của máy chấm); ai được làm gì; mỗi người chỉ thấy đơn của mình; token giả và token rác; đọc code.</p>
+<p>Hai kết quả thật để đối chiếu:</p>
+<pre><code># Bản quên lọc đơn theo người đặt (dùng findAll / findById):
+  ✘ mvn test có test trượt hoặc lỗi
+  ✘ [khach] GET /orders
+       mong đợi: 200 "id":1 !"id":2, "totalElements":1  |  nhận được: 200 {"content":[{"id":1,…
+  ✘ [khach] GET /orders/2
+       mong đợi: 404 "error":"  |  nhận được: 200 {"id":2,"items":[{"quantity":2,"price":90000,…
+  ✘ [quanly] GET /orders
+  ✘ [quanly] GET /orders/1
+Kết quả: 29/34 đạt.
+# test đỏ trong target/kiem-tra-6-test.log:
+#   OrderFlowTest.khach_chi_thay_don_cua_minh:48 Status expected:&lt;404&gt; but was:&lt;200&gt;
+
+# Bản viết cứng khóa trong SecurityConfig (new SecretKeySpec("…".getBytes(…), …)):
+  ✘ Token KHÔNG được ký bằng SHOP_JWT_SECRET
+Kết quả: 33/34 đạt.</code></pre>
+<p>Khi hoàn thành (bản giải của teacher):</p>
+<pre><code>== Phần 1: test tự động
+  ✔ mvn test: mọi test đều xanh
+  ✔ Test không đụng tới database dev (./data)
+  ✔ Có 8 test (cần ≥ 8)
+  ✔ Test giả lập người dùng bằng jwt() (bài 44)
+== Phần 2: đăng nhập và token
+  ✔ [khách lạ] GET /products  → 200
+  ✔ [khách lạ] POST /auth/token  → 401
+  ...
+  ✔ Token được ký bằng khoá trong biến môi trường SHOP_JWT_SECRET
+== Phần 3: ai được làm gì
+  ✔ [khach] POST /products {"name":"Ví","price":200000,"stock":3} → 403
+  ✔ [quanly] POST /products {"name":"Ví","price":200000,"stock":3} → 201
+  ...
+== Phần 4: mỗi người chỉ thấy đơn của mình
+  ✔ [khach] GET /orders/2  → 404
+  ...
+== Phần 5: token giả, token rác
+  ✔ [kẻ gian (sửa scope)] DELETE /products/2  → 401
+  ✔ [kẻ gian (token rác)] GET /orders  → 401
+== Phần 6: đọc code
+  ✔ Có .oauth2ResourceServer(...) (bài 43)
+  ✔ Không có mật khẩu {noop}
+
+Kết quả: 34/34 đạt.
+Hoàn thành Mốc 6! Báo teacher để được review code.</code></pre>
+
+<h2>4 · Nộp bài</h2>
+<p>Đạt 34/34 thì nhắn teacher "Xong Mốc 6". Câu hỏi review có thể gồm:</p>
+<ul>
+  <li>Vì sao tên người đặt lấy từ token mà không nhận trong body <code>{"customer":"khach"}</code>?</li>
+  <li>Khóa tài khoản <code>khach</code> lúc 10:00, token của khach phát lúc 9:30 với hạn 1 giờ. Khach còn đặt hàng được tới khoảng mấy giờ? Bạn sẽ làm gì nếu cần chặn ngay?</li>
+  <li><code>GET /orders/2</code> của người khác: vì sao 404 tốt hơn 403?</li>
+  <li>Test <code>@WebMvcTest</code> của bạn có chắc đang chạy với <code>SecurityConfig</code> của bạn không (bài 44)? Làm sao biết?</li>
+</ul>
+
+<hr>
+<p><strong>Nguồn chính:</strong> <a href="https://owasp.org/Top10/A01_2021-Broken_Access_Control/">OWASP Top 10 · A01 Broken Access Control</a>. Đọc mục "Description" và "How to Prevent": phần lớn các ý ở đó là thứ mốc này bắt bạn làm.</p>
+<p>Tra nhanh: <a href="../reference/security.html">Cheat sheet Security</a> · <a href="../reference/testing.html">Cheat sheet Test</a> · <a href="../reference/lo-trinh.html">Lộ trình</a>.</p>
+<p class="ask">Kẹt ở đâu thì hỏi teacher (Claude) ngay, kèm output của <code>kiem-tra-6.sh</code>. Ví dụ: "vì sao <code>auth.getName()</code> ra null?", "ADMIN có nên xem được mọi đơn không, làm thế nào?"</p>
+
+<div class="footer-nav"><a href="0044-test-voi-security.html">← Bài 44: Test với Security</a><a href="0046-flyway-migration.html">Bài 46: Flyway →</a></div>
+</body>
+</html>

@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 5 · Singleton và prototype</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Spring tạo một object hay nhiều object?</h1>
+<p class="subtitle">Bài 5 · Scope của bean: <code>singleton</code> và <code>prototype</code></p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0004-configuration-va-bean.html">bài 4</a>, <a href="../../java-core/lessons/0014-race-condition.html">java-core bài 14 (race condition)</a></span><span>Thư mục thực hành: <code>lab/l0005</code></span></div>
+
+<div class="callout"><strong>Ôn bài 4:</strong> Khi nào dùng <code>@Bean</code> thay vì <code>@Component</code>? Tên bean tạo bằng <code>@Bean</code> là gì?
+<details><summary>Xem lại</summary><p>Dùng <code>@Bean</code> cho class không sửa được (thư viện, JDK) hoặc khi cách tạo object cần logic. Tên bean = tên method.</p></details></div>
+
+<p>Đây là bài <strong>quan trọng nhất cho công việc thật</strong> trong phần đầu khoá học. Rất nhiều bug trên production đến từ một điều đơn giản: không biết rằng mỗi bean, mặc định, <em>chỉ có một object</em>, và object đó được mọi người dùng chung.</p>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <em>scope</em> là gì, và 2 scope cơ bản: <code>singleton</code>, <code>prototype</code>.</li>
+  <li>Tự tay tạo ra (rồi sửa) một bug kinh điển: dữ liệu người này lọt sang người khác.</li>
+  <li>Biết quy tắc vàng: <strong>không lưu dữ liệu riêng của từng người dùng trong field của bean singleton</strong>.</li>
+</ul>
+
+<h2>1 · Câu chuyện: máy in và tờ giấy</h2>
+<div class="analogy">
+<p>Trong văn phòng có hai loại đồ:</p>
+<ul>
+  <li><strong>Máy in:</strong> cả văn phòng chỉ có <em>một</em> cái, ai cần thì tới dùng chung. Không ai mua máy in riêng cho mỗi lần in.</li>
+  <li><strong>Tờ giấy nháp:</strong> ai cần thì lấy <em>một tờ mới</em>. Không ai dùng chung một tờ, vì người này sẽ viết đè lên ghi chú của người kia.</li>
+</ul>
+<p>Bây giờ, thử tưởng tượng văn phòng chỉ có <strong>đúng một tờ giấy</strong> cho tất cả mọi người…</p>
+</div>
+
+<table>
+  <tr><th>Trong câu chuyện</th><th>Scope trong Spring</th><th>Số object</th></tr>
+  <tr><td>Máy in dùng chung</td><td><code>singleton</code> (<strong>mặc định</strong>)</td><td>Một object cho cả container</td></tr>
+  <tr><td>Giấy nháp, mỗi người một tờ</td><td><code>prototype</code></td><td>Mỗi lần xin bean là một object mới</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Scope</strong> của bean quy định container tạo <em>bao nhiêu</em> object cho bean đó, và giữ chúng bao lâu. <code>singleton</code>: một object duy nhất, tạo lúc khởi động, dùng chung mãi. <code>prototype</code>: mỗi lần có người xin là tạo một object mới.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html">[Spring docs: Bean Scopes]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Phần lớn bean (service, repository, bộ gửi tin) <em>không giữ dữ liệu riêng</em> của ai, nên một object dùng chung là đủ và tiết kiệm. Nhưng thỉnh thoảng có object giữ trạng thái riêng, cần mỗi người một cái.</dd>
+  <dt>Dùng khi</dt><dd>Singleton: gần như mọi bean, những bean <em>không có field thay đổi theo người dùng</em>. Prototype: bean giữ trạng thái riêng cho từng lần dùng.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng dùng singleton cho object chứa dữ liệu riêng của từng người. Đừng lạm dụng prototype: thường thì dữ liệu riêng nên là một object <em>dữ liệu</em> (<code>new</code> bình thường, bài 1), không cần làm bean.</dd>
+</dl>
+<p>Ngoài ra còn có các scope chỉ dùng trong web như <code>request</code> và <code>session</code>. Bài này chưa cần tới chúng.</p>
+
+<h2>2 · Xem code trong lab</h2>
+<p><code>lab/l0005</code> có hai bean. Constructor của mỗi bean in ra một dòng để bạn thấy lúc nào Spring gọi <code>new</code>.</p>
+<pre><code>@Service
+public class OrderService {
+    public OrderService() {
+        System.out.println("(Spring gọi new OrderService())");
+    }
+}
+
+@Component
+public class ShoppingCart {                          // giỏ hàng
+    private final List&lt;String&gt; items = new ArrayList&lt;&gt;();   // <span class="bad-hl">dữ liệu riêng của từng người</span>
+
+    public ShoppingCart() {
+        System.out.println("(Spring gọi new ShoppingCart())");
+    }
+    public void add(String item) { items.add(item); }
+    public List&lt;String&gt; getItems() { return items; }
+}</code></pre>
+<p><code>main</code> làm hai việc:</p>
+<pre><code>// Xin OrderService hai lần, so sánh bằng == (cùng một object hay không, xem java-core bài 3)
+OrderService a = context.getBean(OrderService.class);
+OrderService b = context.getBean(OrderService.class);
+System.out.println("   a == b ? " + (a == b));
+
+// An và Bình mỗi người xin một giỏ. An bỏ áo thun vào giỏ của An.
+ShoppingCart cartOfAn = context.getBean(ShoppingCart.class);
+ShoppingCart cartOfBinh = context.getBean(ShoppingCart.class);
+cartOfAn.add("Áo thun");
+System.out.println("   Giỏ của An:   " + cartOfAn.getItems());
+System.out.println("   Giỏ của Bình: " + cartOfBinh.getItems());</code></pre>
+
+<h2>3 · Bước 1: mọi thứ đều singleton (mặc định)</h2>
+<p><strong>Đoán trước 3 điều:</strong> (1) <code>a == b</code> là true hay false? (2) <code>new ShoppingCart()</code> được in mấy lần, lúc nào? (3) Giỏ của Bình có gì?</p>
+<pre><code>cd lab/l0005
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>1. Khởi động Spring
+(Spring gọi new OrderService())
+(Spring gọi new ShoppingCart())
+2. Xin OrderService hai lần
+   a == b ? true
+3. An và Bình mỗi người xin một giỏ hàng
+   Cùng một giỏ? true
+   Giỏ của An:   [Áo thun]
+   <span class="bad-hl">Giỏ của Bình: [Áo thun]</span></code></pre></div>
+<ul>
+  <li><code>a == b ? true</code>: hai lần xin, nhận về <strong>cùng một object</strong>. Đó là singleton.</li>
+  <li><code>new ShoppingCart()</code> chỉ in <strong>một lần</strong>, và in lúc <em>khởi động</em>, trước dòng "2.". Hai lần <code>getBean</code> sau đó chỉ lấy cái có sẵn trên kệ.</li>
+  <li><strong>Bình thấy áo thun của An!</strong> An và Bình đang dùng chung <em>một</em> giỏ. Cả văn phòng chỉ có một tờ giấy.</li>
+</ul>
+<div class="remember">Bạn vừa tạo ra một bug thật: <strong>dữ liệu của người này lọt sang người khác</strong>. Trên một website thật, Bình sẽ thấy giỏ hàng, hoặc tệ hơn là thông tin cá nhân, của An.</div>
+
+<h2>4 · Bước 2: đổi giỏ hàng sang <code>prototype</code></h2>
+<p>Mở <code>ShoppingCart.java</code>, thêm <code>@Scope("prototype")</code> dưới <code>@Component</code>, và thêm import:</p>
+<pre><code>import org.springframework.context.annotation.Scope;
+...
+@Component
+<span class="hl">@Scope("prototype")</span>
+public class ShoppingCart {</code></pre>
+<p><strong>Đoán trước:</strong> lần này <code>new ShoppingCart()</code> in mấy lần, và in trước hay sau dòng "3."?</p>
+<div class="expect"><pre><code>1. Khởi động Spring
+(Spring gọi new OrderService())
+2. Xin OrderService hai lần
+   a == b ? true
+3. An và Bình mỗi người xin một giỏ hàng
+<span class="hl">(Spring gọi new ShoppingCart())
+(Spring gọi new ShoppingCart())</span>
+   Cùng một giỏ? false
+   Giỏ của An:   [Áo thun]
+   Giỏ của Bình: []</code></pre></div>
+<ul>
+  <li>Lúc khởi động, Spring <strong>không</strong> tạo giỏ hàng nào. Bean prototype chỉ được tạo khi có người xin.</li>
+  <li>Mỗi lần <code>getBean</code> là một lần <code>new</code>, nên có 2 giỏ khác nhau. Giỏ của Bình trống, đúng như mong đợi.</li>
+  <li><code>OrderService</code> vẫn là singleton: <code>a == b ? true</code>.</li>
+</ul>
+
+<h2>5 · Vì sao chuyện này nguy hiểm trong web app?</h2>
+<p>Ở <a href="0009-rest-api-get.html">bài 9</a> ta sẽ làm web API. Một web server (Tomcat) xử lý mỗi request trên một <strong>thread</strong> riêng, và có thể có hàng trăm request <em>cùng lúc</em>. Mọi request đều gọi vào <strong>cùng một object</strong> <code>OrderService</code> singleton.</p>
+<p>Vì vậy, nếu bean singleton có một field <em>thay đổi được</em> (như <code>items</code> ở trên), ta gặp cùng lúc hai vấn đề:</p>
+<ol>
+  <li><strong>Lộ dữ liệu</strong>: request của người này đọc thấy dữ liệu của người kia (bước 1).</li>
+  <li><strong>Race condition</strong>: hai thread cùng sửa một field, mất dữ liệu. Đây chính là bug bạn đã thấy ở <a href="../../java-core/lessons/0014-race-condition.html">java-core bài 14</a> (đếm 200 000 lần mà chỉ được khoảng 105 000).</li>
+</ol>
+<div class="remember"><strong>Quy tắc vàng:</strong> bean singleton nên <em>không có trạng thái</em> (stateless). Field của nó chỉ nên là các dependency được tiêm vào (thường là <code>final</code>), không phải dữ liệu thay đổi theo từng người dùng hay từng request. Dữ liệu riêng thì truyền qua tham số của method, hoặc lưu vào database.</div>
+
+<table>
+  <tr><th>Field trong bean singleton</th><th>An toàn?</th></tr>
+  <tr><td><code>private final MessageSender sender;</code> (dependency)</td><td>✅ Không đổi sau khi tạo</td></tr>
+  <tr><td><code>private final Clock clock;</code> (dependency)</td><td>✅ Không đổi sau khi tạo</td></tr>
+  <tr><td><code>private List&lt;String&gt; items;</code> (giỏ hàng của khách)</td><td>❌ Dữ liệu riêng, dùng chung → lộ và race</td></tr>
+  <tr><td><code>private int requestCount;</code> (đếm số request)</td><td>❌ Nhiều thread cùng <code>++</code> → mất số</td></tr>
+</table>
+
+<div class="callout"><strong>Câu phỏng vấn: "Bean trong Spring có thread-safe không?"</strong>
+<p><em>"Mặc định bean là singleton, một object dùng chung cho mọi thread, và Spring <strong>không</strong> tự làm nó thread-safe. Bean an toàn khi nó stateless, tức là chỉ có field final là các dependency. Nếu cần trạng thái thay đổi thì phải tự đồng bộ hoá, ví dụ dùng ConcurrentHashMap hay AtomicLong, hoặc đưa trạng thái ra khỏi bean."</em></p></div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Scope</strong> = container tạo bao nhiêu object cho một bean.</li>
+  <li><code>singleton</code> (mặc định): một object, tạo lúc khởi động, mọi nơi dùng chung.</li>
+  <li><code>prototype</code>: mỗi lần xin là một object mới, tạo lúc được xin.</li>
+  <li>Bean singleton nên stateless. Field thay đổi theo người dùng → lộ dữ liệu + race condition.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q5"></div>
+<script type="application/json" id="q5">[
+ {"q":"Không ghi <code>@Scope</code> gì cả, bean có scope nào?",
+  "options":["prototype","singleton","request","session"],
+  "answer":1,"why":"Mặc định là <code>singleton</code>: một object cho cả container."},
+ {"q":"<code>ShoppingCart</code> là singleton, An thêm áo vào giỏ. Bình xin giỏ thì thấy gì?",
+  "options":["Giỏ trống, vì Bình xin một giỏ mới","Lỗi, vì giỏ đang được An sử dụng","Áo thun của An, vì dùng chung một giỏ","Giỏ trống, vì Spring xoá giỏ sau mỗi lần"],
+  "answer":2,"why":"Singleton nghĩa là chỉ có một object. Hai lần <code>getBean</code> trả về cùng một giỏ."},
+ {"q":"Bean <code>prototype</code> được tạo vào lúc nào?",
+  "options":["Mỗi lần có người xin bean đó","Một lần duy nhất lúc khởi động","Lúc Maven biên dịch class đó","Khi app tắt và container đóng lại"],
+  "answer":0,"why":"Lúc khởi động, Spring không tạo bean prototype. Mỗi <code>getBean</code> (hoặc mỗi lần tiêm) là một <code>new</code>."},
+ {"q":"Field nào <strong>an toàn</strong> trong một bean singleton dùng cho web?",
+  "options":["private int requestCount","private List&lt;String&gt; cartItems","private String currentUserName","private final Clock clock"],
+  "answer":3,"why":"Dependency <code>final</code> được tiêm một lần, không bao giờ đổi. Ba field kia thay đổi theo từng request, nên bị dùng chung giữa các người dùng."},
+ {"q":"<em>(Ôn bài 4)</em> <code>@Service</code> khác <code>@Component</code> ở đâu?",
+  "options":["@Service luôn là prototype","Chỉ khác tên, báo tầng nghiệp vụ","@Service không cần constructor","@Service tự động thread-safe"],
+  "answer":1,"why":"<code>@Service</code> về kỹ thuật là <code>@Component</code>. Nó cũng là singleton theo mặc định, và cũng không tự thread-safe."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Thêm vào <code>OrderService</code> (singleton) một field <code>private int orderCount = 0;</code> và một method <code>placeOrder()</code> tăng <code>orderCount++</code> rồi in ra. Trong <code>main</code>, xin <code>OrderService</code> hai lần (<code>a</code> và <code>b</code>), gọi <code>a.placeOrder()</code> rồi <code>b.placeOrder()</code>.</p>
+<p><strong>Đoán trước:</strong> lần gọi thứ hai in ra 1 hay 2?</p>
+<details><summary>Xem đáp án</summary>
+<p><strong>2.</strong> <code>a</code> và <code>b</code> là cùng một object, nên dùng chung <code>orderCount</code>. Nếu có 2 thread gọi cùng lúc thì <code>++</code> còn có thể mất số (java-core bài 14). Muốn đếm an toàn thì dùng <code>AtomicInteger</code>.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Vì sao không nên lưu giỏ hàng của khách trong field của một <code>@Service</code>?"</em></p>
+</div>
+
+<details class="deep"><summary>Đào sâu: tiêm prototype vào singleton thì sao?</summary>
+<p>Nếu <code>OrderService</code> (singleton) nhận <code>ShoppingCart</code> (prototype) qua constructor, thì giỏ hàng chỉ được tạo <strong>một lần</strong>, đúng lúc tạo <code>OrderService</code>, và sau đó dùng chung mãi. Prototype mất tác dụng! Spring docs có nói rõ chuyện này và đưa ra cách giải quyết (<code>ObjectProvider</code>, lookup method).<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html#beans-factory-scopes-sing-prot-interaction">[Spring docs: Singleton Beans with Prototype-bean Dependencies]</a> Thực tế, giỏ hàng nên là dữ liệu lưu trong database hoặc session, không phải bean.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html">Spring Framework Reference: Bean Scopes</a>. Đọc hai mục "The Singleton Scope" và "The Prototype Scope", có hình minh hoạ.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC, DI &amp; Bean</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "singleton của Spring khác gì design pattern Singleton?", "khi nào thật sự cần prototype?"</p>
+
+<div class="footer-nav"><a href="0004-configuration-va-bean.html">← Bài 4: @Configuration và @Bean</a><a href="0006-vong-doi-bean.html">Bài 6: Vòng đời bean →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

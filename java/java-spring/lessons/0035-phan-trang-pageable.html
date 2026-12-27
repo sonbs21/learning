@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 35 · Phân trang</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Phân trang với <code>Pageable</code>: đừng trả 100.000 dòng</h1>
+<p class="subtitle">Bài 35 · <code>?page=0&amp;size=3&amp;sort=price,desc</code> mà không viết một dòng SQL nào</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0018-noi-jpa-vao-rest-api.html">bài 18</a>, <a href="0011-request-param-loc-va-tim-kiem.html">bài 11</a></span><span>Thư mục thực hành: <code>lab/l0035</code> (2 terminal: server + curl)</span></div>
+
+<div class="callout"><strong>Ôn bài 34:</strong> Trong JPQL, viết <code>from orders</code> (tên bảng) thì sao?
+<details><summary>Xem lại</summary><p>App không khởi động: <code>Could not resolve root entity 'orders'</code>. JPQL dùng tên entity (<code>Order</code>). Bài này không viết truy vấn nào cả: Spring Data tự thêm phần phân trang vào câu SQL.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Trả về từng trang dữ liệu bằng <code>Pageable</code> và <code>Page</code>.</li>
+  <li>Đọc được câu SQL phân trang và câu <code>count</code> đi kèm.</li>
+  <li>Sắp xếp qua tham số <code>sort</code>, và biết các giới hạn mặc định.</li>
+  <li>Làm hết dòng WARN về JSON của <code>Page</code>.</li>
+</ul>
+
+<h2>1 · Hiện tượng</h2>
+<p><code>lab/l0035</code> là app web có 23 sản phẩm mẫu ("Sản phẩm 1" giá 10000, … "Sản phẩm 23" giá 230000). <code>GET /products</code> trả về <code>products.findAll()</code>, tức tất cả.</p>
+<pre><code>cd lab/l0035
+mvn -o -q spring-boot:run              # terminal 1
+curl -s localhost:8080/products        # terminal 2</code></pre>
+<div class="expect"><pre><code>[{"id":1,"name":"Sản phẩm 1","price":10000},{"id":2,"name":"Sản phẩm 2","price":20000}, ... (23 sản phẩm)</code></pre></div>
+<p>23 sản phẩm thì ổn. Cửa hàng thật có 100.000 sản phẩm: mỗi lần mở trang chủ, server đọc 100.000 dòng, Jackson tạo một JSON khổng lồ, điện thoại của khách tải về rồi chỉ hiện 20 cái đầu. Mọi trang danh sách trên web đều <em>phân trang</em>: trang 1, trang 2, …</p>
+
+<h2>2 · Bước 1: <code>Pageable</code> vào, <code>Page</code> ra</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>Pageable</code>: một object mô tả "trang số mấy, mỗi trang bao nhiêu phần tử, sắp xếp theo gì". <code>Page&lt;T&gt;</code>: kết quả gồm các phần tử của trang đó <em>và</em> thông tin tổng (tổng số phần tử, tổng số trang). <code>JpaRepository</code> có sẵn <code>findAll(Pageable)</code>. Spring MVC tự tạo <code>Pageable</code> từ tham số <code>page</code>, <code>size</code>, <code>sort</code> trên URL.<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/repositories/query-methods-details.html#repositories.special-parameters">[Spring Data: Paging, Sorting]</a><a class="cite" href="https://docs.spring.io/spring-data/commons/reference/repositories/core-extensions.html#core.web.pageables">[Spring Data: Web support for Pageable]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Phân trang việc nào cũng giống nhau (offset, limit, đếm tổng). Viết tay mỗi lần thì dễ sai, nhất là phần đếm.</dd>
+  <dt>Dùng khi</dt><dd>Mọi API trả về một danh sách có thể lớn dần: sản phẩm, đơn hàng, khách hàng.</dd>
+  <dt>Không dùng khi</dt><dd>Danh sách chắc chắn nhỏ và cố định (các trạng thái đơn hàng, các tỉnh thành).</dd>
+</dl>
+<p>Sửa <code>ProductController</code>. Repository <strong>không</strong> phải sửa gì:</p>
+<pre><code>import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+...
+    @GetMapping
+    public <span class="hl">Page&lt;Product&gt; findAll(Pageable pageable)</span> {
+        return products.findAll(pageable);
+    }</code></pre>
+<p>Khởi động lại. <strong>Đoán trước:</strong> <code>page=0</code> là trang đầu hay trang thứ hai?</p>
+<pre><code>curl -s "localhost:8080/products?page=0&amp;size=3"</code></pre>
+<div class="expect"><pre><code>{"content":[{"id":1,"name":"Sản phẩm 1","price":10000},{"id":2,...},{"id":3,...}],
+ "pageable":{"pageNumber":0,"pageSize":3,"sort":{...},"offset":0,"paged":true,"unpaged":false},
+ "last":false,"totalPages":<span class="hl">8</span>,"totalElements":<span class="hl">23</span>,"size":3,"number":0,"sort":{...},
+ "first":true,"numberOfElements":3,"empty":false}</code></pre></div>
+<p>Trang đánh số <strong>từ 0</strong>. <code>content</code> có đúng 3 sản phẩm; <code>totalElements</code> 23, <code>totalPages</code> 8 (23 ÷ 3, làm tròn lên). Nhìn terminal 1:</p>
+<div class="expect"><pre><code>Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 <span class="hl">offset ? rows fetch first ? rows only</span>
+Hibernate: <span class="hl">select count(p1_0.id) from product p1_0</span>
+WARN ... : <span class="bad-hl">Serializing PageImpl instances as-is is not supported, meaning that there is no guarantee about the stability of the resulting JSON structure!</span>
+	For a stable JSON structure, please use Spring Data's PagedModel (globally via @EnableSpringDataWebSupport(pageSerializationMode = VIA_DTO))
+	...</code></pre></div>
+<ul>
+  <li><strong>Câu 1</strong>: database chỉ trả 3 dòng (<code>offset ? rows fetch first ? rows only</code> là cách viết chuẩn SQL của "bỏ qua N dòng, lấy M dòng"). Server không bao giờ đọc 23 dòng.</li>
+  <li><strong>Câu 2</strong>: một câu <code>count</code> để biết tổng, phục vụ <code>totalElements</code>/<code>totalPages</code>.</li>
+  <li><strong>WARN</strong>: JSON ở trên là Jackson đọc thẳng các getter của <code>PageImpl</code>. Spring Data cảnh báo hình dạng này có thể đổi giữa các phiên bản. Bước 3 sửa.</li>
+</ul>
+
+<h2>3 · Bước 2: sắp xếp và các giới hạn</h2>
+<pre><code>curl -s "localhost:8080/products?page=0&amp;size=3&amp;sort=price,desc"</code></pre>
+<div class="expect"><pre><code>{"content":[{"id":23,"name":"Sản phẩm 23","price":230000},{"id":22,...,"price":220000},{"id":21,...,"price":210000}], ...}
+
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 <span class="hl">order by p1_0.price desc</span> offset ? rows fetch first ? rows only</code></pre></div>
+<p><code>sort=price,desc</code> = sắp theo field <code>price</code>, giảm dần. Database sắp xếp, không phải Java (tinh thần bài 17). Vài trường hợp đã chạy thật:</p>
+<table>
+  <tr><th>Request</th><th>Kết quả</th></tr>
+  <tr><td><code>/products</code> (không tham số)</td><td>20 sản phẩm, <code>size</code> 20, 2 trang: mặc định mỗi trang 20</td></tr>
+  <tr><td><code>?page=10&amp;size=3</code> (quá trang cuối)</td><td>200, <code>"content":[]</code>, <code>"empty":true</code>. Không phải 404</td></tr>
+  <tr><td><code>?size=5000</code></td><td>23 sản phẩm nhưng <code>"size":2000</code>: Spring Boot giới hạn tối đa 2000 mỗi trang<a class="cite" href="https://docs.spring.io/spring-boot/3.5/appendix/application-properties/index.html">[spring.data.web.pageable.max-page-size, mặc định 2000]</a></td></tr>
+  <tr><td><code>?page=7&amp;size=3</code> (trang cuối, chỉ có id 22, 23)</td><td>Chỉ <em>một</em> câu SQL, <strong>không</strong> có câu <code>count</code>: trang chưa đầy thì Spring Data tự suy ra tổng = 7×3 + 2</td></tr>
+</table>
+<p>Giới hạn 2000 là để chặn một client gửi <code>size=100000</code> và kéo sập server, đúng thứ ta muốn tránh ngay từ đầu.</p>
+
+<h2>4 · Bước 3: JSON ổn định, hết WARN</h2>
+<p>Làm theo đúng gợi ý trong dòng WARN. Thêm vào <code>App.java</code>:</p>
+<pre><code>import org.springframework.data.web.config.EnableSpringDataWebSupport;
+import static org.springframework.data.web.config.EnableSpringDataWebSupport.PageSerializationMode.VIA_DTO;
+
+@SpringBootApplication
+<span class="hl">@EnableSpringDataWebSupport(pageSerializationMode = VIA_DTO)</span>
+public class App { ... }</code></pre>
+<div class="expect"><pre><code>curl -s "localhost:8080/products?page=0&amp;size=3&amp;sort=price,desc"
+{"content":[{"id":23,...},{"id":22,...},{"id":21,...}],<span class="hl">"page":{"size":3,"number":0,"totalElements":23,"totalPages":8}</span>}</code></pre></div>
+<p>Gọn hơn hẳn: <code>content</code> và một khối <code>page</code> bốn field. Đây là hình dạng Spring Data cam kết giữ ổn định, và log không còn dòng WARN nào (đã đếm: 0 dòng chứa <code>PageImpl</code>). Client (frontend, app di động) cần một hình dạng ổn định để viết code đọc nó.</p>
+<div class="remember">API danh sách: nhận <code>Pageable</code>, trả <code>Page</code>, bật <code>VIA_DTO</code>. Trang đánh số từ 0, mặc định 20, tối đa 2000. Sắp xếp qua <code>sort=field,asc|desc</code>.</div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>Page&lt;Product&gt; findAll(Pageable pageable)</code> trong controller; repository có sẵn <code>findAll(Pageable)</code>.</li>
+  <li>SQL: <code>offset ? rows fetch first ? rows only</code> + một câu <code>count</code> (bỏ qua khi tự suy ra được).</li>
+  <li><code>?page=</code> từ 0, <code>?size=</code> mặc định 20 tối đa 2000, <code>?sort=price,desc</code>.</li>
+  <li>Quá trang cuối → 200 với <code>content</code> rỗng.</li>
+  <li><code>@EnableSpringDataWebSupport(pageSerializationMode = VIA_DTO)</code> → JSON <code>{content, page}</code> ổn định, hết WARN.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q35"></div>
+<script type="application/json" id="q35">[
+ {"q":"<code>GET /products?page=1&amp;size=3</code> trả về những sản phẩm nào (id 1–23, chưa sắp xếp)?",
+  "options":["Id 1, 2, 3","Id 4, 5, 6","Id 3, 4, 5","Id 2, 3, 4"],
+  "answer":1,"why":"Trang đánh số từ 0. Trang 0 là id 1–3, trang 1 là id 4–6."},
+ {"q":"Mỗi request phân trang thường gửi hai câu SQL. Câu thứ hai để làm gì?",
+  "options":["Sắp xếp lại kết quả của câu đầu","Khoá bảng để không ai sửa dữ liệu","Đếm tổng để tính số trang","Lấy trước dữ liệu của trang sau"],
+  "answer":2,"why":"<code>select count(...)</code> phục vụ <code>totalElements</code> và <code>totalPages</code>."},
+ {"q":"Client gửi <code>?size=5000</code>. Server trả về trang có <code>size</code> bao nhiêu?",
+  "options":["2000, giới hạn tối đa mặc định","5000, đúng như client yêu cầu","20, vì size lớn bị bỏ qua","Báo lỗi 400 vì size quá lớn"],
+  "answer":0,"why":"Kết quả thật: <code>\"size\":2000</code>. <code>spring.data.web.pageable.max-page-size</code> mặc định 2000."},
+ {"q":"Dòng WARN <code>Serializing PageImpl instances as-is is not supported</code> muốn nói gì?",
+  "options":["Page không thể chuyển thành JSON","Phân trang đang chạy rất chậm","Phải tự viết câu count bằng tay","Hình dạng JSON có thể đổi theo phiên bản"],
+  "answer":3,"why":"JSON vẫn tạo được, nhưng không được cam kết ổn định. <code>VIA_DTO</code> cho hình dạng <code>{content, page}</code> ổn định."},
+ {"q":"<em>(Ôn bài 17)</em> Vì sao sắp xếp bằng <code>sort=price,desc</code> tốt hơn đọc hết rồi sort trong Java?",
+  "options":["Vì Java không sắp xếp được số","Database sắp xếp rồi chỉ trả một trang","Vì Jackson cần dữ liệu đã sắp xếp","Vì sort trong Java làm mất id"],
+  "answer":1,"why":"<code>order by … offset … fetch first</code>: database làm hết, server chỉ nhận đúng số dòng của trang."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Gửi <code>curl -s -w ' %{http_code}' "localhost:8080/products?size=3&amp;sort=gia"</code> (field <code>gia</code> không tồn tại). Kết quả thật là <strong>500</strong>, và log ghi:</p>
+<div class="expect"><pre><code>PropertyReferenceException: No property 'gia' found for type 'Product'; Did you mean 'id'</code></pre></div>
+<p>Lỗi do client gửi sai, nhưng client nhận "lỗi server". Hãy áp dụng bài 21: viết một <code>@RestControllerAdvice</code> bắt <code>PropertyReferenceException</code> (gói <code>org.springframework.data.mapping</code>) và trả <code>400 {"error":"Không sắp xếp được theo 'gia'"}</code>. (Gợi ý: exception có method <code>getPropertyName()</code>.)</p>
+<p>Bài này không có đáp án sẵn. Chạy rồi gửi output curl vào chat, kèm câu trả lời: <em>"Trong Mốc 5, <code>GET /orders</code> sẽ phân trang và cần lấy kèm dòng hàng (bài 34). Bạn đoán <code>join fetch</code> một danh sách có kết hợp êm với phân trang không? Vì sao có thể có vấn đề?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-data/commons/reference/repositories/core-extensions.html#core.web.pageables">Spring Data Commons: Web support, Pageable</a>. Đọc mục <code>Pageable</code> và phần về <code>PagedModel</code>. Về các tham số phân trang/sắp xếp trong repository: <a href="https://docs.spring.io/spring-data/jpa/reference/repositories/query-methods-details.html#repositories.paging-and-sorting">Paging and Sorting</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "phân trang kèm điều kiện lọc (<code>findByPriceLessThan(long, Pageable)</code>) thế nào?", "<code>Slice</code> khác <code>Page</code> ra sao?", "cho trang bắt đầu từ 1 được không?"</p>
+
+<div class="footer-nav"><a href="0034-query-va-join-fetch.html">← Bài 34: @Query và join fetch</a><a href="0036-moc-5-gio-hang.html">Bài 36: Mốc 5 →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

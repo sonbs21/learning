@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JPA Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Database với Spring Data JPA</h1>
+<p class="subtitle">Cheat sheet · từ <a href="../lessons/0015-entity-va-jpa-repository.html">Bài 15</a>, <a href="../lessons/0016-luu-xuong-file-va-ddl-auto.html">16</a>, <a href="../lessons/0017-query-method-tu-ten-ham.html">17</a>, <a href="../lessons/0018-noi-jpa-vao-rest-api.html">18</a>, <a href="../lessons/0024-quan-he-many-to-one.html">24</a>, <a href="../lessons/0025-van-de-n-cong-1.html">25</a>, <a href="../lessons/0030-transactional.html">30</a>, <a href="../lessons/0031-bay-self-invocation.html">31</a>, <a href="../lessons/0032-fetch-lazy.html">32</a>, <a href="../lessons/0033-one-to-many-cascade.html">33</a>, <a href="../lessons/0034-query-va-join-fetch.html">34</a>, <a href="../lessons/0035-phan-trang-pageable.html">35</a></p>
+
+<h2>Dependency</h2>
+<pre><code>spring-boot-starter-data-jpa        // JPA + Hibernate + Spring Data JPA
+com.h2database:h2  (scope runtime)   // database H2</code></pre>
+
+<h2>Entity</h2>
+<pre><code>@Entity
+public class Product {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)   // database cấp id
+    private Long id;
+    private String name;
+    private long price;
+
+    protected Product() {}                                // BẮT BUỘC cho JPA
+    public Product(String name, long price) { ... }
+    // getter (Jackson dùng getter để tạo JSON)
+}</code></pre>
+<p>Class thường, không phải record. Thiếu <code>@Id</code> → lỗi lúc khởi động. Thiếu constructor rỗng → lỗi lúc <em>đọc</em>.</p>
+
+<h2>Repository</h2>
+<pre><code>public interface ProductRepository extends JpaRepository&lt;Product, Long&gt; {
+    List&lt;Product&gt; findByPriceLessThanEqual(long maxPrice);        // where price &lt;= ?
+    List&lt;Product&gt; findByNameContainingIgnoreCase(String keyword); // where upper(name) like upper('%?%')
+    List&lt;Product&gt; findByPriceBetweenOrderByPriceDesc(long a, long b);
+    long countByPriceGreaterThan(long price);                     // select count(...)
+    boolean existsByName(String name);                            // fetch first 1 row
+}</code></pre>
+<table>
+  <tr><th>Có sẵn</th><th>Trả về</th></tr>
+  <tr><td><code>save(entity)</code></td><td>entity đã có id</td></tr>
+  <tr><td><code>findAll()</code></td><td><code>List</code></td></tr>
+  <tr><td><code>findById(id)</code></td><td><code>Optional</code></td></tr>
+  <tr><td><code>count()</code></td><td><code>long</code></td></tr>
+  <tr><td><code>deleteById(id)</code></td><td>(select rồi delete)</td></tr>
+</table>
+<p>Tên derived query = <code>find/count/exists/delete</code> + <code>By</code> + <em>Thuộc tính Java</em> + điều kiện (<code>LessThanEqual</code>, <code>GreaterThan</code>, <code>Between</code>, <code>Containing</code>, <code>IgnoreCase</code>, <code>And</code>, <code>Or</code>) + <code>OrderBy…Asc/Desc</code>. Sai tên thuộc tính → lỗi khởi động "No property … Did you mean …".</p>
+
+<h2>Quan hệ</h2>
+<pre><code>@Entity @Table(name = "orders")             // "order" là từ khoá SQL
+public class Order {
+    @ManyToOne private Product product;     // cột product_id + khoá ngoại; đọc đơn = left join
+}
+
+public interface OrderRepository extends JpaRepository&lt;Order, Long&gt; {
+    @Override
+    @EntityGraph(attributePaths = "product") // tránh N+1: 1 câu thay vì 1 + N
+    List&lt;Order&gt; findAll();
+}</code></pre>
+<p>Có getter <code>getProductId()</code> trên <code>Order</code> → <code>existsByProductId</code> lỗi khởi động "Could not resolve attribute 'productId'". Dùng <code>existsByProduct_Id</code> (<code>_</code> = đi vào bên trong).</p>
+<p>Xoá dòng đang bị trỏ tới → <code>DataIntegrityViolationException</code> (nên dịch thành 409). Thông tin "hiện tại" thì trỏ tới; "tại thời điểm" (giá lúc mua) thì chép vào.</p>
+
+<h2>LAZY và @OneToMany</h2>
+<pre><code>@ManyToOne(fetch = FetchType.LAZY) private Product product;   // mặc định EAGER; LAZY = proxy, chỉ biết id
+
+@OneToMany(mappedBy = "order", cascade = CascadeType.ALL)       // mặc định LAZY
+private List&lt;OrderItem&gt; items = new ArrayList&lt;&gt;();
+
+public void addItem(Product p, int qty) { items.add(new OrderItem(this, p, qty)); }   // gắn CẢ HAI phía</code></pre>
+<ul>
+  <li><code>LazyInitializationException … no session</code>: đọc quan hệ LAZY ngoài transaction. Sửa: đọc trong <code>@Transactional</code>, hoặc <code>@EntityGraph</code>.</li>
+  <li>Không cascade → <code>save(cha)</code> không lưu con (không báo lỗi). Thiếu <code>mappedBy</code> → thêm bảng nối. Quên <code>this</code> → <code>order_id</code> null.</li>
+</ul>
+
+<h2>@Query và phân trang</h2>
+<pre><code>@Query("select o from Order o left join fetch o.items i left join fetch i.product")   // JPQL: tên entity, không phải tên bảng
+List&lt;Order&gt; findAllWithItems();
+
+@Query("select o from Order o join o.items i where i.product.name = :productName")
+List&lt;Order&gt; findByProductName(String productName);
+
+@GetMapping public Page&lt;Product&gt; findAll(Pageable pageable) { return products.findAll(pageable); }
+// ?page=0&amp;size=3&amp;sort=price,desc · page từ 0 · size mặc định 20, tối đa 2000
+@EnableSpringDataWebSupport(pageSerializationMode = VIA_DTO)   // JSON {content, page}, hết WARN PageImpl</code></pre>
+<ul>
+  <li>Sai tên entity trong JPQL → lỗi khởi động <code>Could not resolve root entity</code>. Hibernate 6 tự lọc entity trùng khi join fetch.</li>
+  <li><code>join fetch</code> = inner join: cha không có con bị mất → dùng <code>left join fetch</code>.</li>
+  <li><strong>Đừng</strong> join fetch / <code>@EntityGraph</code> một <em>danh sách</em> cùng <code>Pageable</code>: <code>HHH90003004 … applying in memory</code> (tải hết rồi cắt trang). Dùng <code>spring.jpa.properties.hibernate.default_batch_fetch_size=50</code> → danh sách con tải bằng <code>where … in (…)</code> (<a href="../lessons/0036-moc-5-gio-hang.html">Mốc 5</a>).</li>
+</ul>
+
+<h2>Transaction</h2>
+<pre><code>@Transactional                                   // trên method service ghi DB nhiều lần
+public Order place(...) { ... }                  // xong → commit; RuntimeException → rollback
+
+@Transactional(rollbackFor = WarehouseException.class)   // checked exception mặc định KHÔNG rollback</code></pre>
+<ul>
+  <li>Không có transaction: mỗi lời gọi repository tự commit → hỏng giữa chừng = dữ liệu dở dang.</li>
+  <li>Trong transaction: <code>update</code> gửi lúc flush (cuối method); đổi field entity là đủ (dirty checking).</li>
+  <li><code>this.place()</code> trong cùng class không qua proxy → không có transaction. Đặt annotation lên method được gọi từ ngoài, hoặc tách bean.</li>
+</ul>
+
+<h2>Cấu hình</h2>
+<pre><code>spring.datasource.url=jdbc:h2:file:./data/shopdb   # file; bỏ dòng này = H2 trong RAM
+spring.jpa.hibernate.ddl-auto=update               # xem bảng dưới
+spring.jpa.show-sql=true                           # in SQL</code></pre>
+<table>
+  <tr><th><code>ddl-auto</code></th><th>Làm gì</th><th>Dữ liệu cũ</th><th>Dùng khi</th></tr>
+  <tr><td><code>none</code></td><td>Không làm gì</td><td>Giữ</td><td>Production (mặc định khi DB không nằm trong RAM)</td></tr>
+  <tr><td><code>validate</code></td><td>Kiểm tra bảng khớp entity</td><td>Giữ</td><td>Production</td></tr>
+  <tr><td><code>update</code></td><td>Thêm bảng/cột thiếu</td><td>Giữ</td><td>Máy dev</td></tr>
+  <tr><td><code>create</code></td><td>Xoá rồi tạo lại lúc khởi động</td><td><strong>Mất</strong></td><td>Thử nghiệm</td></tr>
+  <tr><td><code>create-drop</code></td><td>Như create + xoá bảng khi tắt</td><td><strong>Mất</strong></td><td>Test (mặc định cho DB trong RAM)</td></tr>
+</table>
+
+<h2>Ghi nhớ</h2>
+<ul>
+  <li>JPA = quy tắc, Hibernate = thư viện làm theo và viết SQL, Spring Data JPA = tự cài đặt repository.</li>
+  <li>Để database lọc (<code>where</code>), đừng <code>findAll()</code> rồi lọc trong Java.</li>
+  <li>Luật đặt ở service → dữ liệu sai không tới được database.</li>
+  <li>Chia tầng tốt → đổi sang database thì controller không sửa gì.</li>
+</ul>
+<h2>Flyway và PostgreSQL (bài 46–47)</h2>
+<pre><code>&lt;artifactId&gt;flyway-core&lt;/artifactId&gt;                  &lt;!-- + flyway-database-postgresql cho PostgreSQL --&gt;
+src/main/resources/db/migration/V1__create_product.sql   &lt;!-- hai dấu gạch dưới --&gt;
+
+spring.jpa.hibernate.ddl-auto=validate     # Flyway tạo bảng, Hibernate chỉ kiểm tra
+spring.datasource.url=jdbc:postgresql://localhost:5440/shop
+spring.datasource.password=${DB_PASSWORD}</code></pre>
+<table>
+  <tr><th>Lỗi</th><th>Nghĩa</th></tr>
+  <tr><td><code>Found non-empty schema(s) … but no schema history table</code></td><td>DB có bảng, chưa có sổ Flyway → baseline hoặc xóa DB thử</td></tr>
+  <tr><td><code>Migration checksum mismatch for migration version 1</code></td><td>Đã sửa file đã chạy → hoàn tác, viết file mới</td></tr>
+  <tr><td><code>Schema-validation: missing column [stock]</code></td><td>Entity có field, bảng chưa có cột → viết migration</td></tr>
+  <tr><td><code>Unsupported Database: PostgreSQL 16.14</code></td><td>Thiếu <code>flyway-database-postgresql</code></td></tr>
+  <tr><td><code>password authentication failed</code></td><td>Sai hoặc <em>chưa đặt</em> <code>DB_PASSWORD</code></td></tr>
+</table>
+<p><code>ddl-auto=update</code> chỉ thêm, không đổi tên; lỗi DDL chỉ là WARN. H2 viết hoa tên bảng, PostgreSQL viết thường.</p>
+
+<p>Nguồn: <a href="https://spring.io/guides/gs/accessing-data-jpa">Spring Guide: Accessing Data with JPA</a> · <a href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html">Spring Data JPA: Query Methods</a> · <a href="https://docs.spring.io/spring-boot/how-to/data-initialization.html">Spring Boot: Database Initialization</a></p>
+</body>
+</html>

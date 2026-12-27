@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 11 · Lọc và tìm kiếm</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Lọc và tìm kiếm bằng tham số trên URL</h1>
+<p class="subtitle">Bài 11 · Query string, <code>@RequestParam</code>, tham số bắt buộc và tham số tuỳ chọn</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0010-rest-api-post-json.html">bài 10</a></span><span>Thư mục thực hành: <code>lab/l0011</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 10:</strong> Gửi POST có JSON nhưng quên header <code>Content-Type</code> thì nhận status gì? Gửi JSON thiếu field <code>price</code> thì sao?
+<details><summary>Xem lại</summary><p>Quên <code>Content-Type</code> thì nhận <code>415 Unsupported Media Type</code>. Thiếu <code>price</code> thì <strong>không có lỗi</strong>: status 201 và <code>price</code> = 0, vì Spring chỉ kiểm tra cú pháp JSON chứ không kiểm tra dữ liệu có hợp lý không.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Đọc được một URL có query string, ví dụ <code>/products?maxPrice=200000</code>.</li>
+  <li>Nhận tham số đó trong controller bằng <code>@RequestParam</code>.</li>
+  <li>Biết khi nào tham số là bắt buộc, khi nào là tuỳ chọn, và vì sao phải dùng <code>Long</code> thay cho <code>long</code>.</li>
+</ul>
+
+<h2>1 · Vấn đề: khách chỉ muốn xem hàng rẻ</h2>
+<p>Cửa hàng có 4 sản phẩm. Ứng dụng mobile có một thanh trượt "giá tối đa", và khách kéo đến 200.000đ. App cần hỏi server: <em>"cho tôi các sản phẩm giá không quá 200.000đ"</em>.</p>
+<p>Viết thế nào? Không phải <code>/products/200000</code>, vì <code>/products/{id}</code> nghĩa là "sản phẩm <em>có mã</em> 200000" (bài 9). Đây cũng không phải tạo dữ liệu, nên không dùng POST. Ta cần một cách <strong>gắn thêm điều kiện</strong> vào một yêu cầu GET.</p>
+
+<div class="analogy"><p>Bạn vào quán cà phê và nói: <em>"Cho một ly cà phê"</em>. Đó là đường dẫn: <code>/ca-phe</code>. Rồi bạn nói thêm: <em>"ít đường, nhiều đá"</em>. Đó là <strong>yêu cầu kèm theo</strong>. Vẫn là ly cà phê đó, chỉ được pha theo ý bạn. Không nói thêm gì thì quán pha theo kiểu mặc định.</p></div>
+
+<p>Trên URL, phần "nói thêm" đó nằm sau dấu <code>?</code> và được gọi là <span class="term">query string</span>:</p>
+<pre><code>http://localhost:8080/products<span class="hl">?maxPrice=200000&amp;sort=asc</span>
+                       └──┬───┘ └──────────┬──────────┘
+                       đường dẫn       query string</code></pre>
+<table>
+  <tr><th>Ký hiệu</th><th>Nghĩa</th><th>Câu chuyện quán cà phê</th></tr>
+  <tr><td><code>?</code></td><td>Bắt đầu phần tham số</td><td>"…à, thêm nữa là…"</td></tr>
+  <tr><td><code>maxPrice=200000</code></td><td>Một tham số dạng <code>tên=giá trị</code></td><td>"đường = ít"</td></tr>
+  <tr><td><code>&amp;</code></td><td>Ngăn cách các tham số</td><td>"và"</td></tr>
+</table>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@RequestParam</code> đặt trên tham số của method controller: Spring lấy giá trị có <em>cùng tên</em> trong query string, đổi sang kiểu của tham số (ví dụ <code>String</code> → <code>Long</code>), rồi truyền vào.<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-methods/requestparam.html">[Spring docs: @RequestParam]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để không phải tự cắt chuỗi URL rồi tự tách từng cặp <code>tên=giá trị</code>.</dd>
+  <dt>Dùng khi</dt><dd>Lọc, tìm kiếm, sắp xếp, phân trang: những điều kiện <em>tuỳ chọn</em> gắn thêm vào một danh sách.</dd>
+  <dt>Không dùng khi</dt><dd>Để chỉ <em>một tài nguyên cụ thể</em>: dùng <code>@PathVariable</code> (<code>/products/2</code>). Để gửi dữ liệu lớn hoặc có cấu trúc: dùng <code>@RequestBody</code> (bài 10).</dd>
+</dl>
+
+<h2>2 · Xem code trong lab</h2>
+<p><code>lab/l0011</code> tiếp nối bài 10. Có 3 thay đổi.</p>
+
+<h3>① Có sẵn 4 sản phẩm mẫu</h3>
+<pre><code>public ProductService() {
+    create("Áo thun", 150000);
+    create("Quần jean", 450000);
+    create("Mũ lưỡi trai", 90000);
+    create("Giày thể thao", 900000);
+}</code></pre>
+<p>Constructor của bean chạy một lần lúc khởi động (bài 6), nên vừa bật app đã có dữ liệu để lọc. Service còn có thêm 2 method <code>findByMaxPrice(long)</code> và <code>search(String)</code>, viết bằng stream và <code>filter</code> (đã học ở java-core).</p>
+
+<h3>② Lọc theo giá: tham số tuỳ chọn</h3>
+<pre><code>@GetMapping
+public List&lt;Product&gt; findAll(<span class="hl">@RequestParam(required = false) Long maxPrice</span>) {
+    if (maxPrice == null) {
+        return productService.findAll();          // không có ?maxPrice → tất cả
+    }
+    return productService.findByMaxPrice(maxPrice); // có ?maxPrice → lọc
+}</code></pre>
+<ul>
+  <li>Tên tham số Java là <code>maxPrice</code>, nên Spring tìm <code>maxPrice=...</code> trên URL.</li>
+  <li><code>required = false</code> nghĩa là có thể không gửi. Khi đó <code>maxPrice</code> là <code>null</code>.</li>
+  <li>Vẫn là <code>GET /products</code> như trước, chỉ thêm khả năng lọc. Client cũ không gửi <code>maxPrice</code> vẫn chạy bình thường.</li>
+</ul>
+
+<h3>③ Tìm theo tên: tham số bắt buộc</h3>
+<pre><code>@GetMapping("/search")
+public List&lt;Product&gt; search(<span class="hl">@RequestParam String q</span>) {
+    return productService.search(q);
+}</code></pre>
+<p>Không ghi <code>required</code> thì mặc định là <strong>bắt buộc</strong>. Tìm kiếm mà không có từ khoá thì không có nghĩa.</p>
+<p><code>/products/search</code> và <code>/products/{id}</code> có đụng nhau không? Không. Spring ưu tiên đường dẫn <em>cố định</em> (<code>search</code>) hơn đường dẫn có biến (<code>{id}</code>).<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html#mvc-ann-requestmapping-pattern-comparison">[Spring docs: Pattern Comparison]</a></p>
+
+<h2>3 · Bước 1: lọc theo giá</h2>
+<p><strong>Terminal 1:</strong></p>
+<pre><code>cd lab/l0011
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Terminal 2.</strong> Trước hết, không lọc:</p>
+<pre><code>curl -i http://localhost:8080/products</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 200
+Content-Type: application/json
+
+[{"id":1,"name":"Áo thun","price":150000},{"id":2,"name":"Quần jean","price":450000},{"id":3,"name":"Mũ lưỡi trai","price":90000},{"id":4,"name":"Giày thể thao","price":900000}]</code></pre></div>
+<p>Giờ lọc. <strong>Đoán trước:</strong> những sản phẩm nào có giá ≤ 200.000?</p>
+<pre><code>curl -i 'http://localhost:8080/products?maxPrice=200000'</code></pre>
+<div class="callout"><strong>Chú ý dấu nháy đơn <code>'...'</code>.</strong> Trong terminal, <code>?</code> và <code>&amp;</code> là ký tự đặc biệt (<code>&amp;</code> nghĩa là "chạy ngầm"). Bọc URL trong nháy đơn để terminal chuyển nguyên chuỗi cho curl.</div>
+<div class="expect"><pre><code>HTTP/1.1 200
+Content-Type: application/json
+
+[{"id":1,"name":"Áo thun","price":150000},{"id":3,"name":"Mũ lưỡi trai","price":90000}]</code></pre></div>
+<p>Chỉ còn áo thun (150.000) và mũ (90.000). Spring đã đọc chuỗi <code>"200000"</code> trên URL, đổi thành <code>Long</code> 200000, rồi truyền vào <code>findAll</code>.</p>
+
+<h2>4 · Bước 2: tìm theo tên</h2>
+<pre><code>curl -i 'http://localhost:8080/products/search?q=jean'
+curl -i 'http://localhost:8080/products/search?q=JEAN'</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 200
+...
+[{"id":2,"name":"Quần jean","price":450000}]
+
+HTTP/1.1 200
+...
+[{"id":2,"name":"Quần jean","price":450000}]</code></pre></div>
+<p>Kết quả giống nhau vì <code>search</code> đổi cả hai về chữ thường trước khi so sánh. Đó là code của bạn trong service, không phải việc Spring làm.</p>
+
+<h2>5 · Bước 3: những lỗi hay gặp</h2>
+<p>Với mỗi lệnh, <strong>đoán status trước</strong> rồi mới chạy.</p>
+
+<h3>a. Sai kiểu dữ liệu</h3>
+<pre><code>curl -i 'http://localhost:8080/products?maxPrice=abc'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 400</span>
+...
+{"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}</code></pre></div>
+<p>Nhìn sang <strong>terminal 1</strong> (cửa sổ đang chạy server). Spring ghi lại lý do:</p>
+<div class="expect"><pre><code>WARN ... Resolved [...MethodArgumentTypeMismatchException: Method parameter 'maxPrice':
+Failed to convert value of type 'java.lang.String' to required type 'java.lang.Long'; For input string: "abc"]</code></pre></div>
+<p>Dịch từng cụm: <em>"Tham số <code>maxPrice</code>: không đổi được giá trị kiểu String sang kiểu Long theo yêu cầu; chuỗi nhập vào: "abc""</em>. Client gửi bậy → 400. Method <code>findAll</code> không được gọi.</p>
+<div class="remember">Body trả cho client chỉ ghi "Bad Request". <strong>Lý do thật nằm ở log của server</strong> (terminal 1). Khi gặp 400 mà không hiểu vì sao, hãy xem log trước.</div>
+
+<h3>b. Thiếu tham số bắt buộc</h3>
+<pre><code>curl -i 'http://localhost:8080/products/search'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 400</span>
+...
+{"timestamp":"...","status":400,"error":"Bad Request","path":"/products/search"}</code></pre></div>
+<p>Log ở terminal 1:</p>
+<div class="expect"><pre><code>WARN ... Resolved [...MissingServletRequestParameterException:
+Required request parameter 'q' for method parameter type String is not present]</code></pre></div>
+<p>Dịch: <em>"Tham số request bắt buộc <code>q</code> (kiểu String) không có mặt"</em>.</p>
+
+<h3>c. Gõ sai tên tham số: không có lỗi nào cả!</h3>
+<pre><code>curl -i 'http://localhost:8080/products?maxprice=200000'</code></pre>
+<p>Chú ý: <code>maxprice</code> viết thường chữ <code>p</code>. <strong>Đoán trước:</strong> 400, hay 2 sản phẩm?</p>
+<div class="expect"><pre><code>HTTP/1.1 200
+...
+[{"id":1,...},{"id":2,...},{"id":3,...},{"id":4,...}]   <span class="bad-hl">← cả 4 sản phẩm</span></code></pre></div>
+<p>Tên tham số <strong>phân biệt hoa thường</strong>. Spring không thấy <code>maxPrice</code>, mà tham số này tuỳ chọn, nên <code>maxPrice = null</code> và bạn nhận về tất cả. Tham số lạ (<code>maxprice</code>) thì bị <strong>bỏ qua im lặng</strong>. Giống bài 10 (thiếu field JSON): lỗi kiểu này không báo gì nên rất khó phát hiện.</p>
+
+<h2>6 · Bước 4 (thí nghiệm): đổi <code>Long</code> thành <code>long</code></h2>
+<p>Tắt server (<code>Ctrl+C</code>). Trong <code>ProductController.java</code>, sửa 2 chỗ:</p>
+<pre><code>public List&lt;Product&gt; findAll(@RequestParam(required = false) <span class="hl">long</span> maxPrice) {
+    if (<span class="hl">maxPrice == 0</span>) {      // long không thể so với null nữa</code></pre>
+<p>Chạy lại server rồi gọi <code>curl -i http://localhost:8080/products</code> (không có tham số). <strong>Đoán trước:</strong> <code>maxPrice</code> sẽ là 0 chăng?</p>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 500</span>
+...
+{"timestamp":"...","status":500,"error":"Internal Server Error","path":"/products"}</code></pre></div>
+<p>Terminal 1:</p>
+<div class="expect"><pre><code>ERROR ... java.lang.IllegalStateException: Optional long parameter 'maxPrice' is present but cannot be
+translated into a null value due to being declared as a primitive type. Consider declaring it as object
+wrapper for the corresponding primitive type.</code></pre></div>
+<p>Dịch: <em>"Tham số tuỳ chọn kiểu long <code>maxPrice</code> không thể nhận giá trị null vì nó được khai báo là kiểu nguyên thuỷ. Hãy khai báo bằng class bọc tương ứng."</em> Khi thiếu tham số, Spring muốn truyền <code>null</code>, nhưng biến <code>long</code> không chứa được <code>null</code> (java-core: kiểu nguyên thuỷ và class bọc). Lần này lỗi là <strong>500</strong>: lỗi do code server khai báo sai, không phải do client.</p>
+<p>Đổi lại thành <code>Long</code> và <code>== null</code> trước khi làm tiếp.</p>
+<div class="remember">Tham số tuỳ chọn thì dùng kiểu bọc (<code>Long</code>, <code>Integer</code>, <code>Boolean</code>) để chứa được <code>null</code>, <strong>hoặc</strong> cho nó giá trị mặc định bằng <code>defaultValue</code> (xem thử thách).</div>
+
+<h2>7 · Chọn cách nào để gửi dữ liệu?</h2>
+<table>
+  <tr><th>Muốn nói gì</th><th>Đặt ở đâu</th><th>Annotation</th><th>Ví dụ</th></tr>
+  <tr><td>"<em>Cái này</em>" (một tài nguyên)</td><td>Trong đường dẫn</td><td><code>@PathVariable</code></td><td><code>GET /products/2</code></td></tr>
+  <tr><td>"Lọc/tìm/sắp xếp <em>danh sách</em>"</td><td>Query string</td><td><code>@RequestParam</code></td><td><code>GET /products?maxPrice=200000</code></td></tr>
+  <tr><td>"Đây là dữ liệu để tạo/sửa"</td><td>Body (JSON)</td><td><code>@RequestBody</code></td><td><code>POST /products</code> + JSON</td></tr>
+</table>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Query string = phần sau <code>?</code>, các cặp <code>tên=giá trị</code> nối nhau bằng <code>&amp;</code>. Trong terminal, nhớ bọc URL trong nháy đơn.</li>
+  <li><code>@RequestParam</code>: Spring lấy tham số cùng tên rồi đổi sang đúng kiểu. Sai kiểu → 400.</li>
+  <li>Mặc định tham số là bắt buộc (thiếu → 400). <code>required = false</code> → thiếu thì là <code>null</code>, nên phải dùng <code>Long</code>, không dùng <code>long</code> (nếu không: 500).</li>
+  <li>Tên tham số phân biệt hoa thường. Tham số lạ bị bỏ qua, không báo lỗi.</li>
+  <li>Body lỗi chỉ ghi "Bad Request". Lý do thật nằm trong log server.</li>
+</ol>
+</div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q11"></div>
+<script type="application/json" id="q11">[
+ {"q":"Gọi <code>GET /products?maxprice=200000</code> (chữ <code>p</code> viết thường), với <code>@RequestParam(required = false) Long maxPrice</code>. Kết quả?",
+  "options":["400, vì không tìm thấy tham số","500, vì maxPrice bị null","Lọc đúng 2 sản phẩm giá rẻ","200 và trả về cả 4 sản phẩm"],
+  "answer":3,"why":"Tên tham số phân biệt hoa thường, nên Spring coi như không gửi <code>maxPrice</code> → <code>null</code> → trả tất cả. <code>maxprice</code> bị bỏ qua im lặng."},
+ {"q":"Muốn lấy <em>sản phẩm có mã 7</em>, cách viết nào đúng với quy ước REST?",
+  "options":["GET /products?id=7 với @RequestParam","GET /products/7 với @PathVariable","POST /products với body chứa id 7","GET /products/search?q=7 tìm theo mã"],
+  "answer":1,"why":"Chỉ <em>một tài nguyên cụ thể</em> thì để id trong đường dẫn. Query string dành cho lọc/tìm trên danh sách."},
+ {"q":"Khai báo <code>@RequestParam String q</code> (không ghi gì thêm), client gọi <code>/products/search</code> không có <code>q</code>. Status?",
+  "options":["400 Bad Request","200 với danh sách rỗng","500 Internal Server Error","404 Not Found"],
+  "answer":0,"why":"Mặc định <code>@RequestParam</code> là bắt buộc. Log ghi <code>MissingServletRequestParameterException</code>."},
+ {"q":"Vì sao <code>@RequestParam(required = false) long maxPrice</code> gây lỗi 500 khi không gửi tham số?",
+  "options":["Vì long không đọc được số lớn","Vì Spring chỉ hỗ trợ tham số String","Vì long không chứa được giá trị null","Vì thiếu dấu nháy đơn quanh URL"],
+  "answer":2,"why":"Thiếu tham số thì Spring muốn truyền <code>null</code>. Kiểu nguyên thuỷ không có <code>null</code>, nên dùng <code>Long</code> hoặc <code>defaultValue</code>."},
+ {"q":"<em>(Ôn bài 7)</em> <code>@Value(\"${shop.hotline:không có}\")</code> và key <code>shop.hotline</code> không có trong file cấu hình. Field nhận gì?",
+  "options":["Chuỗi rỗng do Spring tự điền","Chuỗi \"không có\" sau dấu hai chấm","App báo lỗi lúc khởi động","Giá trị null vì thiếu key"],
+  "answer":1,"why":"Phần sau dấu <code>:</code> là giá trị mặc định. Ý tưởng giống <code>defaultValue</code> của <code>@RequestParam</code> trong thử thách bên dưới."}
+]</script>
+
+<h2>10 · Thử thách</h2>
+<div class="lab">
+<p>Ứng dụng mobile chỉ muốn hiện tối đa vài sản phẩm. Thêm tham số thứ hai <code>limit</code> cho <code>GET /products</code>: không gửi thì mặc định là 10. Gợi ý:</p>
+<pre><code>@RequestParam(<span class="hl">defaultValue = "10"</span>) int limit</code></pre>
+<p>Cắt danh sách bằng <code>.stream().limit(limit).toList()</code>. Lưu ý <code>defaultValue</code> là chuỗi, Spring sẽ tự đổi sang <code>int</code>. Có <code>defaultValue</code> thì tham số tự trở thành tuỳ chọn, và dùng <code>int</code> (nguyên thuỷ) vẫn an toàn vì không bao giờ phải nhận <code>null</code>.</p>
+<p><strong>Đoán trước</strong> kết quả của 3 lệnh: <code>/products</code>, <code>/products?limit=2</code>, <code>/products?maxPrice=500000&amp;limit=1</code>.</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>@GetMapping
+public List&lt;Product&gt; findAll(@RequestParam(required = false) Long maxPrice,
+                             @RequestParam(defaultValue = "10") int limit) {
+    List&lt;Product&gt; result = (maxPrice == null)
+            ? productService.findAll()
+            : productService.findByMaxPrice(maxPrice);
+    return result.stream().limit(limit).toList();
+}</code></pre>
+<div class="expect"><pre><code>/products                          → cả 4 sản phẩm (limit = 10)
+/products?limit=2                  → [{"id":1,"name":"Áo thun",...},{"id":2,"name":"Quần jean",...}]
+/products?maxPrice=500000&amp;limit=1  → [{"id":1,"name":"Áo thun","price":150000}]</code></pre></div>
+</details>
+<p>Rồi trả lời trong chat: <em>"Khi nào bạn dùng <code>@PathVariable</code>, khi nào dùng <code>@RequestParam</code>? Cho mỗi loại một ví dụ trong cửa hàng của bạn."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-methods/requestparam.html">Spring Framework Reference: @RequestParam</a> (ngắn, có ví dụ). Về cấu trúc URL: <a href="https://developer.mozilla.org/en-US/docs/Learn_web_development/Howto/Web_mechanics/What_is_a_URL">MDN: What is a URL?</a>, mục "Parameters".</p>
+<p>Tra nhanh: <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "tìm tiếng Việt có dấu trên URL thì sao?", "phân trang làm thế nào?", "nhận nhiều giá trị cùng tên (<code>?tag=a&amp;tag=b</code>) được không?"</p>
+
+<div class="footer-nav"><a href="0010-rest-api-post-json.html">← Bài 10: POST và JSON</a><a href="0012-put-delete-response-entity.html">Bài 12: Sửa và xoá →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

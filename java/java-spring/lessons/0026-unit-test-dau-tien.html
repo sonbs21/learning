@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 26 · Unit test đầu tiên</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Unit test đầu tiên: để máy kiểm tra thay bạn</h1>
+<p class="subtitle">Bài 26 · Viết và chạy test cho <code>ProductService</code> bằng JUnit 5 và AssertJ, không cần Spring, không cần curl</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0013-chia-tang-controller-service-repository.html">bài 13</a> (chia tầng)</span><span>Thư mục thực hành: <code>lab/l0026</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 13:</strong> Luật "giá phải lớn hơn 0" nằm ở tầng nào, và nó báo lỗi bằng cách nào?
+<details><summary>Xem lại</summary><p>Ở tầng service. <code>ProductService.create</code> ném <code>IllegalArgumentException("Giá phải lớn hơn 0")</code>. Service không biết HTTP, nên ta gọi được nó như một object Java bình thường. Bài này tận dụng đúng điều đó.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết một test với <code>@Test</code> và <code>assertThat</code>.</li>
+  <li>Chạy <code>mvn test</code> và đọc được kết quả đạt / trượt.</li>
+  <li>Kiểm tra rằng code <em>ném đúng lỗi</em> bằng <code>assertThatThrownBy</code>.</li>
+  <li>Thấy một test bắt được bug mà bạn không để ý.</li>
+</ul>
+
+<h2>1 · Vì sao cần test</h2>
+<div class="analogy"><p>Từ bài 9 tới giờ, mỗi lần sửa code bạn bật server rồi gõ curl, nhìn bằng mắt xem kết quả có đúng không. Giống một thợ điện sửa xong một ổ cắm rồi đi bật thử <em>từng</em> bóng đèn trong nhà. 5 bóng thì được. 200 bóng, sửa 10 lần một ngày, thì không ai làm nổi, và chắc chắn sẽ có lúc quên bật thử cái bóng bị hỏng.</p>
+<p>Test là một chiếc máy tự bật thử mọi bóng đèn, mất một giây, mỗi khi bạn yêu cầu.</p></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Unit test</span>: một đoạn code Java gọi code thật của bạn với dữ liệu cho trước, rồi <em>khẳng định</em> kết quả phải đúng như mong đợi. Nếu sai, test báo "trượt" kèm lý do. "Unit" (đơn vị) nghĩa là test một phần nhỏ, ở đây là một class, tách khỏi phần còn lại.</dd>
+  <dt>Sinh ra vì</dt><dd>Kiểm tra bằng tay chậm, dễ quên và không lặp lại được. Test viết một lần, chạy mãi mãi.</dd>
+  <dt>Dùng khi</dt><dd>Có luật nghiệp vụ (kiểm tra giá, tính tiền, đổi trạng thái đơn…): đó là chỗ bug đắt nhất.</dd>
+  <dt>Không dùng khi</dt><dd>Muốn biết cả hệ thống (HTTP, JSON, database) có ráp đúng với nhau không. Việc đó là của test ở <a href="0027-test-controller-voi-webmvctest.html">bài 27</a>–<a href="0028-test-ca-ung-dung-springboottest.html">28</a>.</dd>
+</dl>
+
+<p>Ba công cụ, đều có sẵn trong <code>spring-boot-starter-test</code> (lab đã thêm vào <code>pom.xml</code> với <code>&lt;scope&gt;test&lt;/scope&gt;</code>, nghĩa là chỉ dùng khi chạy test, không vào bản build thật):<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/test-scope-dependencies.html">[Spring Boot: Test Scope Dependencies]</a></p>
+<table>
+  <tr><th>Công cụ</th><th>Việc của nó</th></tr>
+  <tr><td><strong>JUnit 5</strong></td><td>Tìm các method có <code>@Test</code> và chạy chúng</td></tr>
+  <tr><td><strong>AssertJ</strong></td><td>Viết câu khẳng định dễ đọc: <code>assertThat(x).isEqualTo(1L)</code></td></tr>
+  <tr><td><strong>Maven Surefire</strong></td><td>Plugin chạy test khi gõ <code>mvn test</code> và in kết quả</td></tr>
+</table>
+
+<h2>2 · Bước 1: đọc và chạy test có sẵn</h2>
+<p>Code trong <code>lab/l0026</code> là kết quả của bài 22 (product trong bộ nhớ, có service và validation). Mới có thêm một file trong thư mục <strong><code>src/test/java</code></strong>, thư mục Maven dành riêng cho test:</p>
+<pre><code>// src/test/java/dev/lab/ProductServiceTest.java
+class ProductServiceTest {
+
+    <span class="hl">@Test</span>
+    void createGivesFirstProductId1() {
+        ProductService service = new ProductService(new ProductRepository());   // ① chuẩn bị
+
+        Product product = service.create("Áo thun", 150000);                     // ② làm
+
+        <span class="hl">assertThat(product.id()).isEqualTo(1L);</span>                                  // ③ khẳng định
+    }
+}</code></pre>
+<p>Để ý dòng ①: <strong>không có Spring</strong>. Ta tự <code>new</code> repository rồi truyền vào constructor của service, giống hệt cách Spring làm hộ ở bài 2. Vì service nhận phụ thuộc qua constructor nên test dựng nó dễ như dựng một object thường. Đây là một lợi ích thật của dependency injection.</p>
+<p>Ba phần ① ② ③ có tên: <span class="term">Arrange – Act – Assert</span> (chuẩn bị – làm – khẳng định). Hầu hết test đều theo khuôn này.</p>
+
+<pre><code>cd lab/l0026
+mvn -o test</code></pre>
+<p><strong>Đoán trước:</strong> test đạt hay trượt? Output có cần bật server không?</p>
+<div class="expect"><pre><code>[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running dev.lab.ProductServiceTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.052 s -- in dev.lab.ProductServiceTest
+[INFO]
+[INFO] Results:
+[INFO]
+[INFO] <span class="hl">Tests run: 1, Failures: 0, Errors: 0, Skipped: 0</span>
+[INFO] BUILD SUCCESS</code></pre></div>
+<p>Đọc dòng tổng kết:</p>
+<ul>
+  <li><code>Tests run: 1</code>: chạy 1 test (1 method có <code>@Test</code>).</li>
+  <li><code>Failures: 0</code>: không có khẳng định nào sai.</li>
+  <li><code>Errors: 0</code>: không có exception bất ngờ nào làm test nổ giữa chừng.</li>
+  <li><code>Time elapsed: 0.052 s</code>: 52 mili giây. Không server, không cổng 8080, không curl.</li>
+</ul>
+
+<h2>3 · Bước 2: cố tình làm test trượt</h2>
+<p>Một test chưa từng trượt thì chưa chắc đã kiểm tra gì. Sửa dòng ③ thành <code>isEqualTo(2L)</code> rồi chạy lại. <strong>Đoán trước</strong> output sẽ nói gì.</p>
+<div class="expect"><pre><code>[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0 ... &lt;&lt;&lt; FAILURE! -- in dev.lab.ProductServiceTest
+[ERROR] dev.lab.ProductServiceTest.createGivesFirstProductId1 -- Time elapsed: 0.055 s &lt;&lt;&lt; FAILURE!
+org.opentest4j.AssertionFailedError:
+<span class="bad-hl">expected: 2L
+ but was: 1L</span>
+	at dev.lab.ProductServiceTest.createGivesFirstProductId1(<span class="hl">ProductServiceTest.java:15</span>)
+...
+[INFO] BUILD FAILURE</code></pre></div>
+<ul>
+  <li><code>Failures: 1</code> và tên test bị trượt: <code>createGivesFirstProductId1</code>. Đó là lý do nên đặt tên test như một câu mô tả.</li>
+  <li><code>expected: 2L but was: 1L</code>: <em>"mong đợi 2, nhưng thực tế là 1"</em>. AssertJ in cả hai giá trị, bạn không phải đoán.</li>
+  <li><code>ProductServiceTest.java:15</code>: dòng khẳng định bị sai.</li>
+  <li><code>BUILD FAILURE</code>: Maven coi test trượt là build hỏng. Sau này trên máy chủ CI, code có test trượt sẽ không được đưa lên.</li>
+</ul>
+<p>Sửa lại thành <code>1L</code> trước khi đi tiếp.</p>
+
+<h2>4 · Bước 3: test rằng code <em>từ chối</em> dữ liệu sai</h2>
+<p>Luật quan trọng nhất của service là chặn giá ≤ 0. Ta muốn khẳng định: <em>"gọi <code>create</code> với giá 0 thì phải ném <code>IllegalArgumentException</code> với đúng câu báo lỗi"</em>.</p>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>assertThatThrownBy(() -&gt; …)</code> chạy đoạn code trong lambda và khẳng định rằng nó <em>phải</em> ném exception. Theo sau là các điều kiện về exception đó.<a class="cite" href="https://assertj.github.io/doc/#assertj-core-exception-assertions">[AssertJ: Exception assertions]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Không thể viết <code>service.create("Áo", 0)</code> trực tiếp trong test: exception sẽ làm test nổ (Errors) thay vì được kiểm tra.</dd>
+  <dt>Dùng khi</dt><dd>Kiểm tra các nhánh lỗi: dữ liệu sai, không tìm thấy, vi phạm luật.</dd>
+  <dt>Không dùng khi</dt><dd>Code không được phép ném lỗi: khi đó chỉ cần gọi bình thường, có exception thì test tự báo Errors.</dd>
+</dl>
+<p>Thêm test thứ hai vào class (nhớ thêm <code>import static org.assertj.core.api.Assertions.assertThatThrownBy;</code>):</p>
+<pre><code>@Test
+void createRejectsZeroPrice() {
+    ProductService service = new ProductService(new ProductRepository());
+
+    <span class="hl">assertThatThrownBy(() -&gt; service.create("Áo thun", 0))</span>
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("Giá phải lớn hơn 0");
+}</code></pre>
+<p>Mỗi test tự <code>new</code> service và repository riêng. Nhờ vậy test này không bị ảnh hưởng bởi sản phẩm mà test kia đã tạo. Chạy <code>mvn -o test</code>:</p>
+<div class="expect"><pre><code>[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS</code></pre></div>
+
+<h2>5 · Bước 4: test bắt được bug</h2>
+<p>Giả sử một đồng nghiệp "dọn dẹp" <code>ProductService</code> và sửa nhầm <code>price &lt;= 0</code> thành <code>price &lt; 0</code>. Code vẫn biên dịch, app vẫn chạy, curl với giá -5 vẫn bị từ chối. Hãy làm đúng việc đó trong <code>src/main/java/dev/lab/ProductService.java</code>, rồi chạy test. <strong>Đoán trước:</strong> test nào trượt, và báo gì?</p>
+<div class="expect"><pre><code>[ERROR] Tests run: 2, <span class="bad-hl">Failures: 1</span>, Errors: 0, Skipped: 0
+[ERROR] dev.lab.ProductServiceTest.<span class="hl">createRejectsZeroPrice</span> -- Time elapsed: 0.005 s &lt;&lt;&lt; FAILURE!
+java.lang.AssertionError:
+<span class="bad-hl">Expecting code to raise a throwable.</span>
+	at dev.lab.ProductServiceTest.createRejectsZeroPrice(ProductServiceTest.java:23)</code></pre></div>
+<p><em>"Mong đợi đoạn code ném ra một lỗi"</em>, nhưng nó không ném: giá 0 đã lọt qua. Không ai phải bật server, không ai phải nhớ thử đúng giá trị 0. Test nhớ hộ. Đây là giá trị lớn nhất của test: <strong>bảo vệ những gì đang đúng khỏi bị sửa hỏng sau này</strong>.</p>
+<p>Đổi lại thành <code>price &lt;= 0</code> rồi chạy lại cho xanh.</p>
+<div class="remember">Giá trị biên (0, chuỗi rỗng, số lượng 1 và 5…) là nơi bug hay nấp nhất. Khi test một luật, hãy test ngay <em>tại</em> biên, không chỉ những giá trị "rõ ràng sai" như -5.</div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Test nằm trong <code>src/test/java</code>, chạy bằng <code>mvn test</code>, không cần bật server.</li>
+  <li>Khuôn Arrange – Act – Assert: chuẩn bị object, gọi method, khẳng định kết quả.</li>
+  <li><code>assertThat(x).isEqualTo(y)</code> cho giá trị; <code>assertThatThrownBy(() -&gt; …)</code> cho lỗi.</li>
+  <li>Test trượt in "expected … but was …" và số dòng. <code>Failures</code> = khẳng định sai; <code>Errors</code> = exception bất ngờ.</li>
+  <li>Service nhận phụ thuộc qua constructor nên unit test tự <code>new</code> được, không cần Spring.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q26"></div>
+<script type="application/json" id="q26">[
+ {"q":"Unit test ở bài này cần những gì để chạy?",
+  "options":["Server chạy sẵn ở cổng 8080","Database H2 đã có dữ liệu mẫu","Chỉ cần JDK và lệnh mvn test","Spring tạo sẵn bean service"],
+  "answer":2,"why":"Test tự <code>new ProductService(new ProductRepository())</code>. Không server, không Spring, không database."},
+ {"q":"Output có dòng <code>Tests run: 3, Failures: 0, Errors: 1</code>. Nghĩa là gì?",
+  "options":["Một test có khẳng định bị sai","Một test nổ vì exception bất ngờ","Một test đã bị bỏ qua khi chạy","Ba test đều đạt, chỉ có cảnh báo"],
+  "answer":1,"why":"<code>Failures</code> là khẳng định sai. <code>Errors</code> là exception không ai chờ đợi làm test dừng giữa chừng."},
+ {"q":"Vì sao kiểm tra giá bằng <code>0</code> có ích hơn chỉ kiểm tra bằng <code>-5</code>?",
+  "options":["Vì 0 làm test chạy nhanh hơn","Vì -5 không phải là số hợp lệ","Vì AssertJ không nhận số âm","Vì 0 nằm ngay biên của luật"],
+  "answer":3,"why":"<code>&lt;= 0</code> sửa nhầm thành <code>&lt; 0</code> vẫn chặn -5, chỉ giá 0 mới lộ ra bug."},
+ {"q":"Vì sao mỗi test tự <code>new</code> repository riêng, thay vì dùng chung một cái?",
+  "options":["Để test không ảnh hưởng lẫn nhau","Vì JUnit cấm dùng field trong test","Để test được chạy song song nhanh","Vì repository không dùng lại được"],
+  "answer":0,"why":"Dùng chung thì sản phẩm test A tạo sẽ làm id của test B thành 2, kết quả phụ thuộc thứ tự chạy."},
+ {"q":"<em>(Ôn bài 2)</em> Điều gì giúp test tự tạo được <code>ProductService</code> mà không cần Spring?",
+  "options":["Service có annotation @Service","Service nhận repository qua constructor","Repository là một interface Java","Spring Boot tự chạy trong mọi test"],
+  "answer":1,"why":"Constructor injection: ai cũng truyền phụ thuộc vào được, kể cả test. <code>@Service</code> chỉ có ý nghĩa với container."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Thêm vào <code>ProductServiceTest</code> ba test sau, chạy cho xanh:</p>
+<ol>
+  <li><code>createRejectsBlankName</code>: tên chỉ gồm dấu cách <code>"   "</code> bị từ chối với câu <code>"Tên sản phẩm không được trống"</code>.</li>
+  <li><code>findAllReturnsEveryCreatedProduct</code>: tạo 2 sản phẩm, <code>findAll()</code> có đúng 2 phần tử. (Gợi ý: <code>assertThat(list).hasSize(2)</code>.)</li>
+  <li><code>rejectedProductIsNotSaved</code>: tạo với giá -1 bị từ chối, và sau đó <code>findAll()</code> rỗng. (Gợi ý: <code>.isEmpty()</code>.)</li>
+</ol>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>@Test
+void createRejectsBlankName() {
+    ProductService service = new ProductService(new ProductRepository());
+
+    assertThatThrownBy(() -&gt; service.create("   ", 150000))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("Tên sản phẩm không được trống");
+}
+
+@Test
+void findAllReturnsEveryCreatedProduct() {
+    ProductService service = new ProductService(new ProductRepository());
+    service.create("Áo thun", 150000);
+    service.create("Quần jean", 450000);
+
+    assertThat(service.findAll()).hasSize(2);
+}
+
+@Test
+void rejectedProductIsNotSaved() {
+    ProductService service = new ProductService(new ProductRepository());
+
+    assertThatThrownBy(() -&gt; service.create("Áo lỗi", -1))
+            .isInstanceOf(IllegalArgumentException.class);
+
+    assertThat(service.findAll()).isEmpty();
+}</code></pre>
+<div class="expect"><pre><code>[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.069 s -- in dev.lab.ProductServiceTest</code></pre></div>
+<p>(Kết quả khi class chỉ có 3 test này. Giữ cả các test ở trên thì là 5.)</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Test thứ 3 (<code>rejectedProductIsNotSaved</code>) bảo vệ điều gì mà test <code>createRejectsZeroPrice</code> không bảo vệ? Hãy nghĩ ra một cách sửa code làm test 3 trượt nhưng test kia vẫn đạt."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://junit.org/junit5/docs/5.12.2/user-guide/index.html#writing-tests">JUnit 5 User Guide: Writing Tests</a>. Đọc mục "Annotations" và "Test Classes and Methods". Về câu khẳng định: <a href="https://assertj.github.io/doc/">AssertJ Core</a>. Muốn hiểu vì sao cần nhiều loại test: <a href="https://martinfowler.com/articles/practical-test-pyramid.html">Martin Fowler: The Practical Test Pyramid</a>.</p>
+<p>Tra nhanh: <a href="../reference/testing.html">Cheat sheet test</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@BeforeEach</code> là gì?", "test method có cần <code>public</code> không?", "chạy một test riêng lẻ thế nào?"</p>
+
+<div class="footer-nav"><a href="0025-van-de-n-cong-1.html">← Bài 25: Vấn đề N+1</a><a href="0027-test-controller-voi-webmvctest.html">Bài 27: Test controller →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

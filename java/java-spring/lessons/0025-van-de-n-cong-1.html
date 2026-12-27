@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 25 · Vấn đề N+1</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Vấn đề N+1: một danh sách, quá nhiều câu SQL</h1>
+<p class="subtitle">Bài 25 · Nhìn log SQL để phát hiện lỗi hiệu năng phổ biến nhất của JPA, và sửa bằng <code>@EntityGraph</code></p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0024-quan-he-many-to-one.html">bài 24</a>, <a href="0017-query-method-tu-ten-ham.html">bài 17</a></span><span>Thư mục thực hành: <code>lab/l0025</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 24:</strong> Đọc <em>một</em> đơn hàng bằng <code>findById</code>, Hibernate gửi mấy câu SQL để lấy cả đơn hàng lẫn sản phẩm?
+<details><summary>Xem lại</summary><p>Một câu, nhờ <code>left join product … on p1_0.id=o1_0.product_id</code>. Bài này hỏi: còn đọc <em>tất cả</em> đơn hàng bằng <code>findAll</code> thì sao?</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Nhận ra mẫu "1 câu lấy danh sách + N câu lấy từng thứ đi kèm" trong log.</li>
+  <li>Giải thích vì sao nó chậm khi dữ liệu lớn.</li>
+  <li>Sửa bằng <code>@EntityGraph</code> để còn đúng 1 câu SQL.</li>
+</ul>
+
+<h2>1 · Hiện tượng</h2>
+<p><code>lab/l0025</code> giống bài 24, nhưng <code>App.java</code> tạo 3 sản phẩm, mỗi sản phẩm một đơn, rồi gọi <code>orders.findAll()</code>.</p>
+<pre><code>cd lab/l0025
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> bài 24 đọc một đơn hàng chỉ cần 1 câu. Đọc 3 đơn thì mấy câu?</p>
+<div class="expect"><pre><code>--- Đọc tất cả đơn hàng
+Hibernate: select o1_0.id,o1_0.product_id,o1_0.quantity from orders o1_0                  <span class="hl">← 1</span>
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.id=?         <span class="bad-hl">← +1</span>
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.id=?         <span class="bad-hl">← +1</span>
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.id=?         <span class="bad-hl">← +1</span>
+Order[id=1, 2 x Áo thun]
+Order[id=2, 1 x Quần jean]
+Order[id=3, 3 x Mũ lưỡi trai]</code></pre></div>
+<p><strong>Bốn câu.</strong> Câu đầu lấy danh sách đơn hàng, nhưng <em>không</em> có <code>join</code>: chỉ lấy <code>product_id</code>. Rồi với mỗi sản phẩm cần biết, Hibernate gửi thêm một câu <code>select … where id=?</code>. 1 câu cho danh sách + N câu cho N thứ đi kèm: đó là <span class="term">vấn đề N+1</span>.</p>
+
+<div class="analogy"><p>Bạn nhờ thủ kho mang danh sách 100 đơn hàng. Thủ kho mang ra một tờ chỉ có mã sản phẩm. Bạn cần tên, nên chạy vào kho hỏi "mã 1 là gì?", chạy ra, rồi lại chạy vào hỏi "mã 2 là gì?"… 100 lần. Cách đúng là nói ngay từ đầu: <em>"mang danh sách đơn, kèm luôn tên sản phẩm của từng đơn"</em>. Một chuyến là xong.</p></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Vấn đề N+1</span>: lấy một danh sách N phần tử bằng 1 câu SQL, rồi Hibernate gửi thêm tới N câu nữa để lấy dữ liệu liên kết (ở đây là sản phẩm của từng đơn).<a class="cite" href="https://vladmihalcea.com/n-plus-1-query-problem/">[Vlad Mihalcea: N+1 query problem]</a></dd>
+  <dt>Sinh ra vì</dt><dd><code>findAll</code> chỉ nói "lấy đơn hàng", không nói "kèm sản phẩm". Hibernate phải tự đi lấy từng sản phẩm sau đó. Nó không phải bug của Hibernate, mà là kết quả của cách bạn hỏi.</dd>
+  <dt>Dùng khi</dt><dd>(Cần <em>tránh</em>) Mỗi khi đọc một danh sách entity có quan hệ và sẽ dùng tới phía bên kia (in tên sản phẩm, trả JSON có sản phẩm…).</dd>
+  <dt>Không dùng khi</dt><dd>Đọc một phần tử (<code>findById</code> đã tự <code>join</code>, bài 24), hoặc không bao giờ đụng tới dữ liệu liên kết.</dd>
+</dl>
+<p>Vì sao đáng lo? Với 3 đơn thì 4 câu, chẳng ai thấy chậm. Với 1.000 đơn trên 1.000 sản phẩm thì 1.001 câu. Mỗi câu là một lượt đi về giữa app và database (qua mạng, khi database nằm ở máy khác). API danh sách đơn hàng sẽ chậm dần theo số đơn, và trên máy dev với 3 dòng dữ liệu thì không ai nhận ra. Đó là lý do bạn nên bật <code>show-sql</code> và <strong>đếm câu SQL</strong>.</p>
+
+<h2>2 · Sửa: nói rõ "kèm sản phẩm"</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>@EntityGraph(attributePaths = "product")</code> đặt trên một method repository: "khi chạy truy vấn này, lấy <em>kèm</em> field <code>product</code> trong cùng câu SQL" (bằng <code>join</code>).<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html#jpa.entity-graph">[Spring Data JPA: Entity Graph]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để chọn "lấy kèm cái gì" theo <em>từng truy vấn</em>, thay vì gắn cứng trên entity.</dd>
+  <dt>Dùng khi</dt><dd>Một truy vấn danh sách mà chắc chắn sẽ dùng tới dữ liệu liên kết.</dd>
+  <dt>Không dùng khi</dt><dd>Truy vấn không cần dữ liệu liên kết: join thêm là thừa.</dd>
+</dl>
+<p>Sửa <code>OrderRepository.java</code>. Ghi đè (<code>@Override</code>) <code>findAll</code> có sẵn và gắn thêm annotation:</p>
+<pre><code>import java.util.List;
+import org.springframework.data.jpa.repository.EntityGraph;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+public interface OrderRepository extends JpaRepository&lt;Order, Long&gt; {
+
+    @Override
+    <span class="hl">@EntityGraph(attributePaths = "product")</span>
+    List&lt;Order&gt; findAll();
+}</code></pre>
+<p>Vẫn không viết thân method nào. Chạy lại. <strong>Đoán trước:</strong> mấy câu SQL?</p>
+<div class="expect"><pre><code>--- Đọc tất cả đơn hàng
+Hibernate: select o1_0.id,p1_0.id,p1_0.name,p1_0.price,o1_0.quantity from orders o1_0
+           <span class="hl">left join product p1_0 on p1_0.id=o1_0.product_id</span>
+Order[id=1, 2 x Áo thun]
+Order[id=2, 1 x Quần jean]
+Order[id=3, 3 x Mũ lưỡi trai]</code></pre></div>
+<p><strong>Một câu</strong>, có <code>left join</code> giống <code>findById</code> ở bài 24. Kết quả in ra giống hệt. Code gọi <code>findAll()</code> trong <code>App.java</code> không phải sửa gì.</p>
+<div class="remember">N+1 không làm sai kết quả, chỉ làm chậm. Vì vậy test không bắt được nó. Cách phát hiện: bật <code>spring.jpa.show-sql=true</code> khi phát triển, và <strong>đếm số câu SQL cho mỗi request</strong>. Thấy lặp lại cùng một câu <code>select … where id=?</code> nhiều lần là dấu hiệu N+1.</div>
+
+<h2>3 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>findAll()</code> trên entity có <code>@ManyToOne</code>: 1 câu cho danh sách + 1 câu cho mỗi sản phẩm khác nhau = N+1.</li>
+  <li>Kết quả vẫn đúng, chỉ chậm, và chậm dần theo dữ liệu.</li>
+  <li><code>@EntityGraph(attributePaths = "product")</code> trên method repository → một câu với <code>left join</code>.</li>
+  <li>Thói quen: bật <code>show-sql</code>, đếm câu SQL, tìm câu lặp lại.</li>
+</ol>
+</div>
+
+<h2>4 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q25"></div>
+<script type="application/json" id="q25">[
+ {"q":"Có 50 đơn hàng trỏ tới 50 sản phẩm khác nhau. Gọi <code>findAll()</code> (chưa có <code>@EntityGraph</code>). Khoảng bao nhiêu câu SQL?",
+  "options":["1 câu có join","2 câu, một cho mỗi bảng","50 câu, mỗi đơn một câu","51 câu: 1 + 50"],
+  "answer":3,"why":"1 câu lấy danh sách đơn, rồi 1 câu cho mỗi sản phẩm cần lấy."},
+ {"q":"Vì sao vấn đề N+1 khó bị phát hiện khi phát triển?",
+  "options":["Kết quả đúng, dữ liệu dev quá ít","Hibernate giấu đi các câu SQL","Nó chỉ xảy ra ở PostgreSQL","Test luôn báo lỗi rất mơ hồ"],
+  "answer":0,"why":"3 đơn = 4 câu, chẳng ai thấy chậm. Kết quả đúng nên test vẫn qua."},
+ {"q":"<code>@EntityGraph(attributePaths = \"product\")</code> làm gì với câu SQL?",
+  "options":["Thêm bộ nhớ đệm cho sản phẩm","Bỏ field product khỏi kết quả","Thêm left join lấy kèm sản phẩm","Chia thành nhiều câu nhỏ hơn"],
+  "answer":2,"why":"Kết quả sau khi sửa: một câu có <code>left join product</code>."},
+ {"q":"Dấu hiệu nào trong log gợi ý có N+1?",
+  "options":["Có câu create table lúc khởi động","Cùng một câu select … where id=? lặp nhiều lần","Có chữ left join trong câu select","Có dòng WARN về open-in-view"],
+  "answer":1,"why":"Mẫu N+1: sau câu lấy danh sách là hàng loạt câu giống nhau, chỉ khác giá trị <code>?</code>."},
+ {"q":"<em>(Ôn bài 17)</em> Vì sao không nên <code>findAll()</code> rồi <code>.filter(...)</code> trong Java để lọc đơn hàng?",
+  "options":["Kéo cả bảng về rồi mới lọc, tốn","Vì filter làm mất quan hệ ManyToOne","Vì Spring không cho dùng stream","Vì kết quả lọc sẽ bị sai thứ tự"],
+  "answer":0,"why":"Cùng tinh thần với bài này: để database làm việc của database (lọc bằng <code>where</code>, lấy kèm bằng <code>join</code>)."}
+]</script>
+
+<h2>5 · Thử thách</h2>
+<div class="lab">
+<p>Bỏ <code>@EntityGraph</code> ra (quay về N+1). Sửa <code>App.java</code> để cả 3 đơn đều trỏ tới <strong>cùng một</strong> sản phẩm "Áo thun":</p>
+<pre><code>Product ao = products.save(new Product("Áo thun", 150000));
+orders.save(new Order(ao, 2));
+orders.save(new Order(ao, 1));
+orders.save(new Order(ao, 3));</code></pre>
+<p><strong>Đoán trước:</strong> <code>findAll()</code> giờ gửi 1 + 3 = 4 câu, hay ít hơn? Vì sao?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<div class="expect"><pre><code>--- Đọc tất cả đơn hàng
+Hibernate: select o1_0.id,o1_0.product_id,o1_0.quantity from orders o1_0
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.id=?
+Order[id=1, 2 x Áo thun]
+Order[id=2, 1 x Áo thun]
+Order[id=3, 3 x Áo thun]</code></pre></div>
+<p>Chỉ 2 câu. Trong cùng một lần đọc, Hibernate nhớ những entity đã lấy (theo id). Lấy sản phẩm 1 một lần rồi thì các đơn sau dùng lại. "N" trong N+1 là số <strong>sản phẩm khác nhau</strong>, không phải số đơn. Vì vậy dữ liệu thử ít và lặp lại càng dễ che giấu vấn đề.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Giải thích vấn đề N+1 bằng ví dụ đời thường của riêng bạn, và nói bạn sẽ phát hiện nó thế nào trong dự án <code>shop/</code>."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://vladmihalcea.com/n-plus-1-query-problem/">Vlad Mihalcea: N+1 query problem with JPA and Hibernate</a>. Tác giả là chuyên gia Hibernate, bài giải thích kỹ nhiều biến thể của vấn đề. Về <code>@EntityGraph</code>: <a href="https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html#jpa.entity-graph">Spring Data JPA Reference</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>FetchType.LAZY</code> là gì?", "<code>join fetch</code> trong <code>@Query</code> khác <code>@EntityGraph</code> thế nào?", "đếm số câu SQL trong test được không?"</p>
+
+<div class="footer-nav"><a href="0024-quan-he-many-to-one.html">← Bài 24: Quan hệ giữa entity</a><a href="0026-unit-test-dau-tien.html">Bài 26: Unit test đầu tiên →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

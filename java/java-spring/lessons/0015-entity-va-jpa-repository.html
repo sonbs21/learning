@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 15 · Entity và Repository</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Database đầu tiên: Entity và JpaRepository</h1>
+<p class="subtitle">Bài 15 · Lưu object Java thành dòng trong bảng, mà không viết một câu SQL nào</p>
+<div class="meta"><span>~40 phút</span><span>Cần biết: <a href="0010-rest-api-post-json.html">bài 10</a> (dữ liệu mất khi tắt app), <a href="0013-chia-tang-controller-service-repository.html">bài 13</a> (repository)</span><span>Thư mục thực hành: <code>lab/l0015</code> (1 terminal, không có web)</span></div>
+
+<div class="callout"><strong>Ôn bài 13:</strong> Ba tầng là gì? Sang phần database, tầng nào phải đổi nhiều nhất?
+<details><summary>Xem lại</summary><p>Controller (HTTP) → Service (luật cửa hàng) → Repository (cất/lấy dữ liệu). Chỉ repository biết dữ liệu nằm ở đâu, nên nó là chỗ đổi nhiều nhất. Bài này bắt đầu viết repository phiên bản database.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết database, bảng, dòng, cột là gì, và JPA, Hibernate, Spring Data JPA mỗi cái làm gì.</li>
+  <li>Biến một class Java thành <span class="term">entity</span> (một dòng trong bảng).</li>
+  <li>Lưu, đọc, đếm dữ liệu bằng một interface không có dòng code cài đặt nào.</li>
+  <li>Đọc được các câu SQL mà Hibernate in ra.</li>
+</ul>
+
+<h2>1 · Nhắc lại vấn đề</h2>
+<p>Ở bài 10, sản phẩm nằm trong <code>ConcurrentHashMap</code>, tức là trong RAM. Tắt app là mất hết. Cửa hàng thật cần một nơi <strong>ghi xuống đĩa</strong> và giữ dữ liệu qua mọi lần khởi động lại. Nơi đó là <span class="term">database</span>.</p>
+
+<div class="analogy"><p>RAM giống <strong>trí nhớ của người bán hàng</strong>: nhanh, nhưng về nhà ngủ một giấc là quên. Database giống <strong>cuốn sổ cái</strong> kẻ sẵn cột: <em>Mã · Tên hàng · Giá</em>. Mỗi món hàng ghi trên một dòng. Đóng cửa hàng, sổ vẫn còn đó. Sáng mai mở ra, mọi thứ vẫn y nguyên.</p></div>
+
+<table>
+  <tr><th>Từ</th><th>Nghĩa</th><th>Trong cuốn sổ</th></tr>
+  <tr><td>Database</td><td>Chương trình chuyên lưu và tìm dữ liệu</td><td>Cả cuốn sổ</td></tr>
+  <tr><td>Bảng (table)</td><td>Một loại dữ liệu, ví dụ <code>product</code></td><td>Một trang "Sản phẩm"</td></tr>
+  <tr><td>Cột (column)</td><td>Một thuộc tính: <code>id</code>, <code>name</code>, <code>price</code></td><td>Các cột kẻ sẵn</td></tr>
+  <tr><td>Dòng (row)</td><td>Một bản ghi, ví dụ "1 · Áo thun · 150000"</td><td>Một dòng đã ghi</td></tr>
+  <tr><td>Khoá chính (primary key)</td><td>Cột phân biệt các dòng, không được trùng</td><td>Cột "Mã"</td></tr>
+  <tr><td>SQL</td><td>Ngôn ngữ để ra lệnh cho database</td><td>Cách bạn nói với người giữ sổ</td></tr>
+</table>
+<p>Bài này dùng <strong>H2</strong>: một database viết bằng Java, chạy ngay bên trong app, không cần cài gì thêm. Rất hợp để học và để test. Dự án thật thường dùng PostgreSQL hoặc MySQL, nhưng code Java gần như không đổi.<a class="cite" href="https://www.h2database.com/html/features.html#embedded_databases">[H2: Embedded databases]</a></p>
+
+<h2>2 · Ba cái tên: JPA, Hibernate, Spring Data JPA</h2>
+<p>Bạn sẽ gặp ba cái tên này liên tục. Chúng là ba tầng chồng lên nhau:</p>
+<table>
+  <tr><th>Tên</th><th>Là gì</th><th>Ví dụ đời thường</th></tr>
+  <tr><td><strong>JPA</strong> (Jakarta Persistence)</td><td>Một <em>bộ quy tắc</em>: các annotation (<code>@Entity</code>, <code>@Id</code>…) và cách object Java ánh xạ sang bảng. Chỉ là tài liệu và interface, không tự chạy được</td><td>Luật giao thông</td></tr>
+  <tr><td><strong>Hibernate</strong></td><td>Thư viện <em>làm theo</em> quy tắc JPA: tự viết SQL, gửi xuống database, biến dòng thành object</td><td>Người tài xế lái theo luật</td></tr>
+  <tr><td><strong>Spring Data JPA</strong></td><td>Lớp của Spring đặt trên cùng: bạn khai báo một interface repository, Spring tự viết phần cài đặt</td><td>App gọi xe: chỉ cần nói "đi đâu"</td></tr>
+</table>
+<p>Việc ánh xạ "object ↔ dòng trong bảng" có tên chung là <span class="term">ORM</span> (Object-Relational Mapping).<a class="cite" href="https://spring.io/guides/gs/accessing-data-jpa">[Spring Guide: Accessing Data with JPA]</a></p>
+<p>Trong <code>pom.xml</code> của lab có 2 dependency mới:</p>
+<pre><code>spring-boot-starter-data-jpa   ← kéo về JPA + Hibernate + Spring Data JPA
+h2  (scope runtime)            ← database H2; code không gọi trực tiếp, chỉ cần lúc chạy</code></pre>
+<p>Không có <code>spring-boot-starter-web</code>: bài này chạy trong <code>main</code> như bài 2–8 để tập trung vào database.</p>
+
+<h2>3 · Entity: class Java ↔ bảng</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Entity</span> là class gắn <code>@Entity</code>. Mỗi object của nó tương ứng một dòng trong bảng cùng tên. Mỗi field tương ứng một cột.<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/jpa/entity-persistence.html">[Spring Data JPA: Persisting Entities]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để làm việc với object Java quen thuộc thay vì tự viết SQL và tự chép từng cột vào từng field.</dd>
+  <dt>Dùng khi</dt><dd>Dữ liệu cần lưu lâu dài trong database: sản phẩm, đơn hàng, khách hàng.</dd>
+  <dt>Không dùng khi</dt><dd>Dữ liệu chỉ đi qua API (DTO như <code>NewProduct</code>), hoặc cấu hình (<code>ShopProperties</code>). Những thứ đó vẫn là record bình thường.</dd>
+</dl>
+<pre><code><span class="hl">@Entity</span>
+public class Product {
+
+    <span class="hl">@Id</span>                                                   // khoá chính
+    <span class="hl">@GeneratedValue(strategy = GenerationType.IDENTITY)</span>   // database tự cấp số 1, 2, 3...
+    private Long id;
+
+    private String name;   // cột "name"
+    private long price;    // cột "price"
+
+    <span class="hl">protected Product() {</span>   // JPA cần constructor không tham số
+    <span class="hl">}</span>
+
+    public Product(String name, long price) { this.name = name; this.price = price; }
+
+    // getId(), getName(), getPrice(), toString()
+}</code></pre>
+<ul>
+  <li><code>@Id</code>: field này là khoá chính. Entity <strong>bắt buộc</strong> phải có (bước 2 sẽ thử bỏ đi).</li>
+  <li><code>@GeneratedValue(IDENTITY)</code>: không tự đặt id, để database cấp. Thay cho <code>AtomicLong</code> của bài 10.</li>
+  <li><code>protected Product()</code>: khi đọc một dòng từ database, Hibernate cần tạo một object <em>trống</em> trước rồi mới điền từng field vào. Đặt <code>protected</code> để code của bạn không vô tình dùng nó.<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#entity-pojo-constructor">[Hibernate: constructor]</a></li>
+</ul>
+<p><strong>Vì sao không dùng record như bài 9–13?</strong> Record không có constructor rỗng và các field là <code>final</code>, không gán lại được sau khi tạo. Cả hai thứ đó Hibernate đều cần. Vì vậy entity là class thường, có getter, và <code>Product</code> từ đây đổi từ record sang class.</p>
+
+<h2>4 · Repository: một interface, không có code</h2>
+<pre><code>public interface ProductRepository extends <span class="hl">JpaRepository&lt;Product, Long&gt;</span> {
+}</code></pre>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>JpaRepository&lt;Entity, KiểuId&gt;</code> là interface của Spring Data có sẵn các method <code>save</code>, <code>findAll</code>, <code>findById</code>, <code>count</code>, <code>deleteById</code>… Bạn chỉ cần kế thừa nó. Lúc khởi động, Spring tự tạo một class cài đặt và đăng ký thành bean.<a class="cite" href="https://docs.spring.io/spring-data/jpa/reference/repositories/core-concepts.html">[Spring Data: Core concepts]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Code lưu/đọc/đếm/xoá giống hệt nhau cho mọi bảng. Viết tay cho từng bảng vừa chán vừa dễ sai.</dd>
+  <dt>Dùng khi</dt><dd>Mỗi entity cần lưu thì có một repository.</dd>
+  <dt>Không dùng khi</dt><dd>Không có entity (dữ liệu không nằm trong database).</dd>
+</dl>
+<p>So với <code>ProductRepository</code> 25 dòng của bài 13: không còn map, không còn bộ đếm id, không còn method nào phải viết. Đây là "thủ kho" do Spring tuyển sẵn.</p>
+
+<h2>5 · Bước 1: chạy và đọc SQL</h2>
+<p><code>App.java</code> xin bean <code>ProductRepository</code> (như bài 2) rồi gọi 4 việc. <code>application.properties</code> có thêm <code>spring.jpa.show-sql=true</code> để Hibernate in mọi câu SQL nó gửi đi.</p>
+<pre><code>cd lab/l0015
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> trước dòng <code>--- 1.</code> sẽ có gì? Bảng <code>product</code> từ đâu ra?</p>
+<div class="expect"><pre><code>Hibernate: drop table if exists product cascade
+Hibernate: <span class="hl">create table product</span> (id bigint generated by default as identity, price bigint not null, name varchar(255), primary key (id))
+--- 1. Lưu 2 sản phẩm
+Hibernate: <span class="hl">insert into</span> product (name,price,id) values (?,?,default)
+Hibernate: insert into product (name,price,id) values (?,?,default)
+Vừa lưu: Product[id=1, name=Áo thun, price=150000]
+--- 2. Đọc tất cả
+Hibernate: <span class="hl">select</span> p1_0.id,p1_0.name,p1_0.price from product p1_0
+[Product[id=1, name=Áo thun, price=150000], Product[id=2, name=Quần jean, price=450000]]
+--- 3. Tìm theo id
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 <span class="hl">where p1_0.id=?</span>
+Optional[Product[id=2, name=Quần jean, price=450000]]
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.id=?
+Optional.empty
+--- 4. Đếm
+Hibernate: select count(*) from product p1_0
+2
+Hibernate: drop table if exists product cascade</code></pre></div>
+<p>Đọc từng câu SQL:</p>
+<table>
+  <tr><th>Câu SQL</th><th>Nghĩa</th><th>Ai gây ra</th></tr>
+  <tr><td><code>create table product (id bigint …, price bigint not null, name varchar(255), primary key (id))</code></td><td>Tạo bảng có 3 cột. <code>price</code> là <code>long</code> nên <code>not null</code>; <code>name</code> là <code>String</code> nên được phép trống</td><td>Hibernate đọc class <code>@Entity</code> lúc khởi động</td></tr>
+  <tr><td><code>insert into product (name,price,id) values (?,?,default)</code></td><td>Thêm một dòng. <code>?</code> là chỗ điền giá trị; <code>default</code> = để database tự cấp id</td><td><code>repo.save(...)</code></td></tr>
+  <tr><td><code>select … from product p1_0</code></td><td>Đọc mọi dòng. <code>p1_0</code> là tên tắt Hibernate đặt cho bảng</td><td><code>findAll()</code></td></tr>
+  <tr><td><code>… where p1_0.id=?</code></td><td>Chỉ lấy dòng có id bằng giá trị điền vào</td><td><code>findById(…)</code></td></tr>
+  <tr><td><code>drop table …</code></td><td>Xoá bảng</td><td>Lúc app khởi động và lúc tắt (bài 16 giải thích)</td></tr>
+</table>
+<p>Ba điều cần để ý:</p>
+<ul>
+  <li><code>save</code> trả về object <strong>đã có id</strong> (<code>id=1</code>). Trước khi lưu, <code>id</code> là <code>null</code>. Database cấp id, rồi Hibernate điền ngược vào object.</li>
+  <li><code>findById</code> trả về <code>Optional</code>, đúng kiểu mà service ở bài 9–13 đã dùng. Không có thì là <code>Optional.empty</code>, không có lỗi.</li>
+  <li>Bạn không viết câu SQL nào. Tất cả do Hibernate viết từ entity và tên method.</li>
+</ul>
+
+<h2>6 · Bước 2 (thí nghiệm): quên <code>@Id</code></h2>
+<p>Trong <code>Product.java</code>, xoá (hoặc comment) dòng <code>@Id</code>, rồi chạy lại. <strong>Đoán trước:</strong> lỗi xảy ra lúc nào, lúc khởi động hay lúc <code>save</code>?</p>
+<div class="expect"><pre><code>WARN ... Exception encountered during context initialization - cancelling refresh attempt:
+...BeanCreationException: Error creating bean with name 'entityManagerFactory' ...
+Caused by: org.hibernate.AnnotationException: <span class="bad-hl">Entity 'dev.lab.Product' has no identifier</span>
+(every '@Entity' class must declare or inherit at least one '@Id' or '@EmbeddedId' property)</code></pre></div>
+<p>Dịch: <em>"Entity Product không có định danh (mọi class <code>@Entity</code> phải khai báo hoặc kế thừa ít nhất một thuộc tính <code>@Id</code>)"</em>. Lỗi xảy ra <strong>lúc khởi động</strong>, không dòng <code>---</code> nào kịp in ra. Bean <code>entityManagerFactory</code> (bộ máy của Hibernate, do Spring Boot tự cấu hình) không tạo được, nên container dừng lại. Giống bài 3: lỗi lắp ráp thì app không chạy.</p>
+<p>Thêm lại <code>@Id</code> trước khi làm tiếp.</p>
+
+<h2>7 · Bước 3 (thí nghiệm): quên constructor rỗng</h2>
+<p>Lần này đổi dòng <code>protected Product() {</code> thành <code>private void unused() {</code> (tức là xoá constructor rỗng). Chạy lại. <strong>Đoán trước:</strong> lúc khởi động có lỗi không?</p>
+<div class="expect"><pre><code>--- 1. Lưu 2 sản phẩm
+Hibernate: insert into product (name,price,id) values (?,?,default)
+Hibernate: insert into product (name,price,id) values (?,?,default)
+--- 2. Đọc tất cả
+Exception in thread "main" org.springframework.orm.jpa.JpaSystemException: <span class="bad-hl">No default constructor for entity 'dev.lab.Product'</span></code></pre></div>
+<p>Lần này <strong>khởi động được</strong>, <strong>lưu được</strong>, nhưng hỏng khi <strong>đọc</strong>. Lý do: lúc lưu, chính bạn đã <code>new Product("Áo thun", 150000)</code>, Hibernate chỉ việc đọc field ra. Lúc đọc từ database, Hibernate phải tự tạo object, mà không có constructor rỗng thì nó không tạo được. Đây là kiểu lỗi nguy hiểm vì nó chỉ hiện ra khi chạy tới đúng đoạn code đó.</p>
+<div class="remember">Entity cần đủ 3 thứ: <code>@Entity</code> trên class, <code>@Id</code> trên khoá chính, và một constructor không tham số (<code>protected</code> là đủ).</div>
+<p>Khôi phục constructor rỗng.</p>
+
+<h2>8 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Database lưu dữ liệu bền vững. Bảng = loại dữ liệu, dòng = một bản ghi, cột = một thuộc tính, khoá chính = cột không trùng.</li>
+  <li>JPA = bộ quy tắc. Hibernate = thư viện làm theo quy tắc và viết SQL. Spring Data JPA = tự cài đặt repository.</li>
+  <li>Entity: class (không phải record) có <code>@Entity</code>, <code>@Id</code> (+ <code>@GeneratedValue</code>), constructor rỗng.</li>
+  <li><code>interface … extends JpaRepository&lt;Product, Long&gt;</code> là có ngay <code>save</code>, <code>findAll</code>, <code>findById</code> (trả <code>Optional</code>), <code>count</code>, <code>deleteById</code>.</li>
+  <li><code>spring.jpa.show-sql=true</code> để xem SQL. Thiếu <code>@Id</code>: lỗi lúc khởi động. Thiếu constructor rỗng: lỗi lúc đọc.</li>
+</ol>
+</div>
+
+<h2>9 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q15"></div>
+<script type="application/json" id="q15">[
+ {"q":"Ai thực sự viết câu <code>insert into product …</code> và gửi xuống database?",
+  "options":["Hibernate, thư viện làm theo JPA","JPA, vì nó là bộ quy tắc","H2 tự đoán từ tên class","Bạn viết trong ProductRepository"],
+  "answer":0,"why":"JPA chỉ là quy tắc và annotation. Hibernate là bên cài đặt: đọc entity, viết SQL, gửi đi. Spring Data JPA tạo repository gọi vào Hibernate."},
+ {"q":"Gọi <code>repo.save(new Product(\"Áo\", 1))</code>. Object trả về có <code>id</code> là gì?",
+  "options":["null, vì bạn không truyền id","0, giá trị mặc định của Long","Số do database vừa cấp","Luôn luôn là số 1"],
+  "answer":2,"why":"<code>@GeneratedValue(IDENTITY)</code>: database cấp id lúc <code>insert</code>, Hibernate điền ngược vào object."},
+ {"q":"Vì sao <code>Product</code> phải đổi từ record sang class khi làm entity?",
+  "options":["Record không có method toString","Hibernate cần constructor rỗng, field gán được","Record không dùng được kiểu long","Spring cấm record ở mọi tầng"],
+  "answer":1,"why":"Hibernate tạo object rỗng rồi điền field. Record không có constructor rỗng và field là <code>final</code>."},
+ {"q":"Entity thiếu constructor không tham số. Lỗi xuất hiện khi nào?",
+  "options":["Ngay lúc biên dịch code","Lúc app khởi động","Lúc gọi save lần đầu","Lúc đọc dữ liệu từ database"],
+  "answer":3,"why":"Lưu thì dùng object bạn tự <code>new</code>. Đọc thì Hibernate phải tự tạo object, lúc đó mới cần constructor rỗng."},
+ {"q":"<em>(Ôn bài 13)</em> <code>ProductRepository</code> mới (extends <code>JpaRepository</code>) thuộc tầng nào và nên được ai gọi?",
+  "options":["Tầng web, controller gọi trực tiếp","Tầng nghiệp vụ, ai cũng gọi được","Tầng lưu trữ, service gọi vào","Không thuộc tầng nào trong ba tầng"],
+  "answer":2,"why":"Vẫn là thủ kho: chỉ cất/lấy. Controller → Service → Repository không đổi, chỉ ruột của repository đổi."}
+]</script>
+
+<h2>10 · Thử thách</h2>
+<div class="lab">
+<p>Trong <code>App.java</code>, trước bước 4 (đếm), thêm: xoá sản phẩm số 1 bằng <code>repo.deleteById(1L)</code>, rồi in <code>repo.findAll()</code>.</p>
+<p><strong>Đoán trước:</strong> Hibernate in ra những câu SQL nào? Số đếm ở bước 4 là bao nhiêu? Chạy rồi đối chiếu, và nhìn kỹ: trước câu <code>delete</code> có một câu <code>select</code>. Vì sao?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<div class="expect"><pre><code>Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0 where p1_0.id=?
+Hibernate: delete from product where id=?
+Hibernate: select p1_0.id,p1_0.name,p1_0.price from product p1_0
+[Product[id=2, name=Quần jean, price=450000]]
+--- 4. Đếm
+Hibernate: select count(*) from product p1_0
+1</code></pre></div>
+<p><code>deleteById</code> nạp entity lên trước (<code>select … where id=?</code>), rồi mới <code>delete</code>, nên nó biết có gì để xoá không. Số đếm còn 1.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"JPA, Hibernate và Spring Data JPA khác nhau thế nào? Giải thích bằng ví dụ đời thường của riêng bạn."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://spring.io/guides/gs/accessing-data-jpa">Spring Guide: Accessing Data with JPA</a>. Hướng dẫn chính thức, ngắn, gần giống hệt lab này (entity <code>Customer</code> thay cho <code>Product</code>).</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>?</code> trong câu SQL là gì, sao không thấy giá trị?", "H2 khác PostgreSQL thế nào?", "sao Hibernate đặt tên bảng là <code>product</code> chữ thường?"</p>
+
+<div class="footer-nav"><a href="0014-moc-1-api-cua-hang.html">← Mốc 1: API cửa hàng</a><a href="0016-luu-xuong-file-va-ddl-auto.html">Bài 16: Lưu xuống file →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

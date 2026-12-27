@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 30 · @Transactional</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1><code>@Transactional</code>: làm hết, hoặc không làm gì</h1>
+<p class="subtitle">Bài 30 · Khi một thao tác gồm nhiều bước ghi database và hỏng giữa chừng, dữ liệu không được phép "dở dang"</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0024-quan-he-many-to-one.html">bài 24</a>, <a href="0015-entity-va-jpa-repository.html">bài 15</a></span><span>Thư mục thực hành: <code>lab/l0030</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 24:</strong> Xoá một sản phẩm đang có đơn hàng trỏ tới thì database làm gì?
+<details><summary>Xem lại</summary><p>Từ chối, nhờ khoá ngoại: <code>Referential integrity constraint violation</code> → <code>DataIntegrityViolationException</code>. Database bảo vệ dữ liệu khỏi một kiểu sai. Bài này nói về một kiểu sai khác mà khoá ngoại không bắt được.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Thấy dữ liệu "dở dang" khi một thao tác nhiều bước hỏng ở giữa.</li>
+  <li>Sửa bằng <code>@Transactional</code> và giải thích vì sao nó sửa được.</li>
+  <li>Biết exception nào làm transaction <em>rollback</em>, exception nào không.</li>
+</ul>
+
+<h2>1 · Hiện tượng: kho mất hàng</h2>
+<p><code>lab/l0030</code>: sản phẩm giờ có <code>stock</code> (số lượng trong kho). Đặt hàng gồm 3 việc:</p>
+<pre><code>public Order place(Long productId, int quantity) {
+    Product product = products.findById(productId).orElseThrow();
+    product.take(quantity);                                    // ① trừ kho
+    products.save(product);
+    notifier.notifyWarehouse(quantity + " x " + product.getName());  // ② báo kho soạn hàng
+    return orders.save(new Order(product, quantity));          // ③ lưu đơn
+}</code></pre>
+<p><code>App.java</code> tạo "Áo thun" với 10 cái trong kho, đặt đơn 2 áo, rồi làm hỏng hệ thống báo kho (<code>notifier.setBroken(true)</code>) và đặt đơn 3 áo.</p>
+<pre><code>cd lab/l0030
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Đoán trước:</strong> đơn 2 thất bại. Sau đó kho còn mấy áo, có mấy đơn?</p>
+<div class="expect"><pre><code>&gt;&gt;&gt; Ban đầu: kho còn 10 áo, có 0 đơn
+--- Đơn 1: đặt 2 áo, mọi thứ bình thường
+[KHO] 2 x Áo thun
+&gt;&gt;&gt; Sau đơn 1: kho còn 8 áo, có 1 đơn
+--- Đơn 2: đặt 3 áo, nhưng hệ thống báo kho bị hỏng
+Đặt hàng thất bại: Không gửi được thông báo cho kho
+&gt;&gt;&gt; Sau đơn 2: kho còn <span class="bad-hl">5</span> áo, có <span class="bad-hl">1</span> đơn</code></pre></div>
+<p><strong>3 áo biến mất.</strong> Bước ① đã ghi xuống database, bước ② nổ, bước ③ không bao giờ chạy. Không có đơn nào cho 3 áo đó, nhưng kho đã trừ. Không có lỗi nào trong log, không có khoá ngoại nào bị vi phạm: dữ liệu vẫn "hợp lệ" từng dòng, chỉ là <em>sai</em>.</p>
+
+<p>Bật SQL để thấy chính xác lúc nào dữ liệu được ghi (thêm tham số, không cần sửa file):</p>
+<pre><code>mvn -o -q spring-boot:run -Dspring-boot.run.arguments=--spring.jpa.show-sql=true</code></pre>
+<div class="expect"><pre><code>--- Đơn 2: đặt 3 áo, nhưng hệ thống báo kho bị hỏng
+Hibernate: select p1_0.id,p1_0.name,p1_0.stock from product p1_0 where p1_0.id=?
+Hibernate: select p1_0.id,p1_0.name,p1_0.stock from product p1_0 where p1_0.id=?
+Hibernate: <span class="bad-hl">update product set name=?,stock=? where id=?</span>        ← ① đã ghi, ngay lập tức
+Đặt hàng thất bại: Không gửi được thông báo cho kho              ← ② nổ, ③ không chạy</code></pre></div>
+<p>Mỗi lời gọi repository (<code>findById</code>, <code>save</code>) tự chạy và tự chốt (commit) riêng. Không có gì nói với database rằng ① và ③ là <em>một</em> việc.</p>
+
+<h2>2 · Transaction là gì</h2>
+<div class="analogy"><p>Chuyển khoản 1 triệu từ tài khoản A sang B gồm hai bước: trừ A, cộng B. Nếu ngân hàng trừ A xong thì mất điện, 1 triệu bốc hơi. Ngân hàng không làm vậy: hai bước được gói thành <em>một</em> giao dịch. Hoặc cả hai cùng xảy ra, hoặc như chưa có gì xảy ra. Không bao giờ có trạng thái "đã trừ A, chưa cộng B" mà ai đó nhìn thấy được.</p></div>
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Transaction</span> (giao dịch): một nhóm thao tác database được coi là một khối. Kết thúc bằng <span class="term">commit</span> (chốt tất cả) hoặc <span class="term">rollback</span> (huỷ tất cả, như chưa từng làm). <code>@Transactional</code> trên một method nghĩa là: <em>"mở transaction khi vào method, commit khi method chạy xong, rollback nếu method ném exception"</em>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative.html">[Spring Framework: Declarative Transaction Management]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Nghiệp vụ thật hiếm khi chỉ ghi một dòng. Đặt hàng = trừ kho + lưu đơn; chuyển tiền = trừ + cộng. Hỏng giữa chừng thì phải quay lại như cũ.</dd>
+  <dt>Dùng khi</dt><dd>Method ở tầng service ghi database nhiều hơn một lần, và các lần ghi đó phải cùng thành công.</dd>
+  <dt>Không dùng khi</dt><dd>Trên controller (giao dịch là chuyện nghiệp vụ, thuộc về service), hoặc quanh những việc chậm không liên quan database (gọi API ngoài vài giây) nếu tránh được: transaction mở càng lâu càng giữ tài nguyên database lâu.</dd>
+</dl>
+
+<h2>3 · Sửa bằng một dòng</h2>
+<p>Trong <code>OrderService.java</code>:</p>
+<pre><code>import org.springframework.transaction.annotation.Transactional;
+...
+    <span class="hl">@Transactional</span>
+    public Order place(Long productId, int quantity) {</code></pre>
+<p>Chạy lại (không cần <code>show-sql</code>). <strong>Đoán trước:</strong> sau đơn 2 kho còn mấy?</p>
+<div class="expect"><pre><code>--- Đơn 2: đặt 3 áo, nhưng hệ thống báo kho bị hỏng
+Đặt hàng thất bại: Không gửi được thông báo cho kho
+&gt;&gt;&gt; Sau đơn 2: kho còn <span class="hl">8</span> áo, có 1 đơn</code></pre></div>
+<p>8: đúng bằng trước khi đặt đơn 2. Giờ chạy lại với <code>show-sql</code> và so sánh:</p>
+<div class="expect"><pre><code>--- Đơn 1: đặt 2 áo, mọi thứ bình thường
+Hibernate: select p1_0.id,p1_0.name,p1_0.stock from product p1_0 where p1_0.id=?
+[KHO] 2 x Áo thun
+Hibernate: insert into orders (product_id,quantity,id) values (?,?,default)
+Hibernate: <span class="hl">update product set name=?,stock=? where id=?</span>        ← ghi lúc commit, cuối method
+...
+--- Đơn 2: đặt 3 áo, nhưng hệ thống báo kho bị hỏng
+Hibernate: select p1_0.id,p1_0.name,p1_0.stock from product p1_0 where p1_0.id=?
+Đặt hàng thất bại: Không gửi được thông báo cho kho              ← <span class="hl">không có update nào</span></code></pre></div>
+<p>Ba điều đáng để ý:</p>
+<ol>
+  <li><strong>Lệnh <code>update</code> dời xuống cuối.</strong> Trong transaction, Hibernate gom các thay đổi lại và chỉ gửi xuống database khi sắp commit (gọi là <span class="term">flush</span>). Ở đơn 2, method nổ trước khi tới đó, nên lệnh <code>update</code> không bao giờ được gửi. Rollback dọn nốt phần còn lại.</li>
+  <li><strong>Chỉ còn 1 câu <code>select</code> thay vì 2.</strong> Trong cùng transaction, Hibernate nhớ sản phẩm vừa đọc, <code>save</code> không phải đọc lại.</li>
+  <li><strong>Code nghiệp vụ không đổi một chữ.</strong> Chỉ thêm một annotation. Spring bọc method bằng một <span class="term">proxy</span> lo việc mở/commit/rollback (<a href="../../java-core/lessons/0019-proxy-va-reflection.html">java-core bài 19</a>). Bài 31 sẽ cho thấy cái proxy này, và cái bẫy đi kèm.</li>
+</ol>
+<div class="remember">Một method service ghi database nhiều lần → đặt <code>@Transactional</code>. Hỏng ở bất kỳ bước nào (bằng một <code>RuntimeException</code>), mọi thay đổi trong method đều bị huỷ.</div>
+
+<h2>4 · Exception nào làm rollback?</h2>
+<p>Lab đang ném <code>IllegalStateException</code>, một <em>unchecked</em> exception (kế thừa <code>RuntimeException</code>). Nếu đổi thành checked exception thì sao? Tài liệu Spring nói rõ: mặc định, transaction <strong>chỉ rollback với exception unchecked</strong> (<code>RuntimeException</code>, <code>Error</code>). <em>"Checked exceptions that are thrown from a transactional method do not result in a rollback"</em>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html">[Spring Framework: Rolling Back]</a></p>
+<p>Đã chạy thật: đổi <code>notifyWarehouse</code> thành ném <code>WarehouseException extends Exception</code> (checked), giữ nguyên <code>@Transactional</code>:</p>
+<div class="expect"><pre><code>Đặt hàng thất bại: Không gửi được thông báo cho kho
+&gt;&gt;&gt; Sau đơn 2: kho còn <span class="bad-hl">5</span> áo, có 1 đơn          ← có @Transactional mà vẫn mất hàng!</code></pre></div>
+<p>Có exception, method dừng, nhưng Spring <em>commit</em> những gì đã làm. Muốn rollback cả với checked exception thì nói rõ:</p>
+<pre><code>@Transactional(rollbackFor = WarehouseException.class)</code></pre>
+<div class="expect"><pre><code>&gt;&gt;&gt; Sau đơn 2: kho còn <span class="hl">8</span> áo, có 1 đơn</code></pre></div>
+<p>Đây là một lý do nữa khiến các exception của cửa hàng (<code>NotFoundException</code>, <code>BusinessRuleException</code> ở Mốc 3) đều <code>extends RuntimeException</code>.</p>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Không có transaction: mỗi lời gọi repository tự commit. Hỏng giữa chừng → dữ liệu dở dang (kho trừ mà không có đơn).</li>
+  <li><code>@Transactional</code> trên method service: commit khi xong, rollback khi có exception.</li>
+  <li>Trong transaction, Hibernate gửi <code>update</code>/<code>insert</code> lúc flush (trước commit), không phải ngay khi gọi <code>save</code>.</li>
+  <li>Mặc định chỉ rollback với unchecked exception. Checked → cần <code>rollbackFor</code>.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q30"></div>
+<script type="application/json" id="q30">[
+ {"q":"Không có <code>@Transactional</code>, đơn 2 nổ ở bước báo kho. Vì sao kho vẫn bị trừ?",
+  "options":["Vì Hibernate ghi kho vào bộ nhớ đệm","Vì save() đã tự commit ngay lúc gọi","Vì khoá ngoại không cho phép huỷ","Vì exception xảy ra sau khi commit"],
+  "answer":1,"why":"Không có transaction bao quanh, mỗi lời gọi repository chạy và commit riêng. Lệnh <code>update</code> đã được gửi trước khi bước ② nổ."},
+ {"q":"Có <code>@Transactional</code>, lệnh <code>update product</code> của đơn 1 xuất hiện ở đâu trong log?",
+  "options":["Ngay sau dòng gọi product.take()","Ngay sau dòng gọi products.save()","Trước câu select đầu tiên của method","Cuối method, khi transaction commit"],
+  "answer":3,"why":"Hibernate gom thay đổi và flush trước khi commit. Log thật: <code>update</code> nằm sau cả <code>insert into orders</code>."},
+ {"q":"Method có <code>@Transactional</code> ném một checked exception (<code>extends Exception</code>). Mặc định chuyện gì xảy ra?",
+  "options":["Transaction vẫn commit phần đã làm","Transaction rollback như mọi lỗi khác","Spring đổi nó thành RuntimeException","Ứng dụng dừng hẳn vì lỗi khởi động"],
+  "answer":0,"why":"Mặc định chỉ rollback với <code>RuntimeException</code>/<code>Error</code>. Lab thật: có <code>@Transactional</code> mà kho vẫn còn 5."},
+ {"q":"Nên đặt <code>@Transactional</code> ở tầng nào?",
+  "options":["Controller, vì nó nhận request","Repository, vì nó gọi database","Service, nơi có nghiệp vụ nhiều bước","Entity, vì nó chứa dữ liệu cần lưu"],
+  "answer":2,"why":"\"Đặt hàng = trừ kho + lưu đơn\" là một quy tắc nghiệp vụ, và nghiệp vụ nằm ở service (bài 13)."},
+ {"q":"<em>(Ôn bài 25)</em> Thấy cùng một câu <code>select … where id=?</code> lặp nhiều lần khi đọc danh sách đơn hàng, đó là dấu hiệu của gì?",
+  "options":["Transaction bị rollback nhiều lần","Vấn đề N+1 khi lấy dữ liệu liên kết","Khoá ngoại bị vi phạm liên tục","Hibernate đang flush quá sớm"],
+  "answer":1,"why":"1 câu lấy danh sách + N câu lấy từng sản phẩm. Sửa bằng <code>@EntityGraph</code>."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Giữ <code>@Transactional</code> trên <code>place</code>. <strong>Xoá dòng <code>products.save(product);</code></strong> rồi chạy. <strong>Đoán trước:</strong> sau đơn 1 kho còn 10 (vì không ai gọi <code>save</code>) hay 8?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<div class="expect"><pre><code>&gt;&gt;&gt; Sau đơn 1: kho còn 8 áo, có 1 đơn
+...
+&gt;&gt;&gt; Sau đơn 2: kho còn 8 áo, có 1 đơn</code></pre></div>
+<p>Vẫn 8. Trong transaction, entity đọc bằng <code>findById</code> được Hibernate <em>theo dõi</em>. Đổi field của nó (<code>take</code> trừ <code>stock</code>) là đủ: lúc flush, Hibernate tự phát hiện thay đổi và gửi <code>update</code>. Cơ chế này gọi là <span class="term">dirty checking</span>. Tài liệu Hibernate: <em>"any changes will be automatically detected and persisted when the persistence context is flushed. There is no need to call a particular method"</em>.<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#pc-managed-state">[Hibernate: Modifying managed state]</a></p>
+<p>Giờ xoá luôn <code>@Transactional</code> (vẫn không có <code>save</code>). Kết quả thật:</p>
+<div class="expect"><pre><code>&gt;&gt;&gt; Sau đơn 1: kho còn <span class="bad-hl">10</span> áo, có 1 đơn</code></pre></div>
+<p>Không có transaction thì không ai theo dõi entity sau khi <code>findById</code> trả về. Thay đổi nằm trong RAM rồi mất: bán 2 áo mà kho không giảm.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Giải thích vì sao cùng một đoạn code (không có <code>save</code>) lại cho 8 khi có <code>@Transactional</code> và 10 khi không có. Theo bạn, giữ dòng <code>save</code> hay bỏ đi thì tốt hơn?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative.html">Spring Framework Reference: Declarative Transaction Management</a>. Đọc trang đầu và mục <a href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html">Rolling Back a Declarative Transaction</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "transaction có làm chậm app không?", "<code>@Transactional(readOnly = true)</code> để làm gì?", "hai người cùng đặt áo cuối cùng thì sao?"</p>
+
+<div class="footer-nav"><a href="0029-moc-4-quan-he-va-test.html">← Bài 29: Mốc 4</a><a href="0031-bay-self-invocation.html">Bài 31: Khi @Transactional không chạy →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

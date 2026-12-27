@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 44 · Test với Security</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Thêm Security, test đỏ hết: test endpoint có bảo vệ</h1>
+<p class="subtitle">Bài 44 · Nạp đúng cấu hình bảo mật vào test, giả lập người dùng bằng <code>jwt()</code>, và bắt một test "xanh nhầm"</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0043-jwt.html">bài 43</a> (JWT, <code>SCOPE_</code>), <a href="0027-test-controller-voi-webmvctest.html">bài 27</a> (<code>@WebMvcTest</code>)</span><span>Thư mục thực hành: <code>lab/l0044</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 27:</strong> <code>@WebMvcTest(ProductController.class)</code> nạp những gì vào context?
+<details><summary>Xem lại</summary><p>Chỉ tầng web: controller được chỉ định, cùng hạ tầng MVC. Service không được tạo, nên phải giả bằng <code>@MockitoBean</code>. Bài này bạn sẽ thấy <em>"chỉ tầng web"</em> còn bỏ sót thêm một thứ quan trọng: class cấu hình bảo mật của bạn.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Giải thích vì sao test controller cũ bị 401/403 sau khi thêm Security.</li>
+  <li>Nạp <code>SecurityConfig</code> vào <code>@WebMvcTest</code> bằng <code>@Import</code>.</li>
+  <li>Giả lập người dùng có token bằng <code>.with(jwt())</code> và <code>.with(jwt().authorities(...))</code>.</li>
+  <li>Kiểm tra một test có thật sự bảo vệ quy tắc hay không, bằng cách cố tình phá quy tắc.</li>
+</ul>
+
+<h2>1 · Hiện tượng: 4 trên 5 test đỏ</h2>
+<p><code>lab/l0044</code> là lời giải bài 43 (JWT), cộng thêm hai dependency test (<code>spring-boot-starter-test</code>, <code>spring-security-test</code>) và một file <code>ProductControllerTest</code> viết theo kiểu bài 27, chưa tính gì đến bảo mật. Năm test mô tả đúng bảng quyền của bài 42–43:</p>
+<table>
+  <tr><th>Test</th><th>Mong đợi</th></tr>
+  <tr><td><code>ai_cung_xem_duoc_danh_sach</code></td><td>GET không đăng nhập → 200</td></tr>
+  <tr><td><code>chua_dang_nhap_thi_khong_tao_duoc</code></td><td>POST không đăng nhập → 401</td></tr>
+  <tr><td><code>khach_tao_duoc_san_pham</code></td><td>POST với quyền USER → 201</td></tr>
+  <tr><td><code>khach_khong_xoa_duoc</code></td><td>DELETE với quyền USER → 403</td></tr>
+  <tr><td><code>quan_ly_xoa_duoc</code></td><td>DELETE với quyền ADMIN → 204</td></tr>
+</table>
+<pre><code>cd lab/l0044
+mvn -o test</code></pre>
+<div class="expect"><pre><code>[ERROR]   ProductControllerTest.ai_cung_xem_duoc_danh_sach:25 Status expected:&lt;200&gt; but was:&lt;<span class="bad-hl">401</span>&gt;
+[ERROR]   ProductControllerTest.chua_dang_nhap_thi_khong_tao_duoc:32 Status expected:&lt;401&gt; but was:&lt;<span class="bad-hl">403</span>&gt;
+[ERROR]   ProductControllerTest.khach_tao_duoc_san_pham:40 Status expected:&lt;201&gt; but was:&lt;403&gt;
+[ERROR]   ProductControllerTest.quan_ly_xoa_duoc:53 Status expected:&lt;204&gt; but was:&lt;403&gt;
+[ERROR] Tests run: 5, Failures: 4, Errors: 0, Skipped: 0</code></pre></div>
+<p>Hai dòng đầu kể cả câu chuyện:</p>
+<ol>
+  <li><strong>GET bị 401</strong>, dù <code>SecurityConfig</code> ghi rõ <code>permitAll()</code> cho GET. Nghĩa là cấu hình của bạn <em>không có mặt</em> trong test. Đang chạy là cấu hình mặc định của bài 41: mọi URL cần đăng nhập.</li>
+  <li><strong>POST bị 403</strong>, không phải 401: CSRF mặc định đang bật (bài 42). Trong MockMvc, lỗi 403 này hiện ra đúng là 403, không bị đổi thành 401 như lúc chạy server thật ở bài 42.</li>
+</ol>
+<p>Còn một điều đáng sợ hơn: <code>khach_khong_xoa_duoc</code> <strong>xanh</strong>. Nó mong 403 và nhận 403, nhưng 403 đó đến từ CSRF, không phải từ quy tắc "chỉ ADMIN được xóa". Test qua vì một lý do sai.</p>
+
+<h2>2 · Bước 1: vì sao cấu hình không được nạp</h2>
+<p>Tài liệu Spring Boot nói rõ <code>@WebMvcTest</code> <em>"limits scanned beans to @Controller, @ControllerAdvice, @JsonComponent, Converter, GenericConverter, Filter, HandlerInterceptor, WebMvcConfigurer, WebMvcRegistrations, and HandlerMethodArgumentResolver. Regular @Component and @ConfigurationProperties beans are not scanned"</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.spring-mvc-tests">[Spring Boot: Auto-configured Spring MVC Tests]</a> <code>SecurityConfig</code> là một <code>@Configuration</code> bình thường, không nằm trong danh sách. Spring Security vẫn có trên classpath, nên auto-config tạo cấu hình mặc định (bài 37: không thấy bean của bạn thì Boot tự tạo).</p>
+<p>Sửa: tự mang cấu hình vào.</p>
+<pre><code>@WebMvcTest(ProductController.class)
+<span class="hl">@Import(SecurityConfig.class)</span>     // org.springframework.context.annotation.Import
+class ProductControllerTest { ... }</code></pre>
+<p><strong>Đoán trước:</strong> giờ test nào đỏ?</p>
+<div class="expect"><pre><code>[ERROR]   ProductControllerTest.khach_khong_xoa_duoc:47 Status expected:&lt;403&gt; but was:&lt;<span class="bad-hl">401</span>&gt;
+[ERROR]   ProductControllerTest.khach_tao_duoc_san_pham:41 Status expected:&lt;201&gt; but was:&lt;401&gt;
+[ERROR]   ProductControllerTest.quan_ly_xoa_duoc:54 Status expected:&lt;204&gt; but was:&lt;401&gt;
+[ERROR] Tests run: 5, Failures: 3, Errors: 0, Skipped: 0</code></pre></div>
+<p>Tiến bộ: GET được 200, POST ẩn danh được 401, đúng quy tắc thật. Và test "xanh nhầm" lúc nãy đã lộ mặt: không còn CSRF che chắn, nó nhận 401. Ba test đỏ còn lại cùng một lý do: chúng mô tả "khách" hay "quản lý", nhưng request chẳng mang danh tính nào.</p>
+
+<h2>3 · Bước 2: giả lập người dùng bằng <code>jwt()</code></h2>
+<p>Muốn có token thật thì phải ký bằng khóa bí mật, đặt hạn dùng… quá nhiều việc chẳng liên quan đến điều đang test. <code>spring-security-test</code> có sẵn <code>jwt()</code>: tạo một <code>Jwt</code> giả và đưa thẳng vào cơ chế xác thực, không cần ký. Mặc định nó có <code>"sub": "user"</code>, <code>"scope": "read"</code>.<a class="cite" href="https://docs.spring.io/spring-security/reference/servlet/test/mockmvc/oauth2.html#_jwt_requestpostprocessor">[Spring Security: jwt() RequestPostProcessor]</a></p>
+<pre><code>import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+
+// khach_tao_duoc_san_pham
+mockMvc.perform(post("/products")<span class="hl">.with(jwt())</span>.contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Mũ\",\"price\":90000}"))
+       .andExpect(status().isCreated());
+
+// khach_khong_xoa_duoc
+mockMvc.perform(delete("/products/1")<span class="hl">.with(jwt())</span>)
+       .andExpect(status().isForbidden());
+
+// quan_ly_xoa_duoc
+mockMvc.perform(delete("/products/1")
+                <span class="hl">.with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))</span>)
+       .andExpect(status().isNoContent());</code></pre>
+<ul>
+  <li><code>.with(jwt())</code>: "request này có một token hợp lệ". Đủ cho <code>authenticated()</code>.</li>
+  <li><code>.authorities(...)</code>: chọn quyền của token. Viết đúng tên quyền mà chain kiểm tra: <code>SCOPE_ADMIN</code> (bài 43), không phải <code>ADMIN</code>.</li>
+</ul>
+<div class="expect"><pre><code>[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+
+<h2>4 · Bước 3: test này có thật sự canh giữ quy tắc?</h2>
+<p>Bài học từ test "xanh nhầm": xanh chưa đủ, phải xanh <em>vì đúng lý do</em>. Cách kiểm tra đơn giản nhất: cố tình phá code, xem test có đỏ không. Tạm xóa dòng này trong <code>SecurityConfig</code>:</p>
+<pre><code>.requestMatchers(HttpMethod.DELETE, "/products/**").hasAuthority("SCOPE_ADMIN")</code></pre>
+<div class="expect"><pre><code>[ERROR]   ProductControllerTest.khach_khong_xoa_duoc:49 Status expected:&lt;403&gt; but was:&lt;<span class="hl">404</span>&gt;
+[ERROR] Tests run: 5, Failures: 1, Errors: 0, Skipped: 0</code></pre></div>
+<p>Đỏ đúng chỗ. Không còn quy tắc, <code>khach</code> lọt qua tới controller; service giả (<code>@MockitoBean</code>) mặc định trả <code>false</code> cho <code>delete</code>, nên controller trả 404. Test này canh giữ quy tắc thật. Nhớ thêm lại dòng vừa xóa. (Cách "phá code để kiểm tra test" có tên chính thức là <em>mutation testing</em>.)</p>
+
+<div class="remember"><strong>Mỗi quy tắc bảo mật nên có ít nhất hai test:</strong> một người <em>được</em> (204), một người <em>không được</em> (403). Chỉ test đường "được" thì xóa quy tắc đi test vẫn xanh. Chỉ test đường "không được" thì có thể xanh nhầm vì lý do khác (như CSRF ở bước 1).</div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@WebMvcTest</code> không quét <code>@Configuration</code> của bạn → test chạy với Security mặc định. Sửa: <code>@Import(SecurityConfig.class)</code>.</li>
+  <li><code>.with(jwt())</code>: request mang token giả hợp lệ (<code>sub=user</code>, <code>scope=read</code>).</li>
+  <li><code>.with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))</code>: chọn quyền.</li>
+  <li>Test xanh vì sai lý do là có thật. Phá thử code để chắc test đỏ khi quy tắc biến mất.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q44"></div>
+<script type="application/json" id="q44">[
+ {"q":"Chưa có <code>@Import</code>, GET (đã <code>permitAll</code>) trong <code>@WebMvcTest</code> nhận 401. Vì sao?",
+  "options":["MockMvc không hỗ trợ method GET","Service giả trả về danh sách rỗng","SecurityConfig không được nạp vào test","Token giả mặc định đã hết hạn"],
+  "answer":2,"why":"<code>@WebMvcTest</code> chỉ quét controller, advice, filter…; <code>@Configuration</code> thường bị bỏ qua, nên Security mặc định (mọi URL cần đăng nhập) được dùng."},
+ {"q":"Test <code>khach_khong_xoa_duoc</code> xanh dù chưa giả lập user nào. 403 đó đến từ đâu?",
+  "options":["Từ CSRF đang bật mặc định","Từ quy tắc chỉ ADMIN được xóa","Từ service giả trả về false","Từ jwt() mặc định có scope read"],
+  "answer":0,"why":"Không có <code>SecurityConfig</code> nên CSRF đang bật; DELETE thiếu token CSRF → 403. Xanh vì sai lý do."},
+ {"q":"Chain yêu cầu <code>hasAuthority(\"SCOPE_ADMIN\")</code>. Quyền nào phải đặt cho <code>jwt().authorities(...)</code> trong test quản lý?",
+  "options":["ADMIN","ROLE_ADMIN","SCOPE_ADMIN","SCOPE_read"],
+  "answer":2,"why":"Tên quyền phải khớp đúng chuỗi chain kiểm tra. <code>jwt()</code> mặc định chỉ có <code>SCOPE_read</code>."},
+ {"q":"Xóa quy tắc DELETE trong config, test của <code>khach</code> đỏ với <code>expected 403 but was 404</code>. Điều đó chứng tỏ gì?",
+  "options":["Controller đang có lỗi cần sửa","Test đang canh giữ đúng quy tắc","Service giả bị cấu hình sai","CSRF lại được bật trở lại"],
+  "answer":1,"why":"Phá quy tắc → test đỏ: test phụ thuộc thật vào quy tắc đó. 404 vì mock <code>delete</code> mặc định trả <code>false</code>."},
+ {"q":"<em>(Ôn bài 43)</em> Sửa claim <code>scope</code> trong payload của một JWT thật rồi gửi lên server. Kết quả?",
+  "options":["403 insufficient_scope","401 Invalid signature","201 Created thành công","401 Jwt expired at"],
+  "answer":1,"why":"Chữ ký tính từ header + payload + khóa bí mật; payload đổi thì chữ ký không khớp."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Viết thêm một test dùng <code>@SpringBootTest</code> + <code>@AutoConfigureMockMvc</code> (bài 28): gửi <code>header("Authorization", "Bearer abc.def.ghi")</code> tới <code>POST /products</code> và mong đợi 401. Câu hỏi: vì sao test này <em>không</em> dùng <code>.with(jwt())</code>, và nó kiểm tra được điều gì mà <code>@WebMvcTest</code> + <code>jwt()</code> không kiểm tra được?</p>
+<p>Gửi output và câu trả lời vào chat; tôi chưa chạy phần này.</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-security/reference/servlet/test/mockmvc/oauth2.html">Spring Security Reference: Testing OAuth 2.0</a>, mục "Testing JWT Authentication". Kèm theo: <a href="https://docs.spring.io/spring-boot/3.5/reference/testing/spring-boot-applications.html#testing.spring-boot-applications.spring-mvc-tests">Spring Boot: Auto-configured Spring MVC Tests</a> (danh sách bean mà <code>@WebMvcTest</code> quét).</p>
+<p>Tra nhanh: <a href="../reference/testing.html">Cheat sheet Test</a> · <a href="../reference/security.html">Cheat sheet Security</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@WithMockUser</code> khác <code>jwt()</code> thế nào?", "vì sao MockMvc không đổi 403 thành 401 như server thật?", "có công cụ mutation testing tự động cho Java không?"</p>
+
+<div class="footer-nav"><a href="0043-jwt.html">← Bài 43: JWT</a><a href="0045-moc-6-khoa-shop.html">Mốc 6: Khóa shop →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

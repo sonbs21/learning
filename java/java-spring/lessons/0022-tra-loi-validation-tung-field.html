@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 22 · Báo lỗi từng field</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Báo lỗi validation cho từng field</h1>
+<p class="subtitle">Bài 22 · Ghép bài 20 với bài 21: bắt <code>MethodArgumentNotValidException</code> và trả về "field nào sai, sai vì sao" cho client</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0020-validation-voi-valid.html">bài 20</a>, <a href="0021-rest-controller-advice.html">bài 21</a></span><span>Thư mục thực hành: <code>lab/l0022</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 20 và 21:</strong> <code>@Valid</code> không đạt thì Spring ném exception gì? Câu <code>message</code> bạn viết trong annotation hiện ở đâu?
+<details><summary>Xem lại</summary><p><code>MethodArgumentNotValidException</code>, và Spring tự trả <code>400</code>. Câu thông báo chỉ có trong <strong>log</strong>, body chỉ ghi "Bad Request". Bài 21 đã học cách tự viết body lỗi bằng <code>@ExceptionHandler</code>. Bài này áp dụng cách đó cho lỗi validation.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Bắt lỗi validation trong <code>@RestControllerAdvice</code>.</li>
+  <li>Lấy danh sách field sai và thông báo của từng field.</li>
+  <li>Trả về JSON dạng <code>{"error":"…","fields":{"name":"…","price":"…"}}</code>, để form trên app hiện lỗi ngay dưới từng ô.</li>
+</ul>
+
+<h2>1 · Vì sao cần lỗi theo từng field?</h2>
+<div class="analogy"><p>Bạn nộp một tờ đơn sai hai chỗ. Nhân viên A trả lại và nói "đơn không hợp lệ". Bạn phải tự dò xem sai ở đâu. Nhân viên B khoanh đỏ đúng hai ô: <em>"Họ tên: để trống. Ngày sinh: sai dạng."</em> Sửa một lần là xong. API hiện tại của ta đang là nhân viên A. Bài này biến nó thành nhân viên B.</p></div>
+<p>Một app mobile có form "thêm sản phẩm" với hai ô: tên và giá. Nó cần biết lỗi thuộc ô nào để hiện chữ đỏ ngay dưới ô đó. Vì vậy response phải có cấu trúc: tên field → thông báo.</p>
+
+<h2>2 · Lab ở trạng thái đầu</h2>
+<p><code>lab/l0022</code> = lab bài 21 sau khi làm xong (advice có 3 handler: <code>IllegalArgumentException</code>, <code>NotFoundException</code>, <code>MethodArgumentTypeMismatchException</code>) + validation của bài 20 (<code>@NotBlank</code>, <code>@Positive</code> trên <code>NewProduct</code>, <code>@Valid</code> ở <code>create</code>).</p>
+<p><strong>Terminal 1:</strong> <code>cd lab/l0022 &amp;&amp; mvn -o -q spring-boot:run</code>. <strong>Terminal 2.</strong> <strong>Đoán trước:</strong> đã có advice rồi, body sẽ là <code>{"error":…}</code> chứ?</p>
+<pre><code>curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"","price":-5}'</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 400
+Content-Type: application/json
+
+<span class="bad-hl">{"timestamp":"...","status":400,"error":"Bad Request","path":"/products"}</span></code></pre></div>
+<p>Vẫn là body mặc định. Advice chỉ xử lý những loại exception có handler. <code>MethodArgumentNotValidException</code> không phải <code>IllegalArgumentException</code>, cũng không có nguyên nhân nào như vậy, nên không handler nào khớp. Spring xử lý theo kiểu mặc định. Lỗi validation vẫn chưa theo hình dạng <code>{"error":…}</code> của cửa hàng.</p>
+
+<h2>3 · Bên trong <code>MethodArgumentNotValidException</code></h2>
+<p>Exception này mang theo một <code>BindingResult</code>: kết quả kiểm tra, gồm danh sách lỗi. Mỗi lỗi của một field là một <code>FieldError</code>:<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html">[Spring docs: Validation]</a></p>
+<table>
+  <tr><th>Gọi</th><th>Trả về</th><th>Ví dụ</th></tr>
+  <tr><td><code>e.getBindingResult().getFieldErrors()</code></td><td>Danh sách <code>FieldError</code></td><td>2 phần tử</td></tr>
+  <tr><td><code>fieldError.getField()</code></td><td>Tên field</td><td><code>"price"</code></td></tr>
+  <tr><td><code>fieldError.getDefaultMessage()</code></td><td>Câu <code>message</code> bạn viết</td><td><code>"Giá phải lớn hơn 0"</code></td></tr>
+  <tr><td><code>fieldError.getRejectedValue()</code></td><td>Giá trị bị từ chối</td><td><code>-5</code></td></tr>
+</table>
+<p>Đây chính là những gì bạn đã đọc trong log ở bài 20 (<code>field 'price': rejected value [-5] … default message [Giá phải lớn hơn 0]</code>), giờ lấy được bằng code.</p>
+
+<h2>4 · Bước 1: viết handler</h2>
+<p>Tắt server. Tạo record cho hình dạng lỗi mới. Vẫn có <code>error</code> như <code>ErrorResponse</code>, thêm <code>fields</code>:</p>
+<pre><code>// ValidationErrorResponse.java
+import java.util.Map;
+
+public record ValidationErrorResponse(String error, Map&lt;String, String&gt; fields) {
+}</code></pre>
+<p>Thêm method vào <code>GlobalExceptionHandler</code> (nhớ các import ở đầu):</p>
+<pre><code>import java.util.LinkedHashMap;
+import java.util.Map;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+...
+<span class="hl">@ExceptionHandler(MethodArgumentNotValidException.class)</span>
+@ResponseStatus(HttpStatus.BAD_REQUEST)
+public ValidationErrorResponse handleValidation(MethodArgumentNotValidException e) {
+    Map&lt;String, String&gt; fields = new LinkedHashMap&lt;&gt;();
+    for (FieldError fieldError : <span class="hl">e.getBindingResult().getFieldErrors()</span>) {
+        fields.put(fieldError.getField(), fieldError.getDefaultMessage());
+    }
+    return new ValidationErrorResponse("Dữ liệu không hợp lệ", fields);
+}</code></pre>
+<p><code>Map</code> được Jackson viết thành một object JSON: mỗi key là một tên field. <code>LinkedHashMap</code> giữ đúng thứ tự <em>lúc thêm vào</em>.</p>
+
+<h2>5 · Bước 2: thử lại</h2>
+<p>Chạy lại server. <strong>Đoán trước</strong> body của từng lệnh:</p>
+<pre><code>curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"","price":-5}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ"}'
+curl -i -X POST http://localhost:8080/products -H 'Content-Type: application/json' -d '{"name":"Mũ","price":90000}'
+curl -i http://localhost:8080/products/99</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 400
+{"error":"Dữ liệu không hợp lệ","fields":{<span class="hl">"name":"Tên sản phẩm không được trống","price":"Giá phải lớn hơn 0"</span>}}
+
+HTTP/1.1 400
+{"error":"Dữ liệu không hợp lệ","fields":{"price":"Giá phải lớn hơn 0"}}
+
+HTTP/1.1 201
+{"id":3,"name":"Mũ","price":90000}
+
+HTTP/1.1 404
+{"error":"Không có sản phẩm 99"}</code></pre></div>
+<p>Mọi lỗi giờ đều có key <code>error</code>. Riêng lỗi validation có thêm <code>fields</code>. App mobile đọc <code>fields.price</code> để hiện chữ đỏ dưới ô giá.</p>
+<p>Gửi lệnh thứ nhất vài lần, bạn có thể thấy thứ tự đổi. Kết quả thật khi gửi 3 lần liên tiếp:</p>
+<div class="expect"><pre><code>{"error":"Dữ liệu không hợp lệ","fields":{"price":"Giá phải lớn hơn 0","name":"Tên sản phẩm không được trống"}}
+{"error":"Dữ liệu không hợp lệ","fields":{"name":"Tên sản phẩm không được trống","price":"Giá phải lớn hơn 0"}}
+{"error":"Dữ liệu không hợp lệ","fields":{"name":"Tên sản phẩm không được trống","price":"Giá phải lớn hơn 0"}}</code></pre></div>
+<p><code>LinkedHashMap</code> giữ đúng thứ tự mà validator <em>trả lỗi ra</em>, và thứ tự đó không cố định. Không sao cả: client đọc theo <strong>tên</strong> (<code>fields.price</code>), không đọc theo vị trí. Đừng viết code client (hay test) phụ thuộc vào thứ tự key trong một object JSON.</p>
+
+<div class="remember">Lỗi validation (bài 20) xảy ra trước controller. Lỗi nghiệp vụ (bài 13) xảy ra trong service. Cả hai giờ đều đi qua <strong>cùng một quầy</strong> (<code>@RestControllerAdvice</code>) và ra cùng một kiểu JSON. Đó là một API có lỗi "chuyên nghiệp".</div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Lỗi <code>@Valid</code> là <code>MethodArgumentNotValidException</code>. Không có handler cho nó thì vẫn ra body mặc định.</li>
+  <li><code>e.getBindingResult().getFieldErrors()</code> → mỗi <code>FieldError</code> có <code>getField()</code>, <code>getDefaultMessage()</code>, <code>getRejectedValue()</code>.</li>
+  <li>Trả <code>Map&lt;String, String&gt;</code> field → thông báo. Jackson viết thành object JSON.</li>
+  <li>Thứ tự lỗi không cố định. Client đọc theo tên field.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q22"></div>
+<script type="application/json" id="q22">[
+ {"q":"Advice có handler cho <code>IllegalArgumentException</code> và <code>NotFoundException</code>. Gửi dữ liệu sai <code>@Valid</code>. Body là gì?",
+  "options":["{\"error\":…} do handler đầu tiên trả","Body rỗng, chỉ có status 400","{\"error\":…} do Spring tự đoán","Body mặc định có timestamp, status"],
+  "answer":3,"why":"<code>MethodArgumentNotValidException</code> không khớp handler nào, nên Spring xử lý theo mặc định."},
+ {"q":"Lấy câu <code>message</code> của một field sai bằng cách nào?",
+  "options":["fieldError.getRejectedValue()","fieldError.getDefaultMessage()","e.getMessage() của exception","fieldError.getField() là đủ"],
+  "answer":1,"why":"<code>getDefaultMessage()</code> trả đúng câu trong <code>message = \"…\"</code>. <code>getRejectedValue()</code> là giá trị bị từ chối."},
+ {"q":"Vì sao client nên đọc <code>fields.price</code> thay vì \"phần tử đầu tiên của fields\"?",
+  "options":["Thứ tự lỗi có thể đổi giữa các lần","JSON không cho đọc theo vị trí","Map chỉ chứa được một phần tử","Spring luôn đặt price lên trước"],
+  "answer":0,"why":"Đã chạy thật: cùng một request, thứ tự <code>name</code>/<code>price</code> có lúc đổi."},
+ {"q":"Gửi <code>{\"name\":\"Mũ\"}</code> (thiếu price) tới endpoint có <code>@Valid</code> và handler mới. <code>fields</code> chứa gì?",
+  "options":["Cả name và price đều báo lỗi","Không có gì, vì name hợp lệ","Chỉ price: Giá phải lớn hơn 0","Chỉ name: Tên không được trống"],
+  "answer":2,"why":"Thiếu <code>price</code> thì nó là 0, và <code>@Positive</code> báo lỗi. <code>name</code> hợp lệ nên không có trong <code>fields</code>."},
+ {"q":"<em>(Ôn bài 20)</em> <code>update</code> (PUT) nhận <code>NewProduct</code> nhưng thiếu <code>@Valid</code>. Gửi dữ liệu sai thì handler mới có chạy không?",
+  "options":["Có, vì DTO đã có annotation","Không, vì không có kiểm tra nào chạy","Có, vì advice áp dụng mọi controller","Không, vì PUT không dùng được advice"],
+  "answer":1,"why":"Không có <code>@Valid</code> thì không kiểm tra, nên không có exception nào để advice bắt. Dữ liệu sai lọt qua."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Thêm luật "tên tối đa 20 ký tự" bằng <code>@Size(max = 20, message = "Tên tối đa 20 ký tự")</code> trên field <code>name</code> (giữ <code>@NotBlank</code>). <strong>Không</strong> sửa gì trong <code>GlobalExceptionHandler</code>.</p>
+<p><strong>Đoán trước</strong> body của:</p>
+<pre><code>{"name":"Áo thun cotton cao cấp nhập khẩu","price":0}
+{"name":"Áo thun cotton","price":200000}</code></pre>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<div class="expect"><pre><code>{"error":"Dữ liệu không hợp lệ","fields":{"price":"Giá phải lớn hơn 0","name":"Tên tối đa 20 ký tự"}} 400
+{"id":3,"name":"Áo thun cotton","price":200000} 201</code></pre></div>
+<p>Luật mới tự động hiện đúng chỗ, không phải sửa handler: handler đọc mọi <code>FieldError</code>, bất kể annotation nào sinh ra nó. Thêm luật chỉ cần thêm annotation.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"Vẽ (bằng chữ) đường đi của một request có giá âm: từ curl, qua những đâu, tới khi client nhận được JSON lỗi."</em></p>
+</div>
+
+<h2>9 · Tiếp theo: Mốc 3</h2>
+<div class="callout"><strong>Mốc 3: cửa hàng có lỗi "chuyên nghiệp".</strong> Áp dụng bài 20–22 vào <code>shop/</code>: validation trên <code>NewProduct</code> và <code>NewOrder</code>, exception riêng cho lỗi nghiệp vụ, một <code>@RestControllerAdvice</code> duy nhất, controller không còn <code>try/catch</code>. Đề và máy tự chấm: <a href="0023-moc-3-loi-chuyen-nghiep.html">Mốc 3</a>.</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html">Spring Framework Reference: Validation (Spring MVC)</a>. Ngắn, nói về <code>@Valid</code> và <code>MethodArgumentNotValidException</code>. Đọc thêm về <code>@ExceptionHandler</code>: <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-exceptionhandler.html">Exceptions</a>.</p>
+<p>Tra nhanh: <a href="../reference/errors.html">Cheat sheet validation và lỗi</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "một field sai hai luật thì sao?", "<code>ProblemDetail</code> của Spring có thay được record này không?", "viết test cho advice thế nào?"</p>
+
+<div class="footer-nav"><a href="0021-rest-controller-advice.html">← Bài 21: Xử lý lỗi tập trung</a><a href="0023-moc-3-loi-chuyen-nghiep.html">Mốc 3: Lỗi chuyên nghiệp →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

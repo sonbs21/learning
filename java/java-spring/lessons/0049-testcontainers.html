@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 49 · Testcontainers</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Test trên PostgreSQL thật, không cần tự bật database: Testcontainers</h1>
+<p class="subtitle">Bài 49 · Mỗi lần chạy test, một PostgreSQL mới được tạo trong Docker, dùng xong tự dọn</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0048-datajpatest.html">bài 48</a> (<code>@DataJpaTest</code>), <a href="0047-postgresql-docker.html">bài 47</a> (PostgreSQL, Docker)</span><span>Thư mục thực hành: <code>lab/l0049</code> (1 terminal) · cần Docker</span></div>
+
+<div class="callout"><strong>Ôn bài 47–48:</strong> <code>@DataJpaTest</code> chạy trên database nào? Và bài 47 đã chỉ ra khác biệt nào giữa H2 và PostgreSQL?
+<details><summary>Xem lại</summary><p><code>@DataJpaTest</code> thay database bằng H2 in-memory. Bài 47: câu SQL hỏi tên bảng <code>'PRODUCT'</code> chạy đúng trên H2 nhưng trả rỗng trên PostgreSQL (chữ thường). Nghĩa là: test xanh trên H2 chưa chắc đúng trên production. <code>lab/l0049</code> là điểm cuối bài 48: app dùng H2, có <code>ProductRepositoryTest</code> 3 test.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Chạy test repository trên PostgreSQL thật bằng Testcontainers.</li>
+  <li>Giải thích <code>@Testcontainers</code>, <code>@Container</code>, <code>@ServiceConnection</code> mỗi cái làm gì.</li>
+  <li>Biết khi nào đáng trả giá chậm hơn để đổi lấy database giống production.</li>
+</ul>
+
+<h2>1 · Vấn đề: hai lựa chọn đều dở</h2>
+<ul>
+  <li><strong>Test trên H2</strong> (bài 48): nhanh, nhưng không phải database thật. Lỗi kiểu bài 47 lọt qua.</li>
+  <li><strong>Test trên PostgreSQL tự bật</strong> (<code>docker run</code> như bài 47): đúng database, nhưng ai chạy test cũng phải nhớ bật trước, cổng phải trống, dữ liệu cũ còn sót lại, máy CI cũng phải làm y như vậy.</li>
+</ul>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Testcontainers</strong>: thư viện Java điều khiển Docker từ trong test. Test cần PostgreSQL thì thư viện tạo một container mới, đợi nó sẵn sàng, đưa thông tin kết nối cho test, và xóa container khi xong. Spring Boot tích hợp sẵn qua <code>@ServiceConnection</code>: container được khai báo thì Boot tự dùng nó làm datasource.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/testcontainers.html#testing.testcontainers.service-connections">[Spring Boot: Service Connections]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để có database thật mà không cần ai bật tay: mỗi lần chạy là một database sạch, cổng ngẫu nhiên nên không đụng nhau, chạy y hệt trên máy bạn và máy CI.</dd>
+  <dt>Dùng khi</dt><dd>Test tầng repository/tích hợp mà kết quả phụ thuộc database thật: SQL tự viết, native query, ràng buộc, migration Flyway.</dd>
+  <dt>Không dùng khi</dt><dd>Máy chạy test không có Docker. Unit test và <code>@WebMvcTest</code>: không đụng database, không cần.</dd>
+</dl>
+
+<h2>2 · Bước 1: dependency</h2>
+<p>Thêm vào <code>pom.xml</code> (mọi phiên bản do Spring Boot quản lý). Hai cái đầu cho app nói chuyện được với PostgreSQL (như bài 47), ba cái sau chỉ cho test:</p>
+<pre><code>&lt;dependency&gt;&lt;groupId&gt;org.postgresql&lt;/groupId&gt;&lt;artifactId&gt;postgresql&lt;/artifactId&gt;&lt;scope&gt;runtime&lt;/scope&gt;&lt;/dependency&gt;
+&lt;dependency&gt;&lt;groupId&gt;org.flywaydb&lt;/groupId&gt;&lt;artifactId&gt;flyway-database-postgresql&lt;/artifactId&gt;&lt;/dependency&gt;
+&lt;dependency&gt;&lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;&lt;artifactId&gt;<span class="hl">spring-boot-testcontainers</span>&lt;/artifactId&gt;&lt;scope&gt;test&lt;/scope&gt;&lt;/dependency&gt;
+&lt;dependency&gt;&lt;groupId&gt;org.testcontainers&lt;/groupId&gt;&lt;artifactId&gt;<span class="hl">postgresql</span>&lt;/artifactId&gt;&lt;scope&gt;test&lt;/scope&gt;&lt;/dependency&gt;
+&lt;dependency&gt;&lt;groupId&gt;org.testcontainers&lt;/groupId&gt;&lt;artifactId&gt;<span class="hl">junit-jupiter</span>&lt;/artifactId&gt;&lt;scope&gt;test&lt;/scope&gt;&lt;/dependency&gt;</code></pre>
+
+<h2>3 · Bước 2: test trên PostgreSQL</h2>
+<p>Tạo <code>ProductRepositoryPgTest.java</code> cạnh test cũ. Thân test chép từ bài 48; chỉ phần đầu là mới:</p>
+<pre><code>@DataJpaTest
+<span class="hl">@Testcontainers</span>
+class ProductRepositoryPgTest {
+
+    <span class="hl">@Container</span>
+    <span class="hl">@ServiceConnection</span>
+    static PostgreSQLContainer&lt;?&gt; postgres = new PostgreSQLContainer&lt;&gt;("postgres:16-alpine");
+
+    @Autowired ProductRepository products;
+
+    @Test
+    void tim_theo_ten_khong_phan_biet_hoa_thuong() { ... như bài 48 ... }
+
+    @Test
+    void sap_het_hang_xep_it_nhat_truoc() { ... như bài 48 ... }
+}</code></pre>
+<p>Import: <code>org.testcontainers.containers.PostgreSQLContainer</code>, <code>org.testcontainers.junit.jupiter.Container</code>, <code>org.testcontainers.junit.jupiter.Testcontainers</code>, <code>org.springframework.boot.testcontainers.service.connection.ServiceConnection</code>.</p>
+<ul>
+  <li><code>@Testcontainers</code> + <code>@Container</code>: JUnit extension bật container trước khi test chạy. Field <code>static</code> → một container dùng chung cho cả class; <em>"container instances are stopped after the test class has run (for static fields)"</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/reference/testing/testcontainers.html#testing.testcontainers.junit-extension">[Spring Boot: Using the JUnit Extension]</a></li>
+  <li><code>@ServiceConnection</code>: Boot đọc URL, user, mật khẩu từ container và dùng làm datasource. Bạn không viết dòng cấu hình nào.</li>
+</ul>
+<p>Chạy cả hai class test (lần đầu Docker có thể phải tải image, lâu hơn):</p>
+<pre><code>cd lab/l0049
+mvn -o test</code></pre>
+<div class="expect"><pre><code>... FlywayExecutor : Database: jdbc:h2:mem:07c91cfa-b5be-4371-b661-f898719e8c96 (H2 2.3)
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.681 s -- in dev.lab.ProductRepositoryTest
+... FlywayExecutor : Database: <span class="hl">jdbc:postgresql://localhost:32775/test</span>?loggerLevel=OFF (<span class="hl">PostgreSQL 16.14</span>)
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.818 s -- in dev.lab.ProductRepositoryPgTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0</code></pre></div>
+<p>Hai class, hai database: <code>ProductRepositoryTest</code> vẫn chạy trên H2 in-memory, còn <code>ProductRepositoryPgTest</code> chạy trên một PostgreSQL 16.14 thật, ở cổng <code>32775</code> do Docker chọn ngẫu nhiên (máy bạn sẽ khác). Flyway chạy cả 3 migration trên đó. Cả lệnh <code>mvn -o test</code> mất khoảng 11 giây ở máy tôi.</p>
+<p>Chạy <code>docker ps -a</code> sau khi test xong: không còn container nào của Testcontainers. Nó tự dọn.</p>
+
+<h2>4 · Vì sao không cần <code>@AutoConfigureTestDatabase</code>?</h2>
+<p>Bài 48 nói <code>@DataJpaTest</code> <em>thay</em> database bằng H2. Vậy sao ở đây nó không thay PostgreSQL? Tham số <code>replace</code> của <code>@AutoConfigureTestDatabase</code> mặc định là <code>NON_TEST</code>: <em>"Replace the DataSource bean unless it is auto-configured and connecting to a test database."</em><a class="cite" href="https://docs.spring.io/spring-boot/3.5/api/java/org/springframework/boot/test/autoconfigure/jdbc/AutoConfigureTestDatabase.Replace.html">[Javadoc: Replace.NON_TEST]</a> Datasource từ <code>@ServiceConnection</code> được coi là "database dành cho test", nên Boot giữ nguyên. Đã chạy thật: có hay không có <code>@AutoConfigureTestDatabase(replace = Replace.NONE)</code>, test đều chạy trên <code>jdbc:postgresql://…</code>. Bạn sẽ gặp dòng đó trong nhiều ví dụ; với Boot 3.5 và <code>@ServiceConnection</code> thì không bắt buộc.</p>
+
+<div class="remember"><strong>Đánh đổi:</strong> test trên PostgreSQL thật chậm hơn (container phải khởi động) và cần Docker. Cách thường gặp: unit test và <code>@WebMvcTest</code> chạy không database; test repository và test tích hợp chạy trên Testcontainers. Database của test càng giống production, càng ít bất ngờ khi deploy.</div>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Testcontainers tạo container thật cho mỗi lần chạy test, cổng ngẫu nhiên, tự dọn khi xong.</li>
+  <li><code>@Testcontainers</code> + <code>@Container static</code>: một container cho cả class.</li>
+  <li><code>@ServiceConnection</code>: Boot tự lấy URL/user/mật khẩu từ container làm datasource.</li>
+  <li><code>@DataJpaTest</code> không thay datasource đó (mặc định <code>Replace.NON_TEST</code>).</li>
+  <li>Cần Docker; chậm hơn H2; đổi lại là đúng database của production.</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q49"></div>
+<script type="application/json" id="q49">[
+ {"q":"<code>@ServiceConnection</code> trên field container làm gì?",
+  "options":["Tạo container PostgreSQL mới","Giữ container chạy sau khi test xong","Cho Boot dùng container làm datasource","Tắt Flyway khi chạy trong test"],
+  "answer":2,"why":"Boot đọc thông tin kết nối từ container và cấu hình datasource; bạn không viết URL nào."},
+ {"q":"Có <code>@DataJpaTest</code> và container <code>@ServiceConnection</code>, không có <code>@AutoConfigureTestDatabase</code>. Test chạy trên đâu?",
+  "options":["H2 in-memory, vì DataJpaTest luôn thay","PostgreSQL trong container Testcontainers","PostgreSQL spring-hoc-pg ở cổng 5440","Không chạy được, thiếu cấu hình URL"],
+  "answer":1,"why":"Mặc định <code>Replace.NON_TEST</code> giữ datasource dành cho test. Log thật: <code>jdbc:postgresql://localhost:32775/test</code>."},
+ {"q":"Field container khai báo <code>static</code> với <code>@Container</code>. Container sống bao lâu?",
+  "options":["Suốt cả class test, dừng khi class xong","Chỉ trong một method test rồi dừng","Mãi mãi, đến khi bạn tự xóa","Suốt cả lần chạy Maven, mọi class"],
+  "answer":0,"why":"Tài liệu: field static → dừng sau khi test class chạy xong; field không static → sau mỗi method."},
+ {"q":"Trường hợp nào <strong>không cần</strong> Testcontainers?",
+  "options":["Test native query viết cho PostgreSQL","Test migration Flyway trên database thật","Test ràng buộc khóa ngoại của bảng thật","Test controller với service giả @MockitoBean"],
+  "answer":3,"why":"<code>@WebMvcTest</code> với service giả không đụng database."},
+ {"q":"<em>(Ôn bài 48)</em> Lưu rồi <code>findById</code> ngay trong cùng test. Vì sao không thấy câu <code>select</code>?",
+  "options":["Vì H2 tự cache mọi câu truy vấn","Hibernate trả object đang giữ trong bộ nhớ","Vì findById không bao giờ chạy SQL","Vì test đã bị rollback từ trước"],
+  "answer":1,"why":"Persistence context của transaction giữ object vừa lưu. Cần <code>flush()</code> + <code>clear()</code> để có <code>select</code> thật."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Viết một test chứng minh bài 47 bằng Testcontainers: thêm vào repository một native query đếm số cột của bảng, ví dụ <code>@Query(value = "select count(*) from information_schema.columns where table_name = 'PRODUCT'", nativeQuery = true) long countColumns();</code>. Viết test mong đợi <code>4</code> và chạy trên cả H2 (<code>ProductRepositoryTest</code>) lẫn PostgreSQL (<code>ProductRepositoryPgTest</code>). Trước khi chạy, đoán: class nào xanh, class nào đỏ?</p>
+<p>Gửi output vào chat; tôi chưa chạy phần này. Câu hỏi kèm theo: <em>"Một đồng nghiệp chỉ chạy test trên H2 vì nhanh hơn. Bạn thuyết phục họ thế nào?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/reference/testing/testcontainers.html">Spring Boot Reference: Testcontainers</a>. Đọc các mục "Using the JUnit Extension" và "Service Connections"; mục "Importing Container Configuration Interfaces" chỉ cách dùng chung một container cho nhiều class test.</p>
+<p>Tra nhanh: <a href="../reference/testing.html">Cheat sheet Test</a> · <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "dùng chung một container cho cả <code>@SpringBootTest</code> thế nào?", "CI như GitHub Actions có chạy được Testcontainers không?", "container Ryuk là gì?"</p>
+
+<div class="footer-nav"><a href="0048-datajpatest.html">← Bài 48: @DataJpaTest</a><a href="0050-moc-7-postgresql.html">Mốc 7: Shop trên PostgreSQL →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

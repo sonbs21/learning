@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 1 · Vì sao cần Dependency Injection</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Vì sao class không nên tự <code>new</code> thứ nó cần?</h1>
+<p class="subtitle">Bài 1 · Dependency Injection bằng Java thuần, <em>chưa</em> có Spring</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: class, interface, constructor</span><span>Thư mục thực hành: <code>lab/l0001</code></span></div>
+
+<p>Toàn bộ Spring (REST API, database, security…) đứng trên <strong>một ý tưởng</strong>. Bài này chưa đụng tới Spring. Ta dùng Java thuần để thấy rõ <em>vấn đề</em> trước. Khi đã hiểu vấn đề, bài 2 sẽ cho thấy Spring giải quyết nó ra sao.</p>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Chỉ ra được 3 vấn đề khi một class tự <code>new</code> thứ nó cần.</li>
+  <li>Biết <em>dependency</em> là gì và <em>Dependency Injection</em> (DI) là gì.</li>
+  <li>Tự sửa một class theo kiểu DI và chạy được nó với 3 "linh kiện" khác nhau.</li>
+</ul>
+
+<div class="callout">
+  <strong>Khoá học này đi theo hai mạch.</strong> Các <em>bài khái niệm</em> (như bài này) dùng ví dụ nhỏ để bạn thấy tận mắt một cơ chế. Xen giữa là các <em>mốc dự án</em>: ta xây dần <strong>một</strong> backend cửa hàng online (sản phẩm, đơn hàng, khách hàng). <code>OrderService</code> trong bài này chính là hạt giống của dự án đó. Xem <a href="../reference/lo-trinh.html">lộ trình</a>.
+</div>
+
+<h2>1 · Bắt đầu bằng một câu chuyện</h2>
+
+<div class="analogy">
+<p>Bạn mua một chiếc <strong>đèn bàn</strong>. Có hai loại đèn:</p>
+<ul>
+  <li><strong>Đèn A:</strong> bóng đèn được <em>hàn chết</em> vào thân đèn. Muốn đổi sang bóng vàng, hay bóng cháy cần thay, thì phải đem cả cây đèn đi sửa.</li>
+  <li><strong>Đèn B:</strong> có một cái <em>đui xoáy</em> chuẩn. Bóng trắng, bóng vàng, bóng tiết kiệm điện… bóng nào đúng chuẩn đui là vặn vào được. Thân đèn không cần biết bóng của hãng nào.</li>
+</ul>
+<p>Ai cũng muốn mua đèn B. Trong code, ta cũng muốn class của mình giống đèn B.</p>
+</div>
+
+<p>Ghép câu chuyện với code:</p>
+<table>
+  <tr><th>Trong câu chuyện</th><th>Trong code</th></tr>
+  <tr><td>Thân đèn</td><td>Class làm việc chính, ví dụ <code>OrderService</code> (xử lý đặt hàng)</td></tr>
+  <tr><td>Bóng đèn</td><td>Thứ class đó <em>cần dùng</em> để làm việc, ví dụ bộ gửi tin nhắn</td></tr>
+  <tr><td>Bóng hàn chết</td><td>Class tự <code>new</code> thứ nó cần ngay bên trong</td></tr>
+  <tr><td>Đui xoáy chuẩn</td><td>Một <code>interface</code></td></tr>
+  <tr><td>Vặn bóng vào</td><td>Truyền object vào qua constructor</td></tr>
+</table>
+
+<p>Thứ mà một class cần dùng để làm việc gọi là <span class="term">dependency</span> (phụ thuộc). <code>OrderService</code> cần bộ gửi tin, nên bộ gửi tin là dependency của <code>OrderService</code>.</p>
+
+<h2>2 · Đèn A: class tự <code>new</code></h2>
+<p>Mở file <code>lab/l0001/Truoc.java</code>. Phần quan trọng là class <code>OrderService</code>:</p>
+<pre><code>class OrderService {
+    private final ConsoleEmailSender emailSender = <span class="bad-hl">new ConsoleEmailSender()</span>; // tự new
+
+    void placeOrder(String customer) {
+        System.out.println("Đã tạo đơn hàng cho " + customer);
+        emailSender.send(customer, "Cảm ơn bạn đã đặt hàng!");
+    }
+}</code></pre>
+<p>Chạy thử. Lệnh <code>java Truoc.java</code> vừa biên dịch vừa chạy luôn một file Java, không cần <code>javac</code> trước (có từ Java 11).</p>
+<pre><code>cd lab/l0001
+java Truoc.java</code></pre>
+<div class="expect"><pre><code>Đã tạo đơn hàng cho an@example.com
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!</code></pre></div>
+
+<p>Code chạy đúng. Vậy vấn đề ở đâu? Thử nghĩ tới 3 yêu cầu rất thật mà bạn sẽ gặp khi đi làm:</p>
+<ol>
+  <li><strong>"Chuyển sang gửi SMS đi em."</strong> Bạn phải <em>mở <code>OrderService</code> ra sửa</em>, dù logic đặt hàng không đổi chút nào. Bóng hàn chết, muốn đổi bóng phải sửa thân đèn.</li>
+  <li><strong>"Viết test cho <code>placeOrder</code> nhé."</strong> Mỗi lần chạy test là một lần gửi tin thật cho khách. Bạn không có cách nào thay bằng một bản giả, vì <code>OrderService</code> tự <code>new</code> bản thật bên trong.</li>
+  <li><strong>"Gửi email cần cấu hình mail server."</strong> Giờ <code>ConsoleEmailSender</code> cần một <code>MailConfig</code>, <code>MailConfig</code> lại cần thứ khác… và <code>OrderService</code> phải tự <code>new</code> cả chuỗi đó, dù nó chỉ muốn "gửi một tin".</li>
+</ol>
+<div class="remember">Gốc rễ của cả 3 vấn đề: <code>OrderService</code> <strong>vừa dùng, vừa tự quyết định và tự tạo</strong> thứ nó dùng.</div>
+
+<h2>3 · Đèn B: nhận từ bên ngoài</h2>
+<p>Sửa theo hai bước, đúng như cái đèn B:</p>
+<ol>
+  <li><strong>Làm cái đui chuẩn:</strong> tạo một <code>interface</code> mô tả <em>việc cần làm</em> ("gửi một tin"), không nói gửi bằng cách nào.</li>
+  <li><strong>Chừa chỗ vặn bóng:</strong> <code>OrderService</code> không <code>new</code> nữa, mà <em>nhận</em> bộ gửi tin qua constructor.</li>
+</ol>
+<p>Mở file <code>lab/l0001/Sau.java</code>:</p>
+<pre><code>interface MessageSender {                     // cái đui chuẩn
+    void send(String to, String message);
+}
+
+class OrderService {
+    private final MessageSender sender;
+
+    OrderService(<span class="hl">MessageSender sender</span>) {        // chừa chỗ vặn bóng
+        this.sender = sender;
+    }
+
+    void placeOrder(String customer) {
+        System.out.println("Đã tạo đơn hàng cho " + customer);
+        sender.send(customer, "Cảm ơn bạn đã đặt hàng!");
+    }
+}</code></pre>
+<p>Trong file còn có 3 "bóng đèn", cả 3 đều <code>implements MessageSender</code>: <code>ConsoleEmailSender</code> (in ra email), <code>SmsSender</code> (in ra SMS) và <code>FakeSender</code> (không gửi gì, chỉ ghi lại đã gửi cho ai, dùng để test).</p>
+<p>Hàm <code>main</code> lắp <code>OrderService</code> với từng bóng một:</p>
+<pre><code>OrderService a = new OrderService(new ConsoleEmailSender());
+OrderService b = new OrderService(new SmsSender());
+FakeSender fake = new FakeSender();
+OrderService c = new OrderService(fake);</code></pre>
+<p>Chạy:</p>
+<pre><code>java Sau.java</code></pre>
+<div class="expect"><pre><code>--- 1. Lắp với email ---
+Đã tạo đơn hàng cho an@example.com
+  [EMAIL] tới an@example.com: Cảm ơn bạn đã đặt hàng!
+--- 2. Lắp với SMS: OrderService không sửa dòng nào ---
+Đã tạo đơn hàng cho 0901234567
+  [SMS] tới 0901234567: Cảm ơn bạn đã đặt hàng!
+--- 3. Lắp với bản giả để kiểm tra (test) ---
+Đã tạo đơn hàng cho binh@example.com
+Bản giả đã nhận 1 tin: [binh@example.com]</code></pre></div>
+<p>Nhìn lại 3 vấn đề ở mục 2:</p>
+<table>
+  <tr><th>Vấn đề</th><th>Giờ thì sao</th></tr>
+  <tr><td>Đổi sang SMS</td><td>Truyền <code>new SmsSender()</code> vào. <code>OrderService</code> không sửa dòng nào.</td></tr>
+  <tr><td>Test không gửi tin thật</td><td>Truyền <code>FakeSender</code> vào, rồi kiểm tra nó đã "nhận" tin chưa.</td></tr>
+  <tr><td>Chuỗi cấu hình dài</td><td>Ai tạo bóng thì người đó lo cấu hình bóng. <code>OrderService</code> không cần biết.</td></tr>
+</table>
+
+<h2>4 · Đặt tên cho cách làm này</h2>
+<p>Cách viết ở mục 3 có tên riêng: <strong>Dependency Injection</strong>, dịch là "tiêm phụ thuộc". "Tiêm" ở đây chỉ có nghĩa là <em>đưa vào từ bên ngoài</em>.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>Dependency Injection (DI)</strong>: class chỉ <em>khai báo</em> thứ nó cần, thường là tham số của constructor. Một nơi <em>bên ngoài</em> tạo sẵn thứ đó rồi truyền vào. Class không tự <code>new</code> dependency của nó.</dd>
+  <dt>Sinh ra vì</dt><dd>Class tự <code>new</code> dependency thì bị trói vào một cài đặt cụ thể: muốn đổi phải sửa class, test không thay được bằng bản giả, và class phải tự lo cả chuỗi object phía sau.</dd>
+  <dt>Dùng khi</dt><dd>Với các object <em>làm dịch vụ</em>: gửi tin, đọc/ghi database, gọi API bên ngoài, tính tiền… Đó là những thứ có thể đổi cách làm, hoặc cần thay bằng bản giả khi test.</dd>
+  <dt>Không dùng khi</dt><dd>Với object <em>chứa dữ liệu</em>, tạo ra theo từng lần dùng: <code>new Order(...)</code>, <code>new ArrayList&lt;&gt;()</code>, một <code>record</code>. Những thứ này cứ <code>new</code> bình thường, không cần "tiêm".</dd>
+</dl>
+
+<h2>5 · Vấn đề còn lại: ai lắp ráp?</h2>
+<p>DI đẩy việc <code>new</code> ra ngoài class. "Bên ngoài" ở đây là hàm <code>main</code>. Với 4 class thì không sao. Nhưng app thật có <strong>hàng trăm</strong> class, và <code>main</code> sẽ trông thế này:</p>
+<pre><code>MailConfig mailConfig = new MailConfig("smtp.gmail.com", 587);
+MessageSender sender = new ConsoleEmailSender(mailConfig);
+DataSource db = new HikariDataSource(dbConfig);
+ProductRepository productRepo = new ProductRepository(db);
+OrderRepository orderRepo = new OrderRepository(db);
+PaymentClient payment = new MomoPaymentClient(httpClient, momoConfig);
+OrderService orderService = new OrderService(sender, orderRepo, productRepo, payment);
+// ... thêm 200 dòng nữa, và phải viết đúng thứ tự: cái nào cần trước thì new trước</code></pre>
+<p>Không ai muốn tự tay viết và giữ đúng thứ tự cho đống này. Ta cần một <strong>thợ lắp ráp</strong> tự động: nó tự biết class nào cần gì, tự tạo theo đúng thứ tự, rồi tự truyền vào.</p>
+<div class="remember">Thợ lắp ráp đó chính là <strong>Spring</strong>. Đó là chủ đề của <a href="0002-container-va-component.html">bài 2</a>.</div>
+
+<div class="callout"><strong>Câu phỏng vấn: "Dependency Injection là gì, lợi ích là gì?"</strong>
+<p><em>"DI là cách thiết kế mà class không tự tạo các dependency của nó, mà nhận chúng từ bên ngoài, thường qua constructor. Lợi ích: class phụ thuộc vào interface chứ không vào cài đặt cụ thể, nên đổi cài đặt không phải sửa class, và khi test có thể truyền bản giả vào."</em></p></div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><strong>Dependency</strong> = thứ một class cần dùng để làm việc.</li>
+  <li>Class tự <code>new</code> dependency → khó đổi, khó test, phải tự lo chuỗi object phía sau.</li>
+  <li><strong>DI</strong> = khai báo dependency qua constructor (kiểu là interface), để bên ngoài tạo rồi truyền vào.</li>
+  <li>Vấn đề còn lại: ai lắp ráp hàng trăm object? → Spring (bài 2).</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<p>Đừng kéo lên đọc lại. Nghĩ ra đáp án trong đầu trước rồi mới bấm. Việc phải cố nhớ lại chính là thứ giúp bạn nhớ lâu.</p>
+<div class="quiz" data-quiz="q1"></div>
+<script type="application/json" id="q1">[
+ {"q":"Trong câu chuyện cái đèn, <strong>interface</strong> <code>MessageSender</code> giống thứ gì?",
+  "options":["Bóng đèn màu vàng tiết kiệm điện","Cái đui xoáy theo chuẩn chung","Thân đèn chứa công tắc bật tắt","Người thợ đi lắp bóng cho khách"],
+  "answer":1,"why":"Interface là \"cái đui chuẩn\": nó chỉ nói <em>việc cần làm</em> (gửi tin). Cài đặt nào đúng chuẩn (email, SMS, bản giả) đều \"vặn vào\" được."},
+ {"q":"Vì sao class tự <code>new ConsoleEmailSender()</code> bên trong lại khó viết test?",
+  "options":["Không thay được bản thật bằng bản giả","Java không cho new bên trong field final","Test chạy chậm hơn khi có từ khoá new","Class đó không thể có hàm main riêng"],
+  "answer":0,"why":"Bản thật được tạo cứng bên trong class, nên test nào cũng dùng bản thật (gửi tin thật). Với DI, test truyền <code>FakeSender</code> vào."},
+ {"q":"Theo bài, trường hợp nào <strong>không</strong> cần dùng DI?",
+  "options":["Bộ gửi tin nhắn cho khách","Bộ đọc ghi đơn hàng vào database","Một đơn hàng mới new Order(...)","Bộ gọi API thanh toán Momo"],
+  "answer":2,"why":"<code>Order</code> là object <em>chứa dữ liệu</em>, tạo ra mỗi lần có đơn mới, nên cứ <code>new</code> bình thường. Ba cái còn lại là object làm dịch vụ."},
+ {"q":"Sau khi dùng DI, việc gì vẫn còn là vấn đề trong app lớn?",
+  "options":["OrderService vẫn phải sửa khi đổi SMS","Không thể truyền bản giả vào khi test","Interface không có cài đặt nào cụ thể","Ai tạo và lắp hàng trăm object theo thứ tự"],
+  "answer":3,"why":"DI đẩy việc <code>new</code> ra <code>main</code>. App lớn thì <code>main</code> thành đống lắp ráp khổng lồ. Spring sinh ra để làm thợ lắp ráp tự động."}
+]</script>
+
+<h2>8 · Thử thách nhỏ</h2>
+<div class="lab">
+<p>Trong <code>Sau.java</code>, thêm một bóng đèn mới là <code>ZaloSender</code> (in ra <code>[ZALO] tới ...</code>), rồi lắp nó vào một <code>OrderService</code> thứ tư trong <code>main</code>.</p>
+<p><strong>Trước khi làm, hãy đoán:</strong> bạn phải sửa class <code>OrderService</code> mấy dòng?</p>
+<details><summary>Xem đáp án</summary>
+<p><strong>Không dòng nào.</strong> Bạn chỉ thêm class <code>ZaloSender implements MessageSender</code> và một dòng <code>new OrderService(new ZaloSender())</code> trong <code>main</code>. Đây chính là lợi ích của DI: thêm cách làm mới mà không sửa code cũ.</p>
+</details>
+<p>Sau đó, trả lời trong chat với teacher (Claude), bằng lời của bạn và không nhìn lại bài: <em>"Dependency Injection giải quyết vấn đề gì?"</em> (2–3 câu). Mình sẽ đọc và chỉ ra chỗ còn hổng.</p>
+</div>
+
+<details class="deep"><summary>Đào sâu: còn cách tiêm nào khác ngoài constructor?</summary>
+<p>Có hai cách khác: tiêm qua <em>setter</em> (<code>setSender(...)</code>) và tiêm thẳng vào <em>field</em>. Team Spring khuyên dùng constructor cho dependency bắt buộc, vì object luôn được tạo ra ở trạng thái đầy đủ (không thể quên truyền), và field có thể là <code>final</code>.<a class="cite" href="https://docs.spring.io/spring-framework/reference/core/beans/dependencies/factory-collaborators.html">[Spring docs: Dependency Injection]</a> Khoá này chỉ dùng constructor.</p>
+</details>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-framework/reference/core/beans/dependencies/factory-collaborators.html">Spring Framework Reference: Dependency Injection</a>. Đọc 3 đoạn đầu. Đây là định nghĩa gốc do team Spring viết, và giờ bạn đã đủ nền để hiểu.</p>
+<p>Tra nhanh: <a href="../reference/ioc-di.html">Cheat sheet IoC, DI &amp; Bean</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+
+<p class="ask">Chỗ nào chưa hiểu, dù nhỏ nhất, cứ hỏi teacher (Claude) ngay. Ví dụ: "sao không truyền thẳng <code>ConsoleEmailSender</code> mà phải qua interface?", hay "<code>java Sau.java</code> khác gì <code>javac</code> rồi <code>java</code>?" Không có câu hỏi nào là ngớ ngẩn.</p>
+
+<div class="footer-nav"><a href="../reference/lo-trinh.html">← Lộ trình</a><a href="0002-container-va-component.html">Bài 2: Container và @Component →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

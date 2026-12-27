@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 32 · LAZY và LazyInitializationException</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1><code>FetchType.LAZY</code> và <code>LazyInitializationException</code></h1>
+<p class="subtitle">Bài 32 · Khi Hibernate đưa bạn một "sản phẩm giả" thay vì sản phẩm thật, và giả đó hết hạn ngoài transaction</p>
+<div class="meta"><span>~25 phút</span><span>Cần biết: <a href="0024-quan-he-many-to-one.html">bài 24</a>, <a href="0030-transactional.html">bài 30</a>, <a href="0031-bay-self-invocation.html">bài 31</a></span><span>Thư mục thực hành: <code>lab/l0032</code> (1 terminal)</span></div>
+
+<div class="callout"><strong>Ôn bài 31:</strong> <code>getClass()</code> của bean có <code>@Transactional</code> in ra gì, và vì sao?
+<details><summary>Xem lại</summary><p><code>dev.lab.OrderService$$SpringCGLIB$$0</code>: một proxy Spring sinh ra bọc object gốc. Bài này gặp một proxy khác, lần này do <em>Hibernate</em> tạo, đứng thay cho một entity chưa được đọc từ database.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết <code>EAGER</code> và <code>LAZY</code> khác nhau thế nào khi nhìn vào câu SQL.</li>
+  <li>Tái hiện được <code>LazyInitializationException</code> và đọc hiểu thông báo lỗi.</li>
+  <li>Sửa theo hai cách: đọc trong transaction, hoặc lấy kèm bằng <code>@EntityGraph</code>.</li>
+</ul>
+
+<h2>1 · Bước 1: mặc định là EAGER</h2>
+<p><code>lab/l0032</code> giống bài 24: <code>Order</code> có <code>@ManyToOne Product product</code>. <code>App.java</code> đọc một đơn hàng bằng <code>findById</code> (không có transaction bao quanh), rồi lần lượt hỏi class, id và tên của sản phẩm.</p>
+<pre><code>cd lab/l0032
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>--- 1. Đọc đơn hàng bằng findById
+Hibernate: select o1_0.id,p1_0.id,p1_0.name,o1_0.quantity from orders o1_0 <span class="hl">left join product</span> p1_0 on p1_0.id=o1_0.product_id where o1_0.id=?
+--- 2. Class của order.getProduct(): dev.lab.Product
+--- 3. Id sản phẩm: 1
+--- 4. Tên sản phẩm:
+Áo thun
+--- 5. Gọi service.describe()
+Hibernate: select ... left join product ...
+2 x Áo thun</code></pre></div>
+<p>Giống hệt bài 24: một câu có <code>left join</code>, lấy sản phẩm ngay cùng lúc với đơn hàng. Đó là vì <code>@ManyToOne</code> mặc định là <code>FetchType.EAGER</code> ("lấy ngay").<a class="cite" href="https://javadoc.io/static/jakarta.persistence/jakarta.persistence-api/3.1.0/jakarta.persistence/jakarta/persistence/ManyToOne.html">[Jakarta Persistence: @ManyToOne, fetch Default: FetchType.EAGER]</a></p>
+
+<h2>2 · Bước 2: chuyển sang LAZY</h2>
+<div class="analogy"><p>Bạn đặt một cuốn sách ở thư viện. EAGER: thủ thư mang cả cuốn sách ra ngay. LAZY: thủ thư đưa bạn một <strong>phiếu mượn</strong> có ghi mã sách. Cần đọc nội dung thì cầm phiếu quay lại quầy, thủ thư mới vào kho lấy. Nhưng nếu thư viện <em>đã đóng cửa</em> khi bạn quay lại, phiếu chỉ là mảnh giấy: bạn biết mã sách, không đọc được gì.</p></div>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>FetchType.LAZY</code>: khi đọc đơn hàng, <em>chưa</em> đọc sản phẩm. Hibernate đặt vào field <code>product</code> một <span class="term">proxy</span> (object giả, cùng kiểu <code>Product</code>) chỉ biết id. Lần đầu bạn hỏi thứ gì khác ngoài id, proxy mới gửi câu <code>select</code> để lấy sản phẩm thật.</dd>
+  <dt>Sinh ra vì</dt><dd>Không phải lúc nào cũng cần dữ liệu liên kết. Lấy ngay mọi thứ (EAGER) là kéo thêm dữ liệu thừa, và EAGER không tắt được theo từng truy vấn. Tài liệu Hibernate khuyên: <em>"statically mark all associations lazy and … use dynamic fetching strategies for eagerness"</em>.<a class="cite" href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#fetching">[Hibernate: Fetching]</a></dd>
+  <dt>Dùng khi</dt><dd>Gần như mọi quan hệ. Rồi chỗ nào cần dữ liệu liên kết thì lấy kèm một cách tường minh (<code>@EntityGraph</code>, bài 25).</dd>
+  <dt>Cẩn thận khi</dt><dd>Đụng tới dữ liệu liên kết <em>sau khi</em> transaction đã đóng: proxy không còn cách nào lấy dữ liệu.</dd>
+</dl>
+<p>Sửa <code>Order.java</code>:</p>
+<pre><code>import jakarta.persistence.FetchType;
+...
+    <span class="hl">@ManyToOne(fetch = FetchType.LAZY)</span>
+    private Product product;</code></pre>
+<p><strong>Đoán trước:</strong> câu SQL ở bước 1 còn <code>left join</code> không? Bước 2, 3, 4 in gì?</p>
+<div class="expect"><pre><code>--- 1. Đọc đơn hàng bằng findById
+Hibernate: select o1_0.id,o1_0.product_id,o1_0.quantity from orders o1_0 where o1_0.id=?     ← không join
+--- 2. Class của order.getProduct(): <span class="hl">dev.lab.Product$HibernateProxy</span>
+--- 3. Id sản phẩm: 1
+--- 4. Tên sản phẩm:
+LỖI <span class="bad-hl">LazyInitializationException: Could not initialize proxy [dev.lab.Product#1] - no session</span>
+--- 5. Gọi service.describe()
+Hibernate: select o1_0.id,o1_0.product_id,o1_0.quantity from orders o1_0 where o1_0.id=?
+LỖI LazyInitializationException: Could not initialize proxy [dev.lab.Product#1] - no session</code></pre></div>
+<p>Đọc từng dòng:</p>
+<ul>
+  <li><strong>Bước 1</strong>: chỉ đọc bảng <code>orders</code>, lấy <code>product_id</code>. Không có sản phẩm nào được đọc.</li>
+  <li><strong>Bước 2</strong>: <code>Product$HibernateProxy</code>, chính là "phiếu mượn".</li>
+  <li><strong>Bước 3</strong>: id vẫn lấy được, vì proxy biết id (đọc từ cột <code>product_id</code>).</li>
+  <li><strong>Bước 4</strong>: hỏi tên thì proxy cần vào database. Thông báo lỗi dịch ra: <em>"Không khởi tạo được proxy cho Product id 1: không có session"</em>. <span class="term">Session</span> (của Hibernate) sống trong transaction. <code>findById</code> tự mở một transaction ngắn rồi đóng ngay khi trả về, nên lúc bạn hỏi tên thì "thư viện đã đóng cửa".</li>
+  <li><strong>Bước 5</strong>: <code>describe()</code> trong service cũng hỏng, vì method đó không có <code>@Transactional</code>. <code>findById</code> và <code>getName()</code> nằm ở hai "lần mở cửa" khác nhau.</li>
+</ul>
+<div class="remember">Một mục trong MISSION là "nhìn <code>LazyInitializationException</code> là biết nguyên nhân". Nguyên nhân luôn là: <strong>đụng vào một quan hệ LAZY chưa được tải, khi transaction đã đóng</strong>.</div>
+
+<h2>3 · Sửa cách 1: đọc trong transaction</h2>
+<p>Đây là bài 30 áp dụng lại. Thêm <code>@Transactional</code> lên <code>describe</code> trong <code>OrderService</code>:</p>
+<pre><code><span class="hl">@Transactional</span>
+public String describe(Long orderId) {
+    Order order = orders.findById(orderId).orElseThrow();
+    return order.getQuantity() + " x " + order.getProduct().getName();
+}</code></pre>
+<div class="expect"><pre><code>--- 5. Gọi service.describe()
+Hibernate: select o1_0.id,o1_0.product_id,o1_0.quantity from orders o1_0 where o1_0.id=?
+Hibernate: <span class="hl">select p1_0.id,p1_0.name from product p1_0 where p1_0.id=?</span>      ← proxy tự đi lấy
+2 x Áo thun</code></pre></div>
+<p>Cả method nằm trong một transaction, session còn mở, nên proxy gửi câu <code>select</code> thứ hai và trả được tên. Bước 4 trong <code>App</code> vẫn lỗi, vì <code>App.main</code> không có transaction. Đúng như mong đợi: chỉ đọc quan hệ LAZY ở nơi có transaction.</p>
+<p>Lưu ý cái giá: 2 câu SQL thay vì 1. Làm vậy trong một vòng lặp qua danh sách đơn hàng là quay lại vấn đề N+1 của bài 25.</p>
+
+<h2>4 · Sửa cách 2: nói rõ "lấy kèm"</h2>
+<p>Nếu biết trước là sẽ cần sản phẩm, hãy lấy kèm ngay trong câu truy vấn, như bài 25. Thêm vào <code>OrderRepository</code>:</p>
+<pre><code><span class="hl">@EntityGraph(attributePaths = "product")</span>
+Optional&lt;Order&gt; findWithProductById(Long id);</code></pre>
+<p>Đây là derived query (bài 17): <code>findWithProductById</code> vẫn là "tìm theo <code>Id</code>", phần <code>WithProduct</code> giữa <code>find</code> và <code>By</code> chỉ để đặt tên cho dễ đọc. Đổi bước 1 trong <code>App</code> sang <code>orders.findWithProductById(orderId)</code>:</p>
+<div class="expect"><pre><code>--- 1. Đọc đơn hàng bằng findById
+Hibernate: select o1_0.id,p1_0.id,p1_0.name,o1_0.quantity from orders o1_0 <span class="hl">left join product</span> p1_0 on p1_0.id=o1_0.product_id where o1_0.id=?
+--- 2. Class của order.getProduct(): <span class="hl">dev.lab.Product</span>
+--- 3. Id sản phẩm: 1
+--- 4. Tên sản phẩm:
+Áo thun</code></pre></div>
+<p>(Dòng chữ "bằng findById" là nhãn cố định trong <code>App</code>, chưa đổi.) Một câu SQL, không có proxy, bước 4 chạy được dù không có transaction. Quan hệ vẫn khai báo LAZY; chỉ <em>truy vấn này</em> lấy kèm. Đó chính là lời khuyên của Hibernate ở trên: mặc định LAZY, lấy ngay khi cần một cách tường minh.</p>
+
+<details class="deep"><summary>Vì sao trong REST API (Mốc 2–4) bạn chưa gặp lỗi này?</summary>
+<p>Vì hai lý do. Một: <code>@ManyToOne</code> trong <code>shop/</code> đang là EAGER mặc định. Hai: app web của Spring Boot bật sẵn <code>spring.jpa.open-in-view</code>, giữ session mở suốt một request, kể cả lúc Jackson đọc getter để tạo JSON. Bạn đã thấy dòng WARN về nó từ bài 18: <em>"spring.jpa.open-in-view is enabled by default. Therefore, database queries may be performed during view rendering"</em>. Nó che lỗi <code>LazyInitializationException</code>, nhưng đổi lại có thể tạo ra những câu SQL không ai ngờ trong lúc tạo JSON. Hỏi teacher nếu muốn thử tắt nó trong <code>shop/</code>.</p>
+</details>
+
+<h2>5 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>@ManyToOne</code> mặc định EAGER: luôn <code>left join</code>. Thêm <code>fetch = FetchType.LAZY</code>: chỉ đọc cột khoá ngoại, đặt proxy vào field.</li>
+  <li>Proxy biết id; hỏi field khác thì nó gửi <code>select</code>, nhưng chỉ khi session (transaction) còn mở.</li>
+  <li><code>LazyInitializationException … no session</code> = đụng quan hệ LAZY chưa tải, ngoài transaction.</li>
+  <li>Sửa: đọc trong method <code>@Transactional</code> (thêm 1 câu SQL), hoặc lấy kèm bằng <code>@EntityGraph</code> (1 câu có join).</li>
+</ol>
+</div>
+
+<h2>6 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q32"></div>
+<script type="application/json" id="q32">[
+ {"q":"Với <code>@ManyToOne(fetch = FetchType.LAZY)</code>, <code>findById</code> trên đơn hàng gửi câu SQL nào?",
+  "options":["Một câu có left join sang bảng product","Hai câu: một cho orders, một cho product","Không câu nào cho tới khi gọi getter","Một câu chỉ đọc bảng orders, có product_id"],
+  "answer":3,"why":"Log thật: <code>select o1_0.id,o1_0.product_id,o1_0.quantity from orders … where o1_0.id=?</code>, không join."},
+ {"q":"Ngoài transaction, vì sao <code>order.getProduct().getId()</code> chạy được còn <code>getName()</code> thì ném lỗi?",
+  "options":["getId được Spring cache sẵn từ trước","Proxy biết id nhờ cột product_id","getName là method private của Product","Hibernate chỉ cấm đọc kiểu String"],
+  "answer":1,"why":"Proxy được tạo từ giá trị cột khoá ngoại, nên biết id. Mọi field khác phải đọc từ database, và việc đó cần session."},
+ {"q":"Thông báo <code>Could not initialize proxy [dev.lab.Product#1] - no session</code> nghĩa là gì?",
+  "options":["Đụng quan hệ LAZY khi session đã đóng","Sản phẩm id 1 không tồn tại trong DB","Bảng product chưa được tạo khi khởi động","Product thiếu constructor rỗng cho JPA"],
+  "answer":0,"why":"Proxy cần session để đi lấy dữ liệu, nhưng transaction (và session) đã kết thúc."},
+ {"q":"Cách sửa nào lấy được tên sản phẩm chỉ với <strong>một</strong> câu SQL?",
+  "options":["Thêm @Transactional lên describe","Gọi getId() trước rồi mới getName()","Dùng @EntityGraph(attributePaths = \"product\")","Đổi Product thành một Java record"],
+  "answer":2,"why":"<code>@EntityGraph</code> thêm <code>left join</code> vào truy vấn. <code>@Transactional</code> cũng chạy được nhưng tốn câu <code>select</code> thứ hai."},
+ {"q":"<em>(Ôn bài 30)</em> <code>describe</code> không có <code>@Transactional</code>. <code>findById</code> và <code>getName()</code> bên trong nó có chung một transaction không?",
+  "options":["Không, findById tự mở rồi đóng ngay","Có, vì cùng nằm trong một method","Có, vì OrderService là một bean","Không, vì getName không phải repository"],
+  "answer":0,"why":"Không có transaction bao quanh thì mỗi lời gọi repository tự mở và đóng transaction riêng của nó."}
+]</script>
+
+<h2>7 · Thử thách</h2>
+<div class="lab">
+<p>Giữ <code>LAZY</code>, bỏ <code>@EntityGraph</code> (quay về <code>findById</code> ở bước 1). Trong <code>App</code>, ngay sau bước 1, thêm dòng <code>order.getProduct().getId();</code> rồi <code>System.out.println(order.getProduct().getName());</code>. Không thêm transaction nào.</p>
+<p><strong>Đoán trước:</strong> gọi <code>getId()</code> trước có "đánh thức" proxy để <code>getName()</code> chạy được không? Chạy rồi gửi output vào chat, kèm câu trả lời: <em>"Giải thích <code>LazyInitializationException</code> bằng ví dụ đời thường của riêng bạn (không dùng ví dụ thư viện), và nói bạn sẽ sửa nó thế nào trong một API trả danh sách đơn hàng."</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html#fetching">Hibernate User Guide: Fetching</a>. Đọc phần đầu và "Direct fetching vs entity queries". Bài viết dễ đọc hơn của chuyên gia Hibernate: <a href="https://vladmihalcea.com/the-best-way-to-handle-the-lazyinitializationexception/">Vlad Mihalcea: The best way to handle the LazyInitializationException</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "<code>@OneToMany</code> mặc định là LAZY hay EAGER?", "tắt <code>open-in-view</code> thì chuyện gì xảy ra?", "<code>join fetch</code> khác <code>@EntityGraph</code> thế nào?"</p>
+
+<div class="footer-nav"><a href="0031-bay-self-invocation.html">← Bài 31: Bẫy self-invocation</a><a href="0033-one-to-many-cascade.html">Bài 33: @OneToMany và cascade →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

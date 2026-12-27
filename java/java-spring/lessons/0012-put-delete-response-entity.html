@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 12 · Sửa và xoá</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Sửa và xoá sản phẩm: PUT, DELETE và ResponseEntity</h1>
+<p class="subtitle">Bài 12 · Hoàn thiện bộ bốn thao tác CRUD, và tự chọn status code ngay trong code</p>
+<div class="meta"><span>~35 phút</span><span>Cần biết: <a href="0010-rest-api-post-json.html">bài 10</a>, <a href="0011-request-param-loc-va-tim-kiem.html">bài 11</a></span><span>Thư mục thực hành: <code>lab/l0012</code> + 2 cửa sổ terminal</span></div>
+
+<div class="callout"><strong>Ôn bài 11:</strong> <code>GET /products/2</code> và <code>GET /products?maxPrice=2</code> khác nhau thế nào? Dùng annotation nào cho mỗi cái?
+<details><summary>Xem lại</summary><p><code>/products/2</code>: lấy <em>sản phẩm có mã 2</em>, dùng <code>@PathVariable</code>. <code>?maxPrice=2</code>: <em>lọc danh sách</em>, lấy sản phẩm có giá ≤ 2, dùng <code>@RequestParam</code>.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Viết endpoint sửa (<code>PUT</code>) và xoá (<code>DELETE</code>).</li>
+  <li>Dùng <code>ResponseEntity</code> để chọn status code tuỳ theo kết quả: 200, 204 hoặc 404.</li>
+  <li>Biết <code>PUT</code> thay <em>toàn bộ</em> sản phẩm, và giải thích được chữ "idempotent".</li>
+</ul>
+
+<h2>1 · Bốn việc với một danh sách</h2>
+<p>Với danh sách sản phẩm, cửa hàng cần làm đúng 4 việc. Người ta gọi tắt là <span class="term">CRUD</span>:</p>
+<table>
+  <tr><th>Chữ</th><th>Việc</th><th>HTTP method</th><th>Ví dụ</th><th>Đã học</th></tr>
+  <tr><td>C · Create</td><td>Tạo</td><td><code>POST</code></td><td><code>POST /products</code></td><td>bài 10</td></tr>
+  <tr><td>R · Read</td><td>Đọc</td><td><code>GET</code></td><td><code>GET /products/1</code></td><td>bài 9, 11</td></tr>
+  <tr><td>U · Update</td><td>Sửa</td><td><code>PUT</code></td><td><code>PUT /products/1</code></td><td><strong>bài này</strong></td></tr>
+  <tr><td>D · Delete</td><td>Xoá</td><td><code>DELETE</code></td><td><code>DELETE /products/1</code></td><td><strong>bài này</strong></td></tr>
+</table>
+<p>Để ý cột ví dụ: đường dẫn <code>/products/1</code> dùng cho cả đọc, sửa và xoá. Chỉ có <strong>method</strong> là khác. Đó là ý chính của REST (bài 9): đường dẫn nói <em>cái gì</em>, method nói <em>làm gì</em>.</p>
+
+<div class="analogy"><p>Bạn giữ một tủ hồ sơ có đánh số. <strong>PUT</strong> giống <em>rút tờ hồ sơ số 1 ra, bỏ đi, rồi đặt một tờ mới viết đầy đủ vào đúng ngăn số 1</em>. Tờ mới thiếu dòng nào thì dòng đó để trống, vì tờ cũ đã bị bỏ. <strong>DELETE</strong> giống <em>rút tờ số 1 ra và huỷ</em>. Mở ngăn số 1 lần nữa thì chỉ thấy ngăn trống.</p></div>
+
+<h2>2 · Vấn đề mới: status code phụ thuộc vào kết quả</h2>
+<p>Ở bài 10, <code>create</code> <em>luôn</em> trả 201, nên ta gắn cố định <code>@ResponseStatus(HttpStatus.CREATED)</code>. Nhưng với sửa và xoá, status thay đổi theo từng lần gọi:</p>
+<ul>
+  <li>Sửa sản phẩm số 1 (có tồn tại) → <code>200 OK</code> kèm sản phẩm mới.</li>
+  <li>Sửa sản phẩm số 99 (không có) → <code>404 Not Found</code>.</li>
+  <li>Xoá thành công → <code>204 No Content</code>: thành công, và không có gì để trả về.</li>
+</ul>
+<p>Annotation gắn cố định không làm được việc này. Ta cần chọn status <strong>bằng code</strong>, ngay trong method.</p>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>ResponseEntity&lt;T&gt;</code> là object đại diện cho <em>cả response</em>: status code, header, và body kiểu <code>T</code>. Method controller trả về nó thay vì trả thẳng object.<a class="cite" href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-methods/responseentity.html">[Spring docs: ResponseEntity]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Để chọn status (và header) theo kết quả lúc chạy, không phải gắn cố định từ trước.</dd>
+  <dt>Dùng khi</dt><dd>Status thay đổi theo kết quả (200 hoặc 404), hoặc response không có body (204).</dd>
+  <dt>Không dùng khi</dt><dd>Method luôn thành công với cùng một status. Khi đó trả thẳng object (200) hoặc dùng <code>@ResponseStatus</code> (201) cho gọn.</dd>
+</dl>
+<p>Các cách tạo hay dùng:</p>
+<table>
+  <tr><th>Code</th><th>Status</th><th>Body</th></tr>
+  <tr><td><code>ResponseEntity.ok(product)</code></td><td>200</td><td>product dạng JSON</td></tr>
+  <tr><td><code>ResponseEntity.noContent().build()</code></td><td>204</td><td>không có</td></tr>
+  <tr><td><code>ResponseEntity.notFound().build()</code></td><td>404</td><td>không có</td></tr>
+</table>
+<p><code>build()</code> nghĩa là "xong rồi, tạo response đi, không cần body".</p>
+
+<h2>3 · Xem code trong lab</h2>
+<p><code>lab/l0012</code> tiếp nối bài 10 (bỏ phần lọc của bài 11 cho gọn). App có sẵn 2 sản phẩm: áo thun (id 1) và quần jean (id 2).</p>
+
+<h3>① Service: sửa và xoá trong map</h3>
+<pre><code>public Optional&lt;Product&gt; update(Long id, String name, long price) {
+    Product updated = products.<span class="hl">computeIfPresent</span>(id, (key, old) -&gt; new Product(id, name, price));
+    return Optional.ofNullable(updated);
+}
+
+public boolean delete(Long id) {
+    return products.remove(id) != null;
+}</code></pre>
+<ul>
+  <li><code>computeIfPresent(id, ...)</code>: "nếu map <em>có</em> key này thì thay giá trị bằng kết quả của lambda, rồi trả về giá trị mới. Không có thì trả <code>null</code>". Việc kiểm tra và thay được làm trong <strong>một bước</strong>, nên hai request cùng lúc không giẫm lên nhau. Nhớ rằng service là singleton được nhiều thread dùng chung (bài 5, bài 10).<a class="cite" href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html#computeIfPresent(K,java.util.function.BiFunction)">[Javadoc]</a></li>
+  <li><code>Product</code> là record nên không sửa được. Ta tạo <code>new Product(...)</code> mới, cùng id, rồi đặt vào chỗ cũ, giống thay tờ hồ sơ.</li>
+  <li><code>remove(id)</code> trả về object vừa xoá, hoặc <code>null</code> nếu không có. So với <code>null</code> là biết đã xoá được hay chưa.</li>
+</ul>
+
+<h3>② Controller: PUT</h3>
+<pre><code><span class="hl">@PutMapping("/{id}")</span>
+public <span class="hl">ResponseEntity&lt;Product&gt;</span> update(@PathVariable Long id, @RequestBody NewProduct request) {
+    Optional&lt;Product&gt; updated = productService.update(id, request.name(), request.price());
+    if (updated.isEmpty()) {
+        return ResponseEntity.notFound().build();   // 404, không có body
+    }
+    return ResponseEntity.ok(updated.get());        // 200 + sản phẩm mới
+}</code></pre>
+<p>PUT dùng cả hai thứ đã học: <code>@PathVariable</code> (sửa <em>cái nào</em>) và <code>@RequestBody</code> (sửa <em>thành gì</em>). Body dùng lại DTO <code>NewProduct</code> của bài 10, vì client cũng không được đổi id.</p>
+
+<h3>③ Controller: DELETE</h3>
+<pre><code><span class="hl">@DeleteMapping("/{id}")</span>
+public <span class="hl">ResponseEntity&lt;Void&gt;</span> delete(@PathVariable Long id) {
+    if (productService.delete(id)) {
+        return ResponseEntity.noContent().build();  // 204
+    }
+    return ResponseEntity.notFound().build();       // 404
+}</code></pre>
+<p><code>Void</code> (chữ V hoa) nghĩa là "response này không bao giờ có body".</p>
+
+<h2>4 · Bước 1: sửa sản phẩm</h2>
+<p><strong>Terminal 1:</strong></p>
+<pre><code>cd lab/l0012
+mvn -o -q spring-boot:run</code></pre>
+<p><strong>Terminal 2.</strong> Đổi tên và giá của áo thun (id 1):</p>
+<pre><code>curl -i -X PUT http://localhost:8080/products/1 \
+     -H 'Content-Type: application/json' \
+     -d '{"name":"Áo thun cotton","price":180000}'</code></pre>
+<p><strong>Đoán trước:</strong> status nào? Body có id không?</p>
+<div class="expect"><pre><code><span class="hl">HTTP/1.1 200</span>
+Content-Type: application/json
+
+{"id":1,"name":"Áo thun cotton","price":180000}</code></pre></div>
+<p>Kiểm tra lại bằng GET:</p>
+<pre><code>curl -i http://localhost:8080/products/1</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 200
+...
+{"id":1,"name":"Áo thun cotton","price":180000}</code></pre></div>
+
+<h2>5 · Bước 2: sửa thứ không tồn tại</h2>
+<pre><code>curl -i -X PUT http://localhost:8080/products/99 \
+     -H 'Content-Type: application/json' -d '{"name":"X","price":1}'</code></pre>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 404</span>
+Content-Length: 0
+</code></pre></div>
+<p><code>Content-Length: 0</code>: body trống, đúng như <code>notFound().build()</code>. So với <code>GET /products/99</code>, vẫn dùng <code>ResponseStatusException</code> như bài 9:</p>
+<pre><code>curl -i http://localhost:8080/products/99</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 404
+Content-Type: application/json
+
+{"timestamp":"...","status":404,"error":"Not Found","path":"/products/99"}</code></pre></div>
+<p>Cùng là 404 nhưng có hai kiểu body. <strong>Ném exception</strong> thì Spring Boot tự viết body lỗi dạng JSON. <strong>Trả <code>ResponseEntity</code></strong> thì bạn quyết định toàn bộ, kể cả việc để trống. Cả hai cách đều đúng. Trong một dự án, nên chọn một kiểu và dùng thống nhất (mốc dự án sẽ bàn lại).</p>
+
+<h2>6 · Bước 3: xoá, rồi xoá lần nữa</h2>
+<pre><code>curl -i -X DELETE http://localhost:8080/products/2</code></pre>
+<div class="expect"><pre><code><span class="hl">HTTP/1.1 204</span>
+</code></pre></div>
+<p>Chỉ có một dòng status và không có body. Đó chính là "204 No Content".<a class="cite" href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/204">[MDN: 204]</a> <strong>Đoán trước:</strong> chạy lại <em>đúng</em> lệnh đó thì sao?</p>
+<div class="expect"><pre><code><span class="bad-hl">HTTP/1.1 404</span>
+Content-Length: 0
+</code></pre></div>
+<p>Quần jean đã bị xoá, lần thứ hai không còn gì để xoá. Xem danh sách:</p>
+<pre><code>curl -i http://localhost:8080/products</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 200
+...
+[{"id":1,"name":"Áo thun cotton","price":180000}]</code></pre></div>
+
+<h2>7 · Bước 4: PUT thay <em>toàn bộ</em></h2>
+<p>Gửi PUT chỉ có tên, không có giá:</p>
+<pre><code>curl -i -X PUT http://localhost:8080/products/1 \
+     -H 'Content-Type: application/json' -d '{"name":"Áo thun cotton"}'</code></pre>
+<p><strong>Đoán trước:</strong> giá vẫn là 180000 chứ?</p>
+<div class="expect"><pre><code>HTTP/1.1 200
+...
+{"id":1,"name":"Áo thun cotton",<span class="bad-hl">"price":0</span>}</code></pre></div>
+<p>Giá về 0. Code tạo <code>new Product(id, name, price)</code> từ body, mà body thiếu <code>price</code> nên Jackson cho nó giá trị 0 (bài 10). Tờ hồ sơ cũ đã bị bỏ đi. Đó là ý nghĩa của PUT: <strong>client gửi đầy đủ, server thay toàn bộ</strong>. Muốn "chỉ sửa giá" thì có method khác là <code>PATCH</code>, nhưng app của ta chưa có:</p>
+<pre><code>curl -i -X PATCH http://localhost:8080/products/1 -H 'Content-Type: application/json' -d '{"price":1}'</code></pre>
+<div class="expect"><pre><code>HTTP/1.1 405
+<span class="hl">Allow: PUT, DELETE, GET</span>
+...</code></pre></div>
+<p>Header <code>Allow</code> giờ liệt kê đủ 3 method mà <code>/products/1</code> nhận (bài 10 chỉ có <code>GET</code>).</p>
+
+<h2>8 · Idempotent: gọi một lần hay mười lần, kết quả như nhau</h2>
+<p>Thử gửi lệnh PUT ở bước 4 <strong>hai lần</strong>, rồi gửi lệnh POST sau đây <strong>hai lần</strong>:</p>
+<pre><code>curl -i -X POST http://localhost:8080/products \
+     -H 'Content-Type: application/json' -d '{"name":"Mũ","price":90000}'</code></pre>
+<div class="expect"><pre><code>PUT lần 1:  {"id":1,"name":"Áo thun cotton","price":0}
+PUT lần 2:  {"id":1,"name":"Áo thun cotton","price":0}     ← giống hệt, vẫn một sản phẩm
+
+POST lần 1: {"id":3,"name":"Mũ","price":90000}
+POST lần 2: {"id":4,"name":"Mũ","price":90000}             ← thêm một cái mũ nữa!</code></pre></div>
+
+<dl class="concept">
+  <dt>Là gì</dt><dd><span class="term">Idempotent</span>: gửi cùng một request nhiều lần thì <em>trạng thái trên server</em> giống như gửi một lần. <code>GET</code>, <code>PUT</code>, <code>DELETE</code> là idempotent. <code>POST</code> thì không.<a class="cite" href="https://developer.mozilla.org/en-US/docs/Glossary/Idempotent">[MDN: Idempotent]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Mạng chập chờn: client gửi request nhưng không nhận được trả lời, nên không biết server đã làm hay chưa. Với request idempotent, client cứ gửi lại mà không sợ hỏng dữ liệu.</dd>
+  <dt>Dùng khi</dt><dd>Quyết định có được tự động gửi lại (retry) một request hay không.</dd>
+  <dt>Không dùng khi</dt><dd>Đừng hiểu là "response giống nhau". DELETE lần 2 trả 404, khác lần 1 (204), nhưng trạng thái server vẫn như nhau: sản phẩm không còn. Nó vẫn idempotent.</dd>
+</dl>
+<p>Đây là lý do khi thanh toán, nút "Đặt hàng" (POST) thường bị khoá sau lần bấm đầu tiên: bấm hai lần là hai đơn hàng.</p>
+
+<h2>9 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>CRUD = POST / GET / PUT / DELETE trên cùng đường dẫn <code>/products/{id}</code>.</li>
+  <li><code>@PutMapping</code> = <code>@PathVariable</code> (cái nào) + <code>@RequestBody</code> (thành gì). PUT thay <strong>toàn bộ</strong>: thiếu field là mất giá trị cũ.</li>
+  <li><code>@DeleteMapping</code>, thành công trả <code>204 No Content</code>.</li>
+  <li><code>ResponseEntity</code> chọn status lúc chạy: <code>ok(x)</code>, <code>noContent().build()</code>, <code>notFound().build()</code>.</li>
+  <li>GET, PUT, DELETE là idempotent (gửi lại an toàn). POST thì không.</li>
+</ol>
+</div>
+
+<h2>10 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q12"></div>
+<script type="application/json" id="q12">[
+ {"q":"Sản phẩm số 1 có giá 180000. Gửi <code>PUT /products/1</code> với body <code>{\"name\":\"Áo mới\"}</code>. Giá sau đó là bao nhiêu?",
+  "options":["Vẫn là 180000 như trước","Báo lỗi 400 vì thiếu field","0, vì PUT thay toàn bộ","null, vì Jackson bỏ trống"],
+  "answer":2,"why":"PUT tạo sản phẩm mới hoàn toàn từ body. <code>price</code> kiểu <code>long</code> bị thiếu nên bằng 0."},
+ {"q":"Xoá thành công một sản phẩm. Status hợp lý nhất là gì?",
+  "options":["204 No Content","201 Created","404 Not Found","405 Method Not Allowed"],
+  "answer":0,"why":"Thành công và không có gì để trả về. <code>ResponseEntity.noContent().build()</code>."},
+ {"q":"Vì sao <code>update</code> trả về <code>ResponseEntity&lt;Product&gt;</code> chứ không dùng <code>@ResponseStatus</code>?",
+  "options":["ResponseEntity chạy nhanh hơn annotation","Annotation không dùng được cho PUT","Spring bắt buộc với method có PathVariable","Status là 200 hoặc 404 tuỳ kết quả"],
+  "answer":3,"why":"<code>@ResponseStatus</code> gắn cố định một status. Khi status phụ thuộc kết quả lúc chạy, cần chọn bằng code."},
+ {"q":"Gọi <code>DELETE /products/2</code> hai lần: lần đầu 204, lần sau 404. DELETE có idempotent không?",
+  "options":["Không, vì hai response khác nhau","Có, vì trạng thái server như nhau","Không, vì lần hai báo lỗi 404","Chỉ khi dùng ResponseEntity mà thôi"],
+  "answer":1,"why":"Idempotent xét <em>trạng thái server</em>: sau 1 lần hay 2 lần, sản phẩm 2 đều không còn. Response khác nhau không quan trọng."},
+ {"q":"<em>(Ôn bài 5)</em> Hai khách cùng gửi PUT vào cùng lúc. Có bao nhiêu object <code>ProductService</code> xử lý?",
+  "options":["Hai, mỗi request một object riêng","Hai, vì đó là bean kiểu prototype","Một, dùng chung cho mọi request","Không có, Spring gọi method tĩnh"],
+  "answer":2,"why":"Mặc định bean là singleton: một object, nhiều thread dùng chung. Vì vậy cần <code>computeIfPresent</code> (một bước) thay cho <code>containsKey</code> rồi <code>put</code> (hai bước)."}
+]</script>
+
+<h2>11 · Thử thách</h2>
+<div class="lab">
+<p>Viết lại <code>findById</code> cho thống nhất với <code>update</code> và <code>delete</code>: trả về <code>ResponseEntity&lt;Product&gt;</code> thay vì ném <code>ResponseStatusException</code>. Có một method viết sẵn cho đúng tình huống "có <code>Optional</code> trong tay": <code>ResponseEntity.of(optional)</code>.</p>
+<p><strong>Đoán trước:</strong> sau khi sửa, <code>GET /products/99</code> trả body gì? Có còn JSON <code>{"timestamp":...}</code> không?</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>@GetMapping("/{id}")
+public ResponseEntity&lt;Product&gt; findById(@PathVariable Long id) {
+    return ResponseEntity.of(productService.findById(id));   // có → 200 + body, rỗng → 404
+}</code></pre>
+<div class="expect"><pre><code>GET /products/1   →  HTTP/1.1 200   {"id":1,"name":"Áo thun","price":150000}
+GET /products/99  →  HTTP/1.1 404   Content-Length: 0      ← hết JSON lỗi</code></pre></div>
+<p>Không còn body JSON lỗi, vì giờ bạn tự trả response chứ không ném exception cho Spring Boot xử lý.</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"PUT khác POST ở những điểm nào? Vì sao bấm nút 'Đặt hàng' hai lần lại nguy hiểm?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods">MDN: HTTP request methods</a>. Đọc các trang PUT, DELETE, PATCH; mỗi trang có dòng "Idempotent: Yes/No". Về Spring: <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-methods/responseentity.html">Spring Framework Reference: ResponseEntity</a>.</p>
+<p>Tra nhanh: <a href="../reference/rest.html">Cheat sheet REST</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "PATCH viết thế nào?", "xoá rồi có nên trả 200 kèm sản phẩm vừa xoá không?", "làm sao chống bấm đặt hàng hai lần?"</p>
+
+<div class="footer-nav"><a href="0011-request-param-loc-va-tim-kiem.html">← Bài 11: Lọc và tìm kiếm</a><a href="0013-chia-tang-controller-service-repository.html">Bài 13: Chia tầng →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

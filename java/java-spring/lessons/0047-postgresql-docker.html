@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 47 · PostgreSQL thật</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Từ H2 sang PostgreSQL thật, chạy trong Docker</h1>
+<p class="subtitle">Bài 47 · Cùng code, cùng file migration, nhưng database giống production. Và ba chỗ vấp khi đổi database</p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0046-flyway-migration.html">bài 46</a> (Flyway), <a href="0007-application-properties-va-value.html">bài 7</a> (biến môi trường)</span><span>Thư mục thực hành: <code>lab/l0047</code> (1 terminal) · cần Docker</span></div>
+
+<div class="callout"><strong>Ôn bài 46:</strong> Flyway biết migration nào đã chạy bằng cách nào? Sửa V1 đã chạy thì sao?
+<details><summary>Xem lại</summary><p>Bảng <code>flyway_schema_history</code> ghi phiên bản và checksum của từng file đã chạy. Sửa V1 → checksum lệch → <code>Migration checksum mismatch</code>, app không khởi động. <code>lab/l0047</code> là điểm cuối bài 46: Flyway với V1 + V2, entity có <code>unitPrice</code>, vẫn chạy trên H2.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Chạy một PostgreSQL riêng bằng một lệnh <code>docker run</code>.</li>
+  <li>Chuyển app sang PostgreSQL: driver, module Flyway cho PostgreSQL, URL, mật khẩu qua biến môi trường.</li>
+  <li>Xem bảng và lịch sử migration bằng <code>psql</code>, và nhận ra chỗ H2 khác PostgreSQL.</li>
+</ul>
+
+<h2>1 · Vì sao không dùng H2 mãi?</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><strong>PostgreSQL</strong> là hệ quản trị database chạy thành một server riêng (tiến trình khác, cổng riêng), nhiều ứng dụng cùng kết nối tới. <strong>Docker</strong> cho phép chạy server đó trong một container, bằng một lệnh, không cần cài đặt vào máy.<a class="cite" href="https://hub.docker.com/_/postgres">[Docker Hub: postgres]</a></dd>
+  <dt>Sinh ra vì</dt><dd>H2 chạy bên trong app của bạn: tiện để học, nhưng hiếm khi là database của production. Mỗi database có cú pháp, kiểu dữ liệu, cách xử lý chữ hoa/thường riêng. Lỗi chỉ xuất hiện trên PostgreSQL thì nên gặp nó trên máy bạn, không phải trên server sau khi deploy.</dd>
+  <dt>Dùng khi</dt><dd>Máy dev muốn giống production; test tích hợp cần database thật.</dd>
+  <dt>Không dùng khi</dt><dd>Lab nhỏ học một ý không liên quan tới database, hoặc test đơn vị: H2/in-memory nhanh và đủ.</dd>
+</dl>
+
+<h2>2 · Bước 1: bật một PostgreSQL</h2>
+<pre><code>docker run --name spring-hoc-pg -e POSTGRES_USER=shop -e POSTGRES_PASSWORD=shop123 -e POSTGRES_DB=shop \
+           -p 5440:5432 -d postgres:16-alpine</code></pre>
+<p>Đọc lệnh: chạy image <code>postgres:16-alpine</code> ở chế độ nền (<code>-d</code>), đặt tên container <code>spring-hoc-pg</code>, tạo user <code>shop</code>/<code>shop123</code> và database <code>shop</code>, nối cổng 5440 của máy bạn vào cổng 5432 bên trong container. Lần đầu PostgreSQL cần vài giây để khởi tạo; đợi tới khi lệnh này trả lời được:</p>
+<pre><code>docker exec spring-hoc-pg psql -U shop -d shop -tc "select version()"</code></pre>
+<div class="expect"><pre><code> PostgreSQL 16.14 on x86_64-pc-linux-musl, compiled by gcc (…</code></pre></div>
+<p>Nếu ngay sau <code>docker run</code> bạn thấy <code>the database system is shutting down</code>: bình thường, PostgreSQL đang khởi động lại sau lần khởi tạo đầu. Đợi vài giây rồi chạy lại.</p>
+
+<h2>3 · Bước 2: đổi driver và cấu hình</h2>
+<p>Trong <code>pom.xml</code>, thay dependency <code>h2</code> bằng driver PostgreSQL (vẫn <code>runtime</code>):</p>
+<pre><code>&lt;dependency&gt;
+    &lt;groupId&gt;org.postgresql&lt;/groupId&gt;
+    &lt;artifactId&gt;<span class="hl">postgresql</span>&lt;/artifactId&gt;
+    &lt;scope&gt;runtime&lt;/scope&gt;
+&lt;/dependency&gt;</code></pre>
+<p>Trong <code>application.properties</code>, thay dòng URL của H2:</p>
+<pre><code>spring.datasource.url=jdbc:postgresql://localhost:5440/shop
+spring.datasource.username=shop
+spring.datasource.password=<span class="hl">${DB_PASSWORD}</span></code></pre>
+<p>Mật khẩu không viết vào file (lý do giống khóa JWT ở bài 43). Chạy, truyền mật khẩu qua biến môi trường:</p>
+<pre><code>DB_PASSWORD=shop123 mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>Caused by: org.flywaydb.core.api.FlywayException: <span class="bad-hl">Unsupported Database: PostgreSQL 16.14</span></code></pre></div>
+<p>Driver đã kết nối được (Flyway đọc được cả số phiên bản), nhưng Flyway từ chối. Tài liệu Spring Boot giải thích: <em>"In-memory and file-based databases are supported by org.flywaydb:flyway-core. Otherwise, a database-specific module is required. For example, use org.flywaydb:flyway-database-postgresql with PostgreSQL"</em>.<a class="cite" href="https://docs.spring.io/spring-boot/3.5/how-to/data-initialization.html#howto.data-initialization.migration-tool.flyway">[Spring Boot: Flyway]</a> Thêm:</p>
+<pre><code>&lt;dependency&gt;
+    &lt;groupId&gt;org.flywaydb&lt;/groupId&gt;
+    &lt;artifactId&gt;<span class="hl">flyway-database-postgresql</span>&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+<p><strong>Đoán trước</strong> rồi chạy lại: hai file V1, V2 (viết cho H2 ở bài 46) có chạy được trên PostgreSQL không?</p>
+<div class="expect"><pre><code>Database: jdbc:postgresql://localhost:5440/shop (PostgreSQL 16.14)
+Migrating schema "public" to version "1 - create product"
+Migrating schema "public" to version "2 - rename price to unit price"
+<span class="hl">Successfully applied 2 migrations to schema "public", now at version v2</span> (execution time 00:00.011s)
+&gt;&gt;&gt; Cột của bảng: <span class="bad-hl">[]</span>
+&gt;&gt;&gt; Lịch sử migration: [1 create product (checksum -25971994), 2 rename price to unit price (checksum -157290885)]
+&gt;&gt;&gt; Product{id=1, name=Áo thun, unitPrice=150000}
+&gt;&gt;&gt; Product{id=2, name=Quần jean, unitPrice=450000}</code></pre></div>
+<p>Cùng file, cùng checksum với bài 46 (<code>-25971994</code>, <code>-157290885</code>): migration được viết một lần, chạy trên cả hai database. Database mới trống trơn nên Flyway chạy cả V1 lẫn V2, rồi app thêm 2 sản phẩm.</p>
+
+<h2>4 · Bước 3: chỗ vấp thứ ba, chữ hoa chữ thường</h2>
+<p>Dòng <code>Cột của bảng: []</code> trống trơn, dù bảng rõ ràng tồn tại (đọc được sản phẩm). Câu truy vấn trong <code>App</code> hỏi <code>where table_name = 'PRODUCT'</code>. H2 lưu tên bảng chưa đặt trong ngoặc kép bằng <strong>chữ hoa</strong>; PostgreSQL lưu bằng <strong>chữ thường</strong>. Không có bảng nào tên <code>PRODUCT</code> viết hoa, nên kết quả rỗng, và không có lỗi nào báo cho bạn. Sửa thành <code>'product'</code>:</p>
+<div class="expect"><pre><code>&gt;&gt;&gt; Cột của bảng: [id, name, unit_price]</code></pre></div>
+<p>Đây đúng là loại lỗi bài này muốn bạn gặp sớm: code SQL viết tay chạy đúng trên H2, sai lặng lẽ trên PostgreSQL. JPA che giúp phần lớn các khác biệt; SQL bạn tự viết thì không.</p>
+
+<h2>5 · Bước 4: nhìn thẳng vào database</h2>
+<p>PostgreSQL là server riêng, nên bạn có thể vào xem mà không cần app. <code>psql</code> có sẵn trong container:</p>
+<pre><code>docker exec spring-hoc-pg psql -U shop -d shop -c '\d product' \
+  -c 'select version, description, checksum, success from flyway_schema_history order by installed_rank'</code></pre>
+<div class="expect"><pre><code>                                    Table "public.product"
+   Column   |          Type          | Collation | Nullable |             Default
+------------+------------------------+-----------+----------+----------------------------------
+ id         | bigint                 |           | not null | generated by default as identity
+ name       | character varying(255) |           |          |
+ unit_price | bigint                 |           | not null |
+Indexes:
+    "product_pkey" PRIMARY KEY, btree (id)
+
+ version |        description         |  checksum  | success
+---------+----------------------------+------------+---------
+ 1       | create product             |  -25971994 | t
+ 2       | rename price to unit price | -157290885 | t</code></pre></div>
+<p>Chạy app lần nữa: <code>Schema "public" is up to date. No migration necessary.</code> và vẫn đúng 2 sản phẩm. Dữ liệu nằm trong container, không phụ thuộc app sống hay chết.</p>
+<p>Còn nếu quên biến môi trường (chạy <code>mvn -o -q spring-boot:run</code> không có <code>DB_PASSWORD=…</code>)?</p>
+<div class="expect"><pre><code>Caused by: org.postgresql.util.PSQLException: FATAL: <span class="bad-hl">password authentication failed for user "shop"</span></code></pre></div>
+<p>Lỗi trông như "sai mật khẩu", nhưng thật ra là <em>chưa đặt</em> mật khẩu. Gặp lỗi này, kiểm tra biến môi trường trước khi nghi ngờ database.</p>
+
+<div class="remember"><strong>Ba chỗ vấp khi đổi database:</strong> (1) thiếu module Flyway riêng cho database → <code>Unsupported Database</code>; (2) SQL tự viết phụ thuộc chữ hoa/thường → kết quả rỗng, không lỗi; (3) quên biến môi trường → <code>password authentication failed</code>.</div>
+
+<h2>6 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li><code>docker run … -p 5440:5432 -d postgres:16-alpine</code>: một PostgreSQL riêng, không cài vào máy.</li>
+  <li>Đổi <code>h2</code> → <code>postgresql</code>; thêm <code>flyway-database-postgresql</code>; URL <code>jdbc:postgresql://localhost:5440/shop</code>.</li>
+  <li>Mật khẩu qua <code>${DB_PASSWORD}</code>, không viết vào file.</li>
+  <li>Migration viết cẩn thận chạy trên cả H2 lẫn PostgreSQL; SQL tự viết thì cần kiểm tra lại.</li>
+  <li><code>docker exec … psql</code> để xem bảng và <code>flyway_schema_history</code>.</li>
+</ol>
+</div>
+
+<h2>7 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q47"></div>
+<script type="application/json" id="q47">[
+ {"q":"Có <code>flyway-core</code> và driver PostgreSQL, app báo <code>Unsupported Database: PostgreSQL 16.14</code>. Thiếu gì?",
+  "options":["Thiếu container PostgreSQL đang chạy","Thiếu module flyway-database-postgresql","Thiếu mật khẩu trong application.properties","Thiếu file V1 cho riêng PostgreSQL"],
+  "answer":1,"why":"Flyway đã kết nối được (đọc được phiên bản 16.14). Boot: database ngoài H2/in-memory cần module riêng."},
+ {"q":"<code>where table_name = 'PRODUCT'</code> trả kết quả rỗng trên PostgreSQL. Vì sao?",
+  "options":["Bảng product chưa được tạo ra","Flyway đã đổi tên bảng khi chạy","PostgreSQL lưu tên bảng bằng chữ thường","information_schema chỉ có trên H2"],
+  "answer":2,"why":"H2 viết hoa tên không đặt trong ngoặc kép, PostgreSQL viết thường. Sửa thành <code>'product'</code> → <code>[id, name, unit_price]</code>."},
+ {"q":"Chạy app quên <code>DB_PASSWORD=…</code>. Lỗi thật nhận được là gì?",
+  "options":["Could not resolve placeholder DB_PASSWORD","Connection refused tới cổng 5440","Unsupported Database PostgreSQL","password authentication failed for user"],
+  "answer":3,"why":"Kết quả thật: <code>FATAL: password authentication failed for user \"shop\"</code>. Trông như sai mật khẩu, thật ra là chưa đặt."},
+ {"q":"V1, V2 viết ở bài 46 cho H2, chạy trên PostgreSQL. Checksum trong <code>flyway_schema_history</code> thế nào?",
+  "options":["Giống hệt, vì cùng nội dung file","Khác, vì database đã khác đi","Rỗng, vì PostgreSQL không lưu","Đổi dấu, vì khác hệ điều hành"],
+  "answer":0,"why":"Checksum tính từ nội dung file: <code>-25971994</code>, <code>-157290885</code> ở cả hai database."},
+ {"q":"<em>(Ôn bài 46)</em> Dùng Flyway, thêm field vào entity mà quên migration. <code>ddl-auto=validate</code> báo gì?",
+  "options":["Checksum mismatch cho version 1","Schema-validation: missing column","Found non-empty schema(s) PUBLIC","Unsupported Database PostgreSQL"],
+  "answer":1,"why":"Hibernate so entity với bảng và thấy thiếu cột: <code>missing column [stock] in table [product]</code>."}
+]</script>
+
+<h2>8 · Thử thách</h2>
+<div class="lab">
+<p>Tắt database trong khi app <em>chưa</em> chạy: <code>docker stop spring-hoc-pg</code>, rồi chạy app. Trước khi chạy, đoán: lỗi gì, ở dòng <code>Caused by</code> cuối cùng? Sau đó <code>docker start spring-hoc-pg</code>, chạy lại: hai sản phẩm còn không, Flyway có chạy lại V1 không?</p>
+<p>Gửi output vào chat; tôi chưa chạy phần này. Khi học xong Phần 12, dọn dẹp bằng <code>docker rm -f spring-hoc-pg</code> (xóa luôn dữ liệu bên trong).</p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/3.5/how-to/data-initialization.html#howto.data-initialization.migration-tool.flyway">Spring Boot How-to: Execute Flyway Database Migrations on Startup</a> (đoạn về module riêng cho từng database), và trang <a href="https://hub.docker.com/_/postgres">postgres trên Docker Hub</a>, mục "Environment Variables" (<code>POSTGRES_USER</code>, <code>POSTGRES_PASSWORD</code>, <code>POSTGRES_DB</code>). Chi tiết riêng của PostgreSQL trong Flyway: <a href="https://documentation.red-gate.com/fd/postgresql-database-277579325.html">Flyway: PostgreSQL Database</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/config.html">Cheat sheet cấu hình</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "chạy test với PostgreSQL thật thì làm sao (Testcontainers)?", "docker compose là gì?", "connection pool HikariCP là gì?"</p>
+
+<div class="footer-nav"><a href="0046-flyway-migration.html">← Bài 46: Flyway</a><a href="0048-datajpatest.html">Bài 48: @DataJpaTest →</a></div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

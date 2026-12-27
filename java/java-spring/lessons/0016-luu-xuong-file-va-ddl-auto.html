@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bài 16 · Lưu xuống file</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<h1>Dữ liệu sống sót qua lần khởi động lại</h1>
+<p class="subtitle">Bài 16 · <code>spring.datasource.url</code>, database trong RAM và trong file, và <code>ddl-auto</code></p>
+<div class="meta"><span>~30 phút</span><span>Cần biết: <a href="0015-entity-va-jpa-repository.html">bài 15</a>, <a href="0007-application-properties-va-value.html">bài 7</a> (properties)</span><span>Thư mục thực hành: <code>lab/l0016</code></span></div>
+
+<div class="callout"><strong>Ôn bài 15:</strong> Ở bài 15, mỗi lần chạy, Hibernate in ra câu SQL nào <em>trước</em> dòng <code>--- 1.</code> và câu nào ở <em>cuối cùng</em>?
+<details><summary>Xem lại</summary><p>Đầu: <code>drop table if exists product</code> rồi <code>create table product (...)</code>. Cuối: <code>drop table if exists product</code>. Bảng bị tạo mới mỗi lần chạy và bị xoá khi tắt. Bài này giải thích vì sao, và cách giữ dữ liệu lại.</p></details></div>
+
+<p><strong>Học xong bài này, bạn sẽ:</strong></p>
+<ul>
+  <li>Biết vì sao bài 15 "có database" mà dữ liệu vẫn mất khi tắt app.</li>
+  <li>Cho H2 ghi dữ liệu xuống một file bằng <code>spring.datasource.url</code>.</li>
+  <li>Chọn đúng giá trị <code>spring.jpa.hibernate.ddl-auto</code>, và biết giá trị nào có thể xoá sạch dữ liệu.</li>
+</ul>
+
+<h2>1 · Có database rồi, sao vẫn mất?</h2>
+<p>Không cấu hình gì, Spring Boot thấy có H2 trong pom và tự tạo một database <strong>trong RAM</strong> (in-memory) cho bạn. Tiện để thử, nhưng RAM thì vẫn là RAM: tắt app là mất.<a class="cite" href="https://docs.spring.io/spring-boot/reference/data/sql.html">[Spring Boot: Embedded Database Support]</a></p>
+
+<div class="analogy"><p>Database trong RAM giống <strong>viết lên bảng trắng</strong>: viết nhanh, xoá dễ, cuối ngày lau sạch. Database trong file giống <strong>ghi vào sổ</strong>: sáng mai mở ra vẫn còn. Còn <code>ddl-auto</code> là luật của người quản lý về chuyện <em>xé trang sổ</em>: mỗi sáng xé trang cũ ra kẻ trang mới (<code>create-drop</code>), chỉ kẻ thêm cột khi cần (<code>update</code>), hay không đụng gì (<code>none</code>).</p></div>
+
+<h2>2 · Bước 1: chạy hai lần với cấu hình mặc định</h2>
+<p><code>App.java</code> của lab mỗi lần chạy thêm <strong>một</strong> sản phẩm, rồi đếm. Nếu dữ liệu được giữ lại, số đếm sẽ tăng dần qua các lần chạy.</p>
+<pre><code>System.out.println("&gt;&gt;&gt; Lúc khởi động có " + repo.count() + " sản phẩm");
+Product moi = repo.save(new Product("Mũ lần chạy " + (repo.count() + 1), 90000));
+System.out.println("&gt;&gt;&gt; Vừa thêm: " + moi);
+System.out.println("&gt;&gt;&gt; Giờ có " + repo.count() + " sản phẩm");</code></pre>
+<p>Chạy <strong>hai lần liên tiếp</strong>:</p>
+<pre><code>cd lab/l0016
+mvn -o -q spring-boot:run
+mvn -o -q spring-boot:run</code></pre>
+<div class="expect"><pre><code>&gt;&gt;&gt; Lúc khởi động có 0 sản phẩm
+&gt;&gt;&gt; Vừa thêm: Product[id=1, name=Mũ lần chạy 1, price=90000]
+&gt;&gt;&gt; Giờ có 1 sản phẩm
+
+&gt;&gt;&gt; Lúc khởi động có <span class="bad-hl">0</span> sản phẩm          ← lần 2: lại từ đầu
+&gt;&gt;&gt; Vừa thêm: Product[id=1, name=Mũ lần chạy 1, price=90000]
+&gt;&gt;&gt; Giờ có 1 sản phẩm</code></pre></div>
+<p>Như dự đoán: database trong RAM, mỗi lần chạy là một database mới tinh.</p>
+
+<h2>3 · Bước 2: chỉ cho H2 một file</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>spring.datasource.url</code> là địa chỉ database mà app kết nối tới, dạng <span class="term">JDBC URL</span>. Với H2: <code>jdbc:h2:mem:tên</code> là trong RAM, <code>jdbc:h2:file:đường/dẫn</code> là trong file.<a class="cite" href="https://www.h2database.com/html/features.html#database_url">[H2: Database URL]</a></dd>
+  <dt>Sinh ra vì</dt><dd>Cùng một app phải chạy với nhiều database khác nhau: H2 trên máy bạn, PostgreSQL trên server thật. Địa chỉ để ở cấu hình, không viết trong code (bài 7).</dd>
+  <dt>Dùng khi</dt><dd>Luôn luôn, trừ khi bạn chấp nhận database tạm trong RAM (khi thử nghiệm, khi test).</dd>
+  <dt>Không dùng khi</dt><dd>Không có trường hợp nào phải tránh. Chỉ nhớ đừng để mật khẩu database thật trong file này; dùng biến môi trường (bài 7).</dd>
+</dl>
+<p>Thêm vào <code>src/main/resources/application.properties</code>:</p>
+<pre><code>spring.datasource.url=jdbc:h2:file:./data/shopdb</code></pre>
+<p><code>./data/shopdb</code> nghĩa là file <code>shopdb</code> trong thư mục <code>data</code>, tính từ chỗ bạn chạy lệnh (<code>lab/l0016</code>). Chạy lại. <strong>Đoán trước:</strong> số đếm lần này là bao nhiêu?</p>
+<div class="expect"><pre><code>Exception in thread "main" org.springframework.dao.InvalidDataAccessResourceUsageException: could not prepare statement
+[<span class="bad-hl">Table "PRODUCT" not found (this database is empty)</span>; SQL statement: ...
+Caused by: org.h2.jdbc.JdbcSQLSyntaxErrorException: Table "PRODUCT" not found (this database is empty); ...</code></pre></div>
+<p>Dịch: <em>"Không tìm thấy bảng PRODUCT (database này đang trống)"</em>. Lệnh <code>ls data</code> cho thấy file đã được tạo (<code>shopdb.mv.db</code>), nhưng bên trong <strong>không có bảng nào</strong>.</p>
+<p>Chuyện gì xảy ra? Bảng <code>product</code> ở bài 15 do Hibernate tự tạo (<code>create table</code>). Nó chỉ làm vậy khi Spring Boot bật chế độ tự tạo bảng, và Spring Boot <strong>chỉ bật mặc định cho database trong RAM</strong>. Với database ở nơi khác, Spring Boot không dám tự đụng vào cấu trúc bảng của bạn, nên mặc định là <code>none</code>.<a class="cite" href="https://docs.spring.io/spring-boot/how-to/data-initialization.html#howto.data-initialization.using-hibernate">[Spring Boot: Initialize a Database Using Hibernate]</a></p>
+
+<h2>4 · <code>ddl-auto</code>: Hibernate được đụng vào bảng tới mức nào?</h2>
+<dl class="concept">
+  <dt>Là gì</dt><dd><code>spring.jpa.hibernate.ddl-auto</code> cho Hibernate biết lúc khởi động phải làm gì với <em>cấu trúc bảng</em> (DDL = các lệnh <code>create</code>/<code>alter</code>/<code>drop table</code>), dựa trên các class <code>@Entity</code>.</dd>
+  <dt>Sinh ra vì</dt><dd>Lúc học và lúc phát triển, tự viết <code>create table</code> cho mỗi entity rất mất công. Để Hibernate làm hộ thì nhanh.</dd>
+  <dt>Dùng khi</dt><dd>Học, làm thử, test. <code>update</code> cho dữ liệu cần giữ trên máy bạn; <code>create-drop</code> cho test.</dd>
+  <dt>Không dùng khi</dt><dd>Database thật đang chạy (production): ở đó dùng <code>none</code> hoặc <code>validate</code>, và đổi cấu trúc bảng bằng công cụ migration như Flyway (sẽ học sau).</dd>
+</dl>
+<table>
+  <tr><th>Giá trị</th><th>Lúc khởi động</th><th>Lúc tắt</th><th>Dữ liệu cũ</th></tr>
+  <tr><td><code>none</code></td><td>Không làm gì</td><td>Không làm gì</td><td>Giữ (nhưng bảng phải có sẵn)</td></tr>
+  <tr><td><code>validate</code></td><td>Kiểm tra bảng khớp với entity, không khớp thì báo lỗi</td><td>Không làm gì</td><td>Giữ</td></tr>
+  <tr><td><code>update</code></td><td>Tạo bảng/cột còn thiếu, không xoá gì</td><td>Không làm gì</td><td>Giữ</td></tr>
+  <tr><td><code>create</code></td><td>Xoá bảng rồi tạo lại</td><td>Không làm gì</td><td><span class="bad-hl">Mất</span></td></tr>
+  <tr><td><code>create-drop</code></td><td>Xoá bảng rồi tạo lại</td><td>Xoá bảng</td><td><span class="bad-hl">Mất</span></td></tr>
+</table>
+<p>Bài 15 (database trong RAM) dùng <code>create-drop</code>. Đó là lý do bạn thấy <code>drop table</code> ở cả đầu lẫn cuối.</p>
+
+<h2>5 · Bước 3: <code>update</code>, chạy ba lần</h2>
+<p>Thêm dòng thứ hai vào <code>application.properties</code>:</p>
+<pre><code>spring.datasource.url=jdbc:h2:file:./data/shopdb
+<span class="hl">spring.jpa.hibernate.ddl-auto=update</span></code></pre>
+<p>Chạy <strong>ba lần</strong>. <strong>Đoán trước</strong> dòng "Lúc khởi động có …" của mỗi lần.</p>
+<div class="expect"><pre><code>&gt;&gt;&gt; Lúc khởi động có 0 sản phẩm
+&gt;&gt;&gt; Vừa thêm: Product[id=1, name=Mũ lần chạy 1, price=90000]
+&gt;&gt;&gt; Giờ có 1 sản phẩm
+
+&gt;&gt;&gt; Lúc khởi động có <span class="hl">1</span> sản phẩm
+&gt;&gt;&gt; Vừa thêm: Product[id=2, name=Mũ lần chạy 2, price=90000]
+&gt;&gt;&gt; Giờ có 2 sản phẩm
+
+&gt;&gt;&gt; Lúc khởi động có <span class="hl">2</span> sản phẩm
+&gt;&gt;&gt; Vừa thêm: Product[id=3, name=Mũ lần chạy 3, price=90000]
+&gt;&gt;&gt; Giờ có 3 sản phẩm</code></pre></div>
+<p><strong>Dữ liệu sống sót.</strong> Lần 1, bảng chưa có nên Hibernate tạo. Lần 2 và 3, bảng đã có nên Hibernate để yên, và dữ liệu cũ vẫn ở đó. Id cũng tiếp tục tăng (1, 2, 3): database nhớ cả bộ đếm. Vấn đề "mất sạch khi khởi động lại" của bài 10 đã được giải quyết.</p>
+
+<h2>6 · Bước 4 (thí nghiệm): đổi sang <code>create-drop</code></h2>
+<p>Đổi <code>update</code> thành <code>create-drop</code>, rồi chạy hai lần. <strong>Đoán trước:</strong> 3 sản phẩm cũ trong file còn không?</p>
+<div class="expect"><pre><code>&gt;&gt;&gt; Lúc khởi động có <span class="bad-hl">0</span> sản phẩm
+&gt;&gt;&gt; Vừa thêm: Product[id=1, name=Mũ lần chạy 1, price=90000]
+&gt;&gt;&gt; Giờ có 1 sản phẩm
+
+&gt;&gt;&gt; Lúc khởi động có <span class="bad-hl">0</span> sản phẩm
+&gt;&gt;&gt; Vừa thêm: Product[id=1, name=Mũ lần chạy 1, price=90000]
+&gt;&gt;&gt; Giờ có 1 sản phẩm</code></pre></div>
+<p>Mất sạch, dù vẫn là file. Đổi lại thành <code>update</code> rồi chạy: vẫn là 0 lúc khởi động. Dữ liệu đã bị xoá thật, không lấy lại được.</p>
+<div class="remember">Một dòng cấu hình <code>ddl-auto=create</code> hoặc <code>create-drop</code> trỏ vào database thật là <strong>xoá sạch dữ liệu thật</strong>. Đó là lý do production dùng <code>none</code>/<code>validate</code>, và tách cấu hình theo profile (bài 8): <code>application-dev.properties</code> mới được dùng <code>update</code>.</div>
+<p>Muốn làm lại từ đầu thì cứ xoá thư mục <code>data/</code>. Nó nằm trong <code>.gitignore</code> nên không bị đưa lên git.</p>
+
+<h2>7 · Tóm tắt</h2>
+<div class="remember">
+<ol style="margin:0">
+  <li>Không cấu hình gì: Spring Boot tạo H2 trong RAM và dùng <code>create-drop</code>. Tắt app là mất.</li>
+  <li><code>spring.datasource.url=jdbc:h2:file:./data/shopdb</code>: ghi xuống file.</li>
+  <li>Database không nằm trong RAM thì <code>ddl-auto</code> mặc định là <code>none</code>: không tự tạo bảng, nên lỗi "Table not found".</li>
+  <li><code>update</code>: tạo cái còn thiếu, giữ dữ liệu. <code>create</code>/<code>create-drop</code>: xoá dữ liệu.</li>
+  <li>Production: <code>none</code>/<code>validate</code> + migration (Flyway, học sau).</li>
+</ol>
+</div>
+
+<h2>8 · Tự kiểm tra</h2>
+<div class="quiz" data-quiz="q16"></div>
+<script type="application/json" id="q16">[
+ {"q":"Có <code>spring.datasource.url=jdbc:h2:file:./data/shopdb</code> nhưng không có <code>ddl-auto</code>. Lần chạy đầu tiên gọi <code>repo.count()</code>. Kết quả?",
+  "options":["Trả về 0 vì database trống","Hibernate tự tạo bảng rồi trả 0","App không khởi động được nữa","Lỗi vì bảng PRODUCT không tồn tại"],
+  "answer":3,"why":"Database không nằm trong RAM thì mặc định là <code>none</code>: Hibernate không tạo bảng. File có, bảng không có."},
+ {"q":"Muốn giữ dữ liệu qua các lần chạy trên máy mình, và tự tạo bảng khi chưa có. Chọn giá trị nào?",
+  "options":["update","create","create-drop","validate"],
+  "answer":0,"why":"<code>update</code> chỉ thêm những gì còn thiếu, không xoá. <code>validate</code> không tạo bảng."},
+ {"q":"Vì sao bài 15 có <code>drop table</code> ở cả đầu lẫn cuối output?",
+  "options":["Do show-sql bật thì Hibernate xoá bảng","Do H2 không lưu được bảng nào","Database trong RAM nên mặc định là create-drop","Do entity Product thiếu annotation @Table"],
+  "answer":2,"why":"Spring Boot chỉ bật <code>create-drop</code> mặc định cho database trong RAM."},
+ {"q":"Database thật đang có dữ liệu khách hàng. Giá trị <code>ddl-auto</code> nào an toàn?",
+  "options":["create để luôn có bảng mới","validate hoặc none","create-drop cho sạch sẽ","update vì nó tự sửa bảng"],
+  "answer":1,"why":"Không để Hibernate đổi cấu trúc database thật. Đổi bảng bằng migration có kiểm soát (Flyway)."},
+ {"q":"<em>(Ôn bài 8)</em> Muốn chỉ máy dev dùng <code>ddl-auto=update</code>, còn mặc định là <code>validate</code>. Đặt dòng <code>update</code> ở đâu?",
+  "options":["application-dev.properties, chạy với profile dev","application.properties, ghi đè ở cuối file","Trong class @Entity bằng một annotation","Trong pom.xml, phần properties"],
+  "answer":0,"why":"File profile <code>application-dev.properties</code> ghi đè <code>application.properties</code> khi bật profile <code>dev</code>."}
+]</script>
+
+<h2>9 · Thử thách</h2>
+<div class="lab">
+<p>Một app thật thường muốn: <em>"database trống thì nạp vài sản phẩm mẫu, đã có dữ liệu thì thôi"</em>. Sửa <code>App.java</code> (giữ <code>ddl-auto=update</code> và file):</p>
+<ul>
+  <li>Nếu <code>repo.count() == 0</code>: in <code>"&gt;&gt;&gt; Database trống, nạp dữ liệu mẫu"</code> rồi lưu 3 sản phẩm Áo thun 150000, Quần jean 450000, Mũ lưỡi trai 90000.</li>
+  <li>Cuối cùng in <code>"&gt;&gt;&gt; Có " + repo.count() + " sản phẩm"</code>.</li>
+</ul>
+<p>Xoá thư mục <code>data/</code> trước, rồi chạy 3 lần. <strong>Đoán trước</strong> output của từng lần.</p>
+<details><summary>Xem đáp án (đã chạy thật)</summary>
+<pre><code>if (repo.count() == 0) {
+    System.out.println("&gt;&gt;&gt; Database trống, nạp dữ liệu mẫu");
+    repo.save(new Product("Áo thun", 150000));
+    repo.save(new Product("Quần jean", 450000));
+    repo.save(new Product("Mũ lưỡi trai", 90000));
+}
+System.out.println("&gt;&gt;&gt; Có " + repo.count() + " sản phẩm");</code></pre>
+<div class="expect"><pre><code>--- lần 1
+&gt;&gt;&gt; Database trống, nạp dữ liệu mẫu
+&gt;&gt;&gt; Có 3 sản phẩm
+--- lần 2
+&gt;&gt;&gt; Có 3 sản phẩm
+--- lần 3
+&gt;&gt;&gt; Có 3 sản phẩm</code></pre></div>
+<p>Không có <code>if</code> thì mỗi lần chạy sẽ thêm 3 sản phẩm trùng nhau: 3, 6, 9…</p>
+</details>
+<p>Rồi trả lời trong chat: <em>"<code>ddl-auto=update</code> và <code>create-drop</code> khác nhau thế nào? Vì sao không được dùng <code>create-drop</code> với database thật?"</em></p>
+</div>
+
+<hr>
+<h2>Đọc thêm</h2>
+<p><strong>Nguồn chính:</strong> <a href="https://docs.spring.io/spring-boot/how-to/data-initialization.html">Spring Boot How-to: Database Initialization</a>, mục "Initialize a Database Using Hibernate" (vài đoạn ngắn, nói đúng chuyện mặc định <code>create-drop</code>/<code>none</code>). Về địa chỉ H2: <a href="https://www.h2database.com/html/features.html#database_url">H2: Database URL Overview</a>.</p>
+<p>Tra nhanh: <a href="../reference/jpa.html">Cheat sheet JPA</a> · <a href="../reference/glossary.html">Bảng thuật ngữ</a>.</p>
+<p class="ask">Chưa rõ chỗ nào thì hỏi teacher (Claude) ngay. Ví dụ: "mở file H2 ra xem bằng gì?", "đổi sang PostgreSQL thì sửa những gì?", "Flyway là gì?"</p>
+
+<div class="footer-nav"><a href="0015-entity-va-jpa-repository.html">← Bài 15: Entity và Repository</a><a href="0017-query-method-tu-ten-ham.html">Bài 17: Truy vấn từ tên method →</a></div>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>
